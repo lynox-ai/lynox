@@ -11,9 +11,24 @@ vi.mock('./network-guard.js', async (importActual) => {
   return { ...actual, fetchPinned: (...args: unknown[]) => mockFetchPinned(...args) };
 });
 
+// Whether model calls are held until the owner decides on the switch to Anthropic: off unless a case
+// holds them, and a read that throws when a case says so.
+const switchHold = vi.hoisted(() => ({ held: false as boolean | 'throws' }));
+vi.mock('./exchange-provider-reset.js', async (importActual) => {
+  const actual = await importActual<typeof import('./exchange-provider-reset.js')>();
+  return {
+    ...actual,
+    providerSwitchHeld: () => {
+      if (switchHold.held === 'throws') throw new Error('config unreadable');
+      return switchHold.held;
+    },
+  };
+});
+
 import { WorkerLoop, extractWatchSignal, NOT_RUN_KEYS_MAX } from './worker-loop.js';
 import { reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
 import { WORKER_NOTICES, notRunReason, resetWhen } from './worker-notices.js';
+import { PROVIDER_SWITCH_HELD } from './exchange-provider-reset.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { PromptStore } from './prompt-store.js';
 import { admissionShortfall, configurePersistentBudget, releasePersistentBudget, resetPersistentBudget, reservePersistentBudget } from './session-budget.js';
@@ -132,6 +147,178 @@ afterEach(() => {
   vi.unstubAllEnvs();
   resetPersistentBudget();
   mockFetchPinned.mockReset();
+});
+
+describe('a run while model calls are held until the owner decides on the switch to Anthropic', () => {
+  afterEach(() => { switchHold.held = false; });
+
+  async function heldTicks(tm: TaskManager, router: ReturnType<typeof makeRouter>, n: number, between?: (i: number) => void): Promise<{ engine: Engine; lines: string[] }> {
+    const engine = makeEngine(tm, ranSession());
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { lines, restore } = quietStderr();
+    try {
+      for (let i = 0; i < n; i++) {
+        between?.(i);
+        await loop.tick();
+      }
+    } finally {
+      restore();
+    }
+    return { engine, lines };
+  }
+  const holdPushes = (router: ReturnType<typeof makeRouter>): NotificationMessage[] => router.sent.filter((m) => m.body === EN.providerSwitchPush);
+
+  it('a scheduled run does not start: not_run, its time missed and not made up, the cause stored', async () => {
+    switchHold.held = true;
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const { engine, lines } = await heldTicks(tm, router, 1);
+    expect(engine.createSession, 'nothing started').not.toHaveBeenCalled();
+    const calls = notRunCalls(tm);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchMissed}`);
+    // No keepSchedule: the schedule moves on to its next time, so the missed one does not run later.
+    expect(calls[0]![3]).toEqual({ cause: { kind: 'not_run', cause: { kind: 'provider_switch', once: false }, managed: false, selfHosted: true } });
+    expect(lines.join('')).toContain('stopped by the provider switch hold');
+  });
+
+  it('a one-shot stays due and starts once lynox has switched', async () => {
+    switchHold.held = true;
+    const tm = makeTaskManager([makeTask({ schedule_cron: undefined })]);
+    const router = makeRouter();
+    const { engine } = await heldTicks(tm, router, 1);
+    expect(engine.createSession).not.toHaveBeenCalled();
+    const calls = notRunCalls(tm);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchOnce}`);
+    expect(calls[0]![3]).toEqual({ keepSchedule: true, cause: { kind: 'not_run', cause: { kind: 'provider_switch', once: true }, managed: false, selfHosted: true } });
+  });
+
+  it('one push to the owner per hold, whatever the number of plans and ticks, and none naming a plan', async () => {
+    switchHold.held = true;
+    const tm = makeTaskManager([makeTask(), makeTask({ id: 'task-2', title: 'Weekly Mail', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' })]);
+    const router = makeRouter();
+    await heldTicks(tm, router, 3);
+    expect(router.sent, 'no per-plan notice beside it').toHaveLength(1);
+    expect(router.sent[0]).toEqual({ title: `\u26a0 ${EN.providerSwitchPushTitle}`, body: EN.providerSwitchPush, priority: expect.any(String), audience: 'owner' });
+  });
+
+  it('a new hold after the owner decided is told again', async () => {
+    switchHold.held = true;
+    const due: TriggerRecord[] = [makeTask()];
+    const tm = makeTaskManager(due);
+    const router = makeRouter();
+    // Held, released for a tick with nothing due (a run started there would still be running at
+    // the third tick), held again.
+    await heldTicks(tm, router, 3, (i) => {
+      switchHold.held = i !== 1;
+      vi.mocked(tm.getDueTriggers).mockReturnValue(i === 1 ? [] : due);
+    });
+    expect(holdPushes(router)).toHaveLength(2);
+  });
+
+  it('the push is said in German on a German instance', async () => {
+    switchHold.held = true;
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const engine = makeEngine(tm, ranSession(), 'de');
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { restore } = quietStderr();
+    try { await loop.tick(); } finally { restore(); }
+    expect(router.sent.map((m) => [m.title, m.body])).toEqual([[`\u26a0 ${WORKER_NOTICES.de.providerSwitchPushTitle}`, WORKER_NOTICES.de.providerSwitchPush]]);
+    expect(notRunCalls(tm)[0]![1]).toBe(`${WORKER_NOTICES.de.providerSwitchHeld} ${WORKER_NOTICES.de.providerSwitchMissed}`);
+  });
+
+  it('a run the session refuses for a hold that began after the tick read it is the hold, not a check before the start', async () => {
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const engine = makeEngine(tm, blockedSession(PROVIDER_SWITCH_HELD, undefined));
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { lines, restore } = quietStderr();
+    try { await loop.tick(); } finally { restore(); }
+    expect(engine.createSession, 'the tick read no hold, so the run started').toHaveBeenCalled();
+    const calls = notRunCalls(tm);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchMissed}`);
+    expect(calls[0]![3]).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: false } }) }));
+    expect(router.sent, 'one push for the hold, none for the plan').toEqual([expect.objectContaining({ body: EN.providerSwitchPush, audience: 'owner' })]);
+    expect(lines.join('')).toContain('stopped by the provider switch hold');
+  });
+
+  it('a one-shot the session refuses for the hold is due again and says it starts once lynox has switched', async () => {
+    const tm = makeTaskManager([makeTask({ schedule_cron: undefined })]);
+    const router = makeRouter();
+    const engine = makeEngine(tm, blockedSession(PROVIDER_SWITCH_HELD, undefined));
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { restore } = quietStderr();
+    try { await loop.tick(); } finally { restore(); }
+    const calls = notRunCalls(tm);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchOnce}`);
+    expect(calls[0]![3]).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: true } }) }));
+  });
+
+  it('a one-shot that ends or was stopped when the session refuses it for the hold is not said to start later', async () => {
+    // Ended, it is told that missed runs are not made up; stopped, it stays as it is and is told
+    // nothing of what comes next, as for any other cause.
+    // Ended: a person with access set it going by an answer, so it is not retried as the plan's run.
+    const answered = { id: 'p-1', session_id: 'thread-owner', question: 'Which customer?', answer: 'Acme', created_by: 'mandate:eva@kanzlei.example', mandate_id: 'TEST-GRANT-EVA' };
+    const store = { getAnsweredForTrigger: vi.fn(() => answered), releaseTrigger: vi.fn(() => true), getPendingForTrigger: vi.fn(() => undefined) };
+    const endsTm = makeTaskManager([makeTask({ schedule_cron: undefined, source: 'task' })]);
+    const endsEngine = Object.assign(makeEngine(endsTm, blockedSession(PROVIDER_SWITCH_HELD, undefined)), { getPromptStore: vi.fn(() => store), getThreadStore: vi.fn(() => ({ isDeleted: () => false, getThread: () => undefined })) });
+    // Stopped by its owner while it ran.
+    const stoppedTask = makeTask({ schedule_cron: undefined });
+    const stoppedTm = makeTaskManager([stoppedTask]);
+    const stoppedSession = blockedSession(PROVIDER_SWITCH_HELD, undefined);
+    vi.mocked(stoppedSession.run).mockImplementation(async () => { stoppedTask.status = 'stopped'; return PROVIDER_SWITCH_HELD; });
+    const { restore } = quietStderr();
+    try {
+      await new WorkerLoop(endsEngine, makeRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      await new WorkerLoop(makeEngine(stoppedTm, stoppedSession), makeRouter(), 60_000).tick();
+    } finally {
+      restore();
+    }
+    for (const [label, tm] of [['ends', endsTm], ['stopped', stoppedTm]] as const) {
+      const calls = notRunCalls(tm);
+      expect(calls, label).toHaveLength(1);
+      expect(calls[0]![1], label).toBe(label === 'ends' ? `${EN.providerSwitchHeld} ${EN.providerSwitchMissed}` : EN.providerSwitchHeld);
+      expect(calls[0]![3], label).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: false } }) }));
+      expect(calls[0]![3], label).not.toHaveProperty('retryAt');
+    }
+    expect(notRunCalls(endsTm)[0]![3], 'the answer ended it').toMatchObject({ endOneShot: true });
+  });
+
+  it('a read of the hold that throws starts nothing', async () => {
+    switchHold.held = 'throws';
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const { engine, lines } = await heldTicks(tm, router, 1);
+    expect(engine.createSession).not.toHaveBeenCalled();
+    expect(notRunCalls(tm)).toHaveLength(1);
+    expect(lines.join('')).toContain('reading whether model calls are held failed');
+  });
+
+  it('a start by hand is refused before anything is recorded, and the schedule stays as it was', async () => {
+    switchHold.held = true;
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const engine = makeEngine(tm, ranSession());
+    const loop = new WorkerLoop(engine, router, 60_000);
+    expect(await loop.runTriggerNow('task-1')).toEqual({ ok: false, reason: 'provider_switch_held' });
+    expect(engine.createSession).not.toHaveBeenCalled();
+    expect(tm.claimLease).not.toHaveBeenCalled();
+    expect(tm.recordTaskRun).not.toHaveBeenCalled();
+  });
+
+  it('positive control: without the hold the same plan runs and nothing is pushed of a hold', async () => {
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const { engine } = await heldTicks(tm, router, 1);
+    await vi.waitFor(() => { expect(engine.createSession).toHaveBeenCalled(); });
+    expect(holdPushes(router)).toHaveLength(0);
+    expect(notRunCalls(tm)).toHaveLength(0);
+  });
 });
 
 describe('a run the admission refused', () => {

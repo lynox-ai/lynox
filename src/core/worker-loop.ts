@@ -19,9 +19,10 @@ import { containThreadFrom, threadIsContained } from './containment.js';
 import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
+import { providerSwitchHeld, PROVIDER_SWITCH_HELD } from './exchange-provider-reset.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
+import { isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED, EVENT_PROVIDER_SWITCH_NOT_STARTED } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -805,7 +806,7 @@ export type RunTriggerNowOutcome =
   | { ok: true }
   | { ok: false; reason: 'already_running'; leaseUntil?: string }
   | { ok: false; reason: 'awaiting_hand_test'; asker: string; askerGrant: string | null; tester?: string }
-  | { ok: false; reason: 'not_found' | 'awaiting_answer' | 'awaits_owner_stamp' | 'runs_on_events' | 'paused' };
+  | { ok: false; reason: 'not_found' | 'awaiting_answer' | 'awaits_owner_stamp' | 'runs_on_events' | 'paused' | 'provider_switch_held' };
 
 export type StopHandle = 'wait' | 'session' | 'signal';
 
@@ -984,6 +985,13 @@ export class WorkerLoop {
    * after a restart it is told once more.
    */
   readonly #notRunTold = new Map<string, string>();
+  /**
+   * The owner was pushed that scheduled runs do not start while model calls are held until they
+   * decide on the switch to Anthropic (`#tellProviderSwitchHold`): once per hold, whatever the number
+   * of plans it stops. Cleared by a tick that finds no hold. In memory: a restart during the hold
+   * tells it once more.
+   */
+  #providerSwitchTold = false;
   /** Per trigger, when a run that did not start was last said in the log (`#logDidNotRun`): an agent run stopped before the model, or a workflow run the runner's gates refused before its first step. */
   readonly #blockedSaidAt = new Map<string, number>();
   /**
@@ -1345,9 +1353,6 @@ export class WorkerLoop {
     const n = WORKER_NOTICES[lang];
     const tier = readEnvAlias('LYNOX_BILLING_TIER');
     const ctx = { managed: cpSuppliesLLMKey(tier), selfHosted: !isHostedInstance(tier), watch: task.watch_config !== undefined && task.watch_config !== null };
-    const reason = notRunReason(lang, cause, { ...ctx, now });
-    // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
-    const runCause = storedNotRunCause(cause, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
     // A webhook trigger's run is for one event, which has ended: it is not given a one-shot's retry time.
     const oneShot = at === 'run' && WorkerLoop.#isOneShot(task) && !byHand;
@@ -1361,6 +1366,17 @@ export class WorkerLoop {
     // up, so it ends as with that answer.
     const pickedUp = answered || (oneShot && startedByOther(this.#runSlotOf(task.id)));
     const ends = oneShot && !held && (pickedUp || cause.kind === 'content');
+    // Inside a run, whether a one-shot held for the provider switch starts once lynox has switched
+    // is what happens to it here: given its retry time, it does; ended, it does not. Stopped or
+    // waiting, it stays as it is, and the notice says nothing of what comes next (as for any other
+    // cause below). Read here, not from the trigger's shape, so the sentence and the stored cause
+    // match.
+    const stated: NotRunCause = cause.kind === 'provider_switch' && at === 'run'
+      ? { kind: 'provider_switch', once: oneShot && !held && !ends }
+      : cause;
+    const reason = notRunReason(lang, stated, { ...ctx, now });
+    // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
+    const runCause = storedNotRunCause(stated, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     // An end is told even after the same cause was told today: the owner last heard of a new try.
     const tellKey = ends ? `${key}:end` : key;
     const retryAt = oneShot && !held && !ends
@@ -1376,6 +1392,10 @@ export class WorkerLoop {
     // checked — for a start at all.
     const waits = cap === 'daily' || cap === 'monthly' || cause.kind === 'hold' ? n.notRunWaits : n.notRunWaitsCheck;
     const then = byHand ? n.notRunByHand
+      // Held until the owner decides on the switch to Anthropic: a one-shot stays due (refused at
+      // admission, or given its retry inside its run), anything else is not made up
+      // (`#providerSwitchRefused`); a one-shot stopped or waiting meanwhile is told nothing more.
+      : stated.kind === 'provider_switch' ? (held ? undefined : stated.once ? n.providerSwitchOnce : n.providerSwitchMissed)
       : cause.kind === 'waiting' ? undefined
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
@@ -1403,6 +1423,8 @@ export class WorkerLoop {
     // Not marked told from inside a test run by hand: its push to the owner is dropped there
     // (`#notify`), and the owner who stamps the proposal must still hear of the same refusal.
     if (!inAnyTestRun()) this.#notRunTold.set(task.id, tellKey);
+    // The hold's one push tells it for every plan it stops (`#tellProviderSwitchHold`).
+    if (cause.kind === 'provider_switch') return;
     if (!this.notificationRouter.hasChannels()) return;
     const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(plan.title)}`, body: result });
     const notice = {
@@ -1419,6 +1441,54 @@ export class WorkerLoop {
       const name = this.#planNameFor(task, runAs);
       void this.#notify({ ...notice, ...say(saidAs(name)), ...forMandate }, ownSentence(name, say));
     }
+  }
+
+  /**
+   * Whether model calls are held until the owner decides on the switch to Anthropic
+   * (`providerSwitchHeld`), read once per tick. A read that throws holds: every model client is
+   * built through the same check, so a run started now would be refused at its first call anyway.
+   * A tick that finds no hold forgets that the hold was told.
+   */
+  #providerSwitchHeldNow(): boolean {
+    let held: boolean;
+    try {
+      held = providerSwitchHeld();
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] reading whether model calls are held failed, so none starts: ${processErrorText(err)}\n`);
+      held = true;
+    }
+    if (!held) this.#providerSwitchTold = false;
+    return held;
+  }
+
+  /**
+   * A due trigger that does not start while model calls are held until the owner decides on the
+   * switch to Anthropic: recorded `not_run`. A one-shot stays due, as at any admission refusal, and
+   * starts once lynox has switched; a schedule's time or a watch's check is missed, as for a run
+   * stopped inside its run, and is not made up. Fenced: a store error here must not keep the
+   * triggers after this one from their admission. Then the hold's one push.
+   */
+  #providerSwitchRefused(task: TriggerRecord): void {
+    try {
+      this.#logDidNotRun(task, 'stopped by the provider switch hold');
+      const once = WorkerLoop.#isOneShot(task);
+      this.#recordNotRun(task, { kind: 'provider_switch', once }, once ? 'admission' : 'run', null);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] recording the held run of ${task.id} failed: ${processErrorText(err)}\n`);
+    }
+    this.#tellProviderSwitchHold();
+  }
+
+  /**
+   * The owner's one push per hold that scheduled runs do not start until they decide on the switch
+   * to Anthropic. It names no plan: it is the same for every plan the hold stops.
+   */
+  #tellProviderSwitchHold(): void {
+    if (this.#providerSwitchTold || !this.notificationRouter.hasChannels()) return;
+    this.#providerSwitchTold = true;
+    const n = this.#notices();
+    const say: SayNotice = () => ({ title: `${RUN_END_LOOK.not_run.mark} ${n.providerSwitchPushTitle}`, body: n.providerSwitchPush });
+    void this.#notify({ ...say(saidAs('')), priority: RUN_END_LOOK.not_run.priority, audience: 'owner' }, ownSentence('', say));
   }
 
   /**
@@ -1512,6 +1582,16 @@ export class WorkerLoop {
    * cause's kind instead of the sentence, as the title beside it is reduced to the id.
    */
   #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false, answered = false): void {
+    // The session refused the run for the provider switch hold (it answers with the hold's fixed
+    // text), a hold that began after the tick read it: recorded as the tick records one, with the
+    // hold's one push instead of a push for this plan. Whether a one-shot starts once lynox has
+    // switched is decided where its retry is (`#recordNotRun`).
+    if (said === PROVIDER_SWITCH_HELD) {
+      this.#logDidNotRun(task, 'stopped by the provider switch hold');
+      this.#recordNotRun(task, { kind: 'provider_switch', once: false }, 'run', runAs, firstCheck, false, answered);
+      this.#tellProviderSwitchHold();
+      return;
+    }
     const budget = session.getLastRunBudget?.();
     // The session sets at most one of these per run: the budget check returns before the run's
     // admission, where nothing of the AI budget being free is found; the content check comes after.
@@ -2081,6 +2161,10 @@ export class WorkerLoop {
     // A paused plan (`plan-pause.ts`) waits for its takeover, by hand as well: refused before
     // anything is recorded, read fresh.
     if (this.#pausedNow(trigger.id)) return { ok: false, reason: 'paused' };
+    // Model calls are held until the owner decides on the switch to Anthropic: a start by hand would
+    // be refused at its first call, so it is refused here, before a lease or a record, and the
+    // trigger's schedule stays as it was.
+    if (this.#providerSwitchHeldNow()) return { ok: false, reason: 'provider_switch_held' };
     // A proposal a mandate made waits for the owner's stamp (PRD customer-granted-operator-
     // access §3.12). Refused here, before any run is recorded: the dispatch backstop would
     // refuse it too, but by recording a failed run, and a one-shot proposal recorded as
@@ -2526,6 +2610,7 @@ export class WorkerLoop {
         }
       }
 
+      const switchHeld = this.#providerSwitchHeldNow();
       for (const task of dueTasks) {
         // Skip if already executing
         if (this.activeTasks.has(task.id)) continue;
@@ -2534,6 +2619,12 @@ export class WorkerLoop {
         // and the next tick reads again. The run frame's gate reads once more and refuses a plan
         // the record names.
         if (this.#erasedNow(task.id) === 'unreadable') continue;
+        // Model calls are held until the owner decides on the switch to Anthropic: nothing reserved
+        // or leased, the run does not start (`#providerSwitchRefused`).
+        if (switchHeld) {
+          this.#providerSwitchRefused(task);
+          continue;
+        }
         // Admission control against the daily/monthly cap. This loop is fully
         // synchronous and reservePersistentBudget is synchronous, so every
         // due-task's reservation lands before any executeTask body runs — that
@@ -2746,6 +2837,8 @@ export class WorkerLoop {
         try {
           for (const ended of ledger.unreportedEnds(triggerId)) {
             if (!ledger.markReported(ended.id)) continue;
+            // Told by the hold's one push, for every plan it stops (`#tellProviderSwitchHold`).
+            if (ended.reason === EVENT_PROVIDER_SWITCH_NOT_STARTED) continue;
             if (ended.state === 'dropped' || (ended.reason !== null && EVENT_NOT_STARTED_REASONS.has(ended.reason))) {
               // Only lynox's own sentences are told; any other text stays on the event.
               const why = ended.reason === null ? NO_REASON_RECORDED : isOwnEventReason(ended.reason) ? ended.reason : WITHHELD_REASON;
@@ -2797,6 +2890,15 @@ export class WorkerLoop {
         }
         const lost = ledger.unreportedRunning(triggerId);
         if (event === undefined && lost.length === 0) continue;
+        // Model calls are held until the owner decides on the switch to Anthropic: the waiting events
+        // end without a run and are not made up, the trigger's card says why, and the hold's one push
+        // tells it. A lost run's report needs no model and is made under the lease below.
+        if (event !== undefined && this.#providerSwitchHeldNow()) {
+          ledger.dropWaiting(triggerId, EVENT_PROVIDER_SWITCH_NOT_STARTED);
+          this.#recordNotRun(trigger, { kind: 'provider_switch', once: false }, 'run', null, false, true);
+          this.#tellProviderSwitchHold();
+          continue;
+        }
 
         const grant = reservationEstimate(trigger);
         const reservation = reservePersistentBudget(grant);

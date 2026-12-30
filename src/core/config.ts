@@ -1303,6 +1303,21 @@ export function readUserConfig(): LynoxUserConfig {
   return readConfigFile(filePath) ?? {};
 }
 
+/**
+ * Whether the user config file exists and cannot be read (not JSON, not the schema, a read error),
+ * which {@link readUserConfig} returns as `{}`, the same as a missing file. A check that must fail
+ * closed asks this. Quiet: the reader that loads the file already writes the warning.
+ */
+export function userConfigUnreadable(): boolean {
+  const filePath = join(getUserConfigDir(), CONFIG_FILENAME);
+  if (!existsSync(filePath)) return false;
+  try {
+    return !LynoxUserConfigSchema.safeParse(JSON.parse(readFileSync(filePath, 'utf-8'))).success;
+  } catch {
+    return true;
+  }
+}
+
 let _vaultApiKeyExists: boolean | null = null;
 
 export function hasApiKey(): boolean {

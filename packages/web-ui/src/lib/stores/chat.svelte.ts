@@ -3829,6 +3829,10 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				// detail line, and `done` does not render it a second time as the reply.
 				const detail = String(data['detail'] ?? '').slice(0, 300);
 				msg.note = { code: 'hold_exhausted', ...(detail ? { detail } : {}) };
+			} else if (code === 'run_blocked' && data['reason'] === 'provider_switch_held') {
+				// Held until the owner decides on the switch to Anthropic: a note worded for its reader,
+				// as a reload shows it; `done` does not render the engine's sentence as the reply.
+				msg.note = { code: 'provider_switch_held' };
 			} else if (code === 'run_blocked') {
 				// A run the engine fail-closed before the LLM (stale managed-credit
 				// status, budget reached). 'info' not 'error' — it's transient and
@@ -3877,7 +3881,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// so the `!msg.content` guard prevents a duplicate render.
 			const streamedText = msg.blocks?.some(b => b.type === 'text' && b.text) ?? false;
 			const result = typeof data['result'] === 'string' ? data['result'] : '';
-			if (!msg.content && !streamedText && result.trim() && msg.note?.code !== 'hold_exhausted') {
+			if (!msg.content && !streamedText && result.trim() && msg.note?.code !== 'hold_exhausted' && msg.note?.code !== 'provider_switch_held') {
 				msg.content = result;
 				// The engine says when the result is its own sentence, not the model's (`notice`):
 				// shown as the note a reload shows, without the AI mark. Anything else stays text.

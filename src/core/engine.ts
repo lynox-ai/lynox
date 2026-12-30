@@ -23,7 +23,7 @@ import type { Memory } from './memory.js';
 import { BatchIndex } from './batch-index.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { loadConfig, getLynoxDir } from './config.js';
-import { resetProviderOffList } from './exchange-provider-reset.js';
+import { providerSwitchHeld, resetProviderOffList } from './exchange-provider-reset.js';
 import { readEnvAlias } from './env.js';
 import { RunHistory } from './run-history.js';
 import { pruneWireSinks, isProvisionedInstance } from './wire-capture.js';
@@ -654,10 +654,14 @@ export class Engine {
   private _modelDerivedFromDefaultTier = false;
 
   constructor(config: LynoxConfig) {
-    // Before the first load: with the Shopify exchange on, a Mistral pick goes back to Anthropic
-    // (`exchange-provider-reset.ts`). A failed write leaves the pick, which the provider list refuses.
+    // Before the first load: with the Shopify exchange on, a Mistral pick goes back to Anthropic once
+    // the owner has decided on it (`exchange-provider-reset.ts`). A failed write leaves the pick,
+    // which the provider list refuses.
     try {
       if (resetProviderOffList() !== null) process.stderr.write('[lynox] Shopify exchange is on: the provider pick went from Mistral back to Anthropic.\n');
+      // Held instead: the owner has not decided on the switch, so the pick stays and no model
+      // client sends (llm-client.ts). `/api/health` answers `degraded` meanwhile, the operator's alert.
+      else if (providerSwitchHeld()) process.stderr.write('[lynox] Shopify exchange is on and the owner picked Mistral: model calls are held until the owner decides on the switch to Anthropic.\n');
     } catch (err: unknown) {
       process.stderr.write(`[lynox] Could not move the provider pick off Mistral: ${processErrorText(err)}\n`);
     }

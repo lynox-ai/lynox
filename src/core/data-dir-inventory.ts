@@ -218,6 +218,12 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     why: 'a notice about this instance\'s own boot (it moved the provider pick off Mistral), shown until the owner dismisses it; on another installation it would be false',
   },
   {
+    // The owner's decision to switch from Mistral to Anthropic for the Shopify exchange, with when
+    // and by whom (`exchange-provider-reset.ts`); until it is there, no model call goes out.
+    name: 'provider-consent.json', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'), erase: REMOVE,
+    why: 'a decision for this instance\'s turn-on of the Shopify exchange; it ends when the exchange is turned off, and on another installation the owner decides again',
+  },
+  {
     name: '.cache-salt', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'), erase: keep('a random partition salt for the provider cache key, regenerated on demand; no user content'),
     why: 'per-tenant partition for a shared provider cache key — regenerated on demand, and MIGRATING it would be a defect: two instances sharing a salt collide in exactly the partition it exists to separate',
   },

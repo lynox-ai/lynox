@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { notRunReason as engineReason, notRunNextSentence, capResetAt, limitStopCard, type NotRunCause as EngineCause } from '../../../../../src/core/worker-notices.js';
+import { notRunReason as engineReason, notRunNextSentence, capResetAt, limitStopCard, WORKER_NOTICES, type NotRunCause as EngineCause } from '../../../../../src/core/worker-notices.js';
 import type { LimitStopRunCause } from '../../../../../src/core/not-run-cause.js';
 import { storedNotRunCause } from '../../../../../src/core/not-run-cause.js';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
@@ -212,6 +212,50 @@ describe('a stored cause on the card', () => {
   it('of a kind this view does not know says nothing', () => {
     const unknown = { kind: 'not_run', cause: { kind: 'later' }, managed: false, selfHosted: false } as unknown as BlockedReason;
     expect(blockedReasonParts(unknown, tr, { now: NOW, lang: 'en' })).toEqual({ before: '', hosts: [], after: '' });
+  });
+});
+
+describe('a run held until the owner decides on the switch to Anthropic', () => {
+  // The card's line is the engine's sentence for the owner, after "Not started:" (or "Not started
+  // yet:" for a one-shot, which stays due); a person with access reads that the owner decides.
+  const LEAD = { de: { missed: 'Nicht gestartet: ', once: 'Noch nicht gestartet: ' }, en: { missed: 'Not started: ', once: 'Not started yet: ' } } as const;
+  const lower = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1);
+
+  for (const lang of ['de', 'en'] as const) {
+    for (const once of [false, true]) {
+      const which = once ? 'once' : 'missed';
+      it(`${lang}, ${which}: the owner reads the engine's sentence, through the stored form`, () => {
+        setLocale(lang);
+        const cause: EngineCause = { kind: 'provider_switch', once };
+        const stored = storedNotRunCause(cause, { managed: true, selfHosted: false, watch: false, resetAt: (c) => capResetAt(c, NOW) });
+        const reason: BlockedReason = { kind: 'not_run', cause: stored.cause as NotRunCause, managed: stored.managed, selfHosted: stored.selfHosted };
+        const engine = engineReason(lang, cause, { managed: true, selfHosted: false, now: NOW });
+        const n = WORKER_NOTICES[lang];
+        const tail = once ? n.providerSwitchOnce : n.providerSwitchMissed;
+        const body = lang === 'en' ? lower(engine) : engine;
+        expect(blockedReasonParts(reason, tr, { now: NOW, lang, timeZone: ZONE, owner: true }).before).toBe(`${LEAD[lang][which]}${body} ${tail}`);
+      });
+
+      it(`${lang}, ${which}: a person with access, and a reader not known yet, read that the owner decides`, () => {
+        setLocale(lang);
+        const reason: BlockedReason = { kind: 'not_run', cause: { kind: 'provider_switch', once }, managed: true, selfHosted: false };
+        const person = blockedReasonParts(reason, tr, { now: NOW, lang, timeZone: ZONE, owner: false }).before;
+        expect(person.startsWith(LEAD[lang][which])).toBe(true);
+        expect(person).toContain(lang === 'de' ? 'Der Inhaber dieser Instanz hat noch nicht entschieden' : 'the owner of this instance has not yet decided');
+        expect(person).not.toContain(lang === 'de' ? 'Karte' : 'card');
+        expect(person.endsWith(once ? WORKER_NOTICES[lang].providerSwitchOnce : WORKER_NOTICES[lang].providerSwitchMissed)).toBe(true);
+        expect(blockedReasonParts(reason, tr, { now: NOW, lang, timeZone: ZONE }).before).toBe(person);
+      });
+    }
+  }
+
+  it('a stored cause without its flag says nothing rather than a key', () => {
+    const reason = { kind: 'not_run', cause: { kind: 'provider_switch' }, managed: true, selfHosted: false } as unknown as BlockedReason;
+    expect(blockedReasonParts(reason, tr, { now: NOW, lang: 'en', owner: true }).before).toBe('');
+  });
+
+  it('does not hold the next run: the card says it of the last one', () => {
+    expect(holdsNextRun({ kind: 'not_run', cause: { kind: 'provider_switch', once: false }, managed: true, selfHosted: false })).toBe(false);
   });
 });
 

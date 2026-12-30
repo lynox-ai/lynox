@@ -37,6 +37,7 @@
 	import LLMAdvancedView from './LLMAdvancedView.svelte';
 	import { isMandateSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 	import ProviderResetLine from './ProviderResetLine.svelte';
+	import ProviderSwitchCard from './ProviderSwitchCard.svelte';
 	import OwnerOnlyNotice from './settings-readonly/OwnerOnlyNotice.svelte';
 	import ReadOnlyRows from './settings-readonly/ReadOnlyRows.svelte';
 	import { endpointText, optionLabel, orNotSet } from './settings-readonly/values.js';
@@ -1212,6 +1213,7 @@
 		</div>
 	{/if}
 
+	<ProviderSwitchCard />
 	<ProviderResetLine />
 
 	{#if captureDegraded}

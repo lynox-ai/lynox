@@ -243,6 +243,18 @@ const mockCpUsageSummary = vi.fn().mockResolvedValue(null);
 // Where the Brave key came from at the start, for the secrets/status restart rule; `undefined`
 // leaves the real answer.
 const braveSourceForTest = vi.hoisted(() => ({ value: undefined as 'env' | 'vault' | 'managed' | null | undefined }));
+// Whether reading the provider switch hold throws, or what it answers; `false`/`undefined` leave the real answer.
+const providerHoldForTest = vi.hoisted(() => ({ throws: false, held: undefined as boolean | undefined }));
+vi.mock('../core/exchange-provider-reset.js', async (importActual) => {
+  const actual = await importActual<typeof import('../core/exchange-provider-reset.js')>();
+  return {
+    ...actual,
+    providerSwitchHeld: () => {
+      if (providerHoldForTest.throws) throw new Error('hold read failed');
+      return providerHoldForTest.held ?? actual.providerSwitchHeld();
+    },
+  };
+});
 vi.mock('../core/engine-init.js', async (importActual) => {
   const actual = await importActual<typeof import('../core/engine-init.js')>();
   return { ...actual, braveKeySource: () => (braveSourceForTest.value === undefined ? actual.braveKeySource() : braveSourceForTest.value) };
@@ -659,6 +671,8 @@ vi.mock('../core/config.js', async (importOriginal) => ({
     api_key: 'sk-ant-secret-key',
   }),
   saveUserConfig: vi.fn(),
+  // The config above is readable; the held-switch check asks this beside it.
+  userConfigUnreadable: vi.fn().mockReturnValue(false),
   reloadConfig: vi.fn(),
   // The /api/config picker-label branch calls this for a managed hybrid tier_set. These
   // route tests don't assert the constraint semantics (FN-7 is verified live on staging),
@@ -1042,6 +1056,18 @@ describe('LynoxHTTPApi', () => {
       expect(res.status).toBe(200);
       const body = await res.json() as { status: string };
       expect(body.status).toBe('degraded');
+    });
+
+    it('says degraded when reading the provider switch hold fails, as every model client then sends nothing', async () => {
+      providerHoldForTest.throws = true;
+      try {
+        const res = await fetch(`${baseUrl}/health`);
+        expect(res.status).toBe(200);
+        expect((await res.json() as { status: string }).status).toBe('degraded');
+      } finally {
+        providerHoldForTest.throws = false;
+        (api as unknown as HealthHost).healthCache = null;
+      }
     });
 
     it('returns ok without auth', async () => {
@@ -10265,6 +10291,41 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('a stored file that cannot be read, while held, is not overwritten by a save of any field', async () => {
+        // Merged as {}, the save would write a readable file without a Mistral pick and end the hold
+        // without the owner's decision. Each half alone does not refuse: that is the control.
+        const { userConfigUnreadable } = await import('../core/config.js');
+        const unreadable = userConfigUnreadable as unknown as { mockReturnValue: (v: boolean) => void };
+        const put = (): Promise<Response> => jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ thinking_mode: 'disabled' }) });
+        try {
+          for (const [isUnreadable, held, refused] of [[true, true, true], [true, false, false], [false, true, false]] as const) {
+            repayRateWindow();
+            unreadable.mockReturnValue(isUnreadable);
+            providerHoldForTest.held = held;
+            const before = await saves();
+            const res = await put();
+            const label = `unreadable=${isUnreadable} held=${held}`;
+            if (refused) {
+              expect(res.status, label).toBe(409);
+              expect(((await res.json()) as { code?: string }).code, label).toBe('provider_switch_held');
+              expect(await saves(), label).toBe(before);
+            } else {
+              expect(res.status, label).toBe(200);
+            }
+          }
+          // A read of the hold that fails counts as held.
+          repayRateWindow();
+          unreadable.mockReturnValue(true);
+          providerHoldForTest.held = undefined;
+          providerHoldForTest.throws = true;
+          expect((await put()).status, 'read fails').toBe(409);
+        } finally {
+          unreadable.mockReturnValue(false);
+          providerHoldForTest.held = undefined;
+          providerHoldForTest.throws = false;
+        }
+      });
+
       it('a stored slot re-sent without the key GET redacted does not block saving the rest', async () => {
         repayRateWindow();
         await stored({ ...DEFAULT_STORED, tier_preset: 'max-quality', tier_set: { deep: { provider: 'anthropic', model_id: 'claude-retired-model', api_key: 'sk-user-own' } } });
@@ -15145,6 +15206,17 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    it('POST /api/triggers/:id/run says a start by hand is held until the owner decides on the switch, with its own code', async () => {
+      const { PROVIDER_SWITCH_HELD } = await import('../core/exchange-provider-reset.js');
+      await withLoop(() => Promise.resolve({ ok: false, reason: 'provider_switch_held' }), async () => {
+        const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });
+        expect(res.status).toBe(409);
+        const body = await res.json() as { code?: string; error?: string };
+        expect(body.code).toBe('provider_switch_held');
+        expect(body.error).toBe(PROVIDER_SWITCH_HELD);
+      });
+    });
+
     it('POST /api/triggers/:id/run carries a CODE for the waiting case, not just a sentence', async () => {
       await withLoop(() => Promise.resolve({ ok: false, reason: 'awaiting_answer' }), async () => {
         const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });
@@ -19143,6 +19215,20 @@ describe('LynoxHTTPApi', () => {
       expect(body.stepErrors[0]!.error).toContain('step refused');
       // and the object shape is untouched
       expect(body.stepErrors[0]!.stepId).toBe('step-2');
+    });
+
+    it('POST /api/workflows/:id/run starts nothing when reading the provider switch hold fails', async () => {
+      // Counted as held, as in every model client: refused before the runner, with the hold's code.
+      mockRunSavedWorkflow.mockClear();
+      providerHoldForTest.throws = true;
+      try {
+        const res = await jsonFetch('/api/workflows/wf-1/run', { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { code?: string }).code).toBe('provider_switch_held');
+        expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
+      } finally {
+        providerHoldForTest.throws = false;
+      }
     });
 
     it('POST /api/workflows/:id/run executes a saved workflow', async () => {

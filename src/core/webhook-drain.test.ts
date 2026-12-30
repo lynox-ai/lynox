@@ -11,6 +11,7 @@ import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { WebhookDeliveryCounts } from './webhook-alarm.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
+import { EVENT_PROVIDER_SWITCH_NOT_STARTED } from './worker-notices.js';
 import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_OVERWRITE_HELD, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { EVENT_LIMIT_STOPPED, EVENT_RUN_LIMIT_NOT_STARTED, WORKER_NOTICES, eventLimitStopped, isOwnEventReason } from './worker-notices.js';
 import { LIMIT_STOP_ERRORS } from '../types/orchestration.js';
@@ -52,6 +53,12 @@ vi.mock('./session-budget.js', async (importOriginal) => {
     releaseReservation: (r: Parameters<typeof real.releaseReservation>[0]) => { budget.released++; budget.releasedUSD += r.reservedUSD; real.releaseReservation(r); },
   };
 });
+// Whether model calls are held until the owner decides on the switch to Anthropic: off unless a case holds them.
+const switchHold = vi.hoisted(() => ({ held: false }));
+vi.mock('./exchange-provider-reset.js', async (importActual) => ({
+  ...(await importActual<typeof import('./exchange-provider-reset.js')>()),
+  providerSwitchHeld: () => switchHold.held,
+}));
 vi.mock('./saved-workflow-runner.js', () => ({ runGuardedSavedWorkflow: (...args: unknown[]) => runner.run(...args) }));
 vi.mock('../tools/builtin/pipeline.js', async (importOriginal) => {
   const { withOwnerStamp } = await import('./workflow-stamp.js');
@@ -987,6 +994,39 @@ describe('the webhook drain', () => {
     await loop.tick();
     expect(runner.run).not.toHaveBeenCalled();
     expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([body]);
+  });
+
+  // Model calls are held until the owner decides on the switch to Anthropic: an event ends without a
+  // run and is not made up, the trigger's card says why, and the hold's one push tells it, never a
+  // push per event or per trigger.
+  it('ends the events that came while model calls are held, not run, told by the hold\'s one push alone', async () => {
+    switchHold.held = true;
+    try {
+      const t = sharedTrigger();
+      const other = sharedTrigger();
+      const first = deliver(t);
+      const second = deliver(t);
+      const third = deliver(other);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      await loop.tick();
+      // The pass that would tell the ended events.
+      await loop.tick();
+      expect(runner.run).not.toHaveBeenCalled();
+      for (const [trigger, id] of [[t, first], [t, second], [other, third]] as const) {
+        expect([eventOf(trigger, id).state, eventOf(trigger, id).reason]).toEqual(['dropped', EVENT_PROVIDER_SWITCH_NOT_STARTED]);
+      }
+      const en = WORKER_NOTICES.en;
+      expect(tm.getTrigger(t)!.last_run_status).toBe('not_run');
+      expect(tm.getTrigger(t)!.last_run_result).toBe(`${en.providerSwitchHeld} ${en.providerSwitchMissed}`);
+      expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([en.providerSwitchPush]);
+      expect(stderr.mock.calls.some((c) => String(c[0]).includes(EVENT_PROVIDER_SWITCH_NOT_STARTED)), 'not said as a dropped event either').toBe(false);
+      // Not made up once the owner has decided.
+      switchHold.held = false;
+      await loop.tick();
+      expect(runner.run).not.toHaveBeenCalled();
+    } finally {
+      switchHold.held = false;
+    }
   });
 
   it('tells the owner, and the mandate that set the trigger up, of an event the hold stopped', async () => {
