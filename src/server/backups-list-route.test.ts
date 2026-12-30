@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -152,6 +152,28 @@ describe('GET /api/backups: files only on request (real engine)', () => {
     const folded = id.toLowerCase();
     expect(folded).not.toBe(id);
     expect(await restoreOf(folded)).toEqual({ status: 404, listed: false });
+  });
+
+  it('a restore by the name of a link in the backup folder is not found, and the list does not show it', async () => {
+    const elsewhere = join(dir, 'elsewhere');
+    cpSync(backupPath, elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, 'manifest.json'), 'not json');
+    const name = `${id.split('-').slice(0, 3).join('-')}-8`;
+    symlinkSync(elsewhere, join(dirname(backupPath), name));
+    try {
+      const res = await fetch(`${baseUrl}/api/backups/${encodeURIComponent(name)}/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allow_unverified: true }),
+      });
+      await res.text();
+      expect(res.status).toBe(404);
+      const list = (await (await call('GET', '/api/backups')).json()) as { backups: { backup_id: string }[] };
+      expect(list.backups.some(b => b.backup_id === name)).toBe(false);
+    } finally {
+      rmSync(join(dirname(backupPath), name), { force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
   });
 
   it('control: a folder by a backup\'s own name, with the same unreadable manifest, gets past the door', async () => {

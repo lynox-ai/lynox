@@ -1914,14 +1914,13 @@ export class BackupManager {
 
   /**
    * Whether `name` is a backup the list can show: the name `createBackup` gives a finished backup's
-   * folder (never its temp), standing byte for byte as a folder name in the backup folder. A
-   * filesystem that folds names would open the folder under a case-folded name too; the list never
-   * shows that name, so it is refused.
+   * folder (never its temp), standing byte for byte in the backup folder as a folder, not a link,
+   * as `listBackups` asks it. The name's form refuses a case-folded name before the folder is read.
    */
   private listedName(name: string): boolean {
     if (!BACKUP_FOLDER_NAME.test(name) || name.endsWith('.tmp')) return false;
     try {
-      return readdirSync(this.backupDir).includes(name);
+      return readdirSync(this.backupDir, { withFileTypes: true }).some(entry => entry.name === name && entry.isDirectory());
     } catch {
       return false;
     }

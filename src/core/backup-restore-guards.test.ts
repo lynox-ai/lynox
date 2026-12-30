@@ -726,6 +726,17 @@ describe('a restore takes only a backup the list shows', () => {
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
   });
 
+  it('refuses a link in the backup folder under a backup\'s name, and nothing is replaced', async () => {
+    const { m, made, copy } = await copied(() => join(tmp, 'elsewhere'));
+    const link = join(dirname(made), `${basename(made).split('-').slice(0, 3).join('-')}-9`);
+    symlinkSync(copy, link);
+    expect(m.listBackups().map(b => b.backup_id)).not.toContain(basename(link));
+    expect(m.getBackupPath(basename(link))).toBeNull();
+    const result = await m.restoreBackup(link, { allowUnverified: true });
+    expect(result).toMatchObject({ success: false, error: REFUSED });
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
   it('control: the backup itself is restored', async () => {
     const { m, made } = await copied(() => join(tmp, 'unused'));
     const result = await m.restoreBackup(made, { allowUnverified: true });
