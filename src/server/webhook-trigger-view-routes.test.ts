@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -368,7 +368,7 @@ describe('webhook trigger view routes (real engine)', () => {
   });
 
   describe('an event a spending limit ended, while the same period cap is reached', () => {
-    type Listed = { id: string; runs_again: boolean; held_by?: string; held_until?: string; held_raisable?: boolean };
+    type Listed = { id: string; runs_again: boolean; held_by?: string; held_until?: string; held_way?: string };
     /** Spend recorded today, against the caps given: the budget the route reads, as the engine sets it. */
     const spend = (todayUSD: number, monthUSD: number, caps: { daily: number; monthly: number; own?: Array<'daily' | 'monthly'> }): void => {
       const today = new Date().toISOString().slice(0, 10);
@@ -399,27 +399,54 @@ describe('webhook trigger view routes (real engine)', () => {
       const t = trigger('products/update');
       const stopped = event(t.id, 'failed', eventLimitStopped(2));
       const shown = (await list(t.id)).get(stopped);
-      expect(shown).toMatchObject({ runs_again: false, held_by: 'daily', held_until: nextUtcMidnight(), held_raisable: true });
+      expect(shown).toMatchObject({ runs_again: false, held_by: 'daily', held_until: nextUtcMidnight(), held_way: 'settings' });
       const refused = await run(t.id, stopped);
       expect(refused.status).toBe(409);
-      expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'daily', held_until: nextUtcMidnight(), held_raisable: true });
+      expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'daily', held_until: nextUtcMidnight(), held_way: 'settings' });
       expect(String(refused.body['error'])).toContain('daily limit is reached');
       expect(stateOf(stopped)).toBe('failed');
     });
 
-    it('at both caps the month holds, a run the cap kept from starting is held too, and a cap the owner did not set offers no way to sooner', async () => {
+    it('at both caps the month holds, a run the cap kept from starting is held too, and a cap a self-hosted owner set through the environment names no way to sooner', async () => {
       spend(5, 500, { daily: 5, monthly: 500 });
       const t = trigger('products/update');
       const noStep = event(t.id, 'failed', eventLimitStopped());
       const notStarted = event(t.id, 'failed', EVENT_CAP_NOT_STARTED);
       const shown = await list(t.id);
       for (const id of [noStep, notStarted]) {
-        expect(shown.get(id)).toMatchObject({ runs_again: false, held_by: 'monthly', held_until: nextUtcFirst(), held_raisable: false });
+        expect(shown.get(id)).toMatchObject({ runs_again: false, held_by: 'monthly', held_until: nextUtcFirst(), held_way: 'none' });
         const refused = await run(t.id, id);
         expect(refused.status).toBe(409);
-        expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'monthly', held_raisable: false });
+        expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'monthly', held_way: 'none' });
         expect(stateOf(id)).toBe('failed');
       }
+    });
+
+    it('on an instance lynox hosts, a cap the owner did not set names support as the way to sooner', async () => {
+      process.env['LYNOX_BILLING_TIER'] = 'managed';
+      try {
+        spend(5, 5, { daily: 5, monthly: 500 });
+        const t = trigger('products/update');
+        const stopped = event(t.id, 'failed', eventLimitStopped(1));
+        expect((await list(t.id)).get(stopped)).toMatchObject({ runs_again: false, held_by: 'daily', held_way: 'support' });
+        expect((await run(t.id, stopped)).body).toMatchObject({ code: 'limit_reached', held_way: 'support' });
+      } finally {
+        delete process.env['LYNOX_BILLING_TIER'];
+      }
+    });
+
+    it('a start by hand that is taken forgets what was told of the trigger\'s stops, so its run is told however it ends', async () => {
+      const loop = engine().getWorkerLoop();
+      expect(loop, 'the engine runs a worker loop').not.toBeNull();
+      const forgot = vi.spyOn(loop!, 'startedByHand');
+      spend(5, 5, { daily: 5, monthly: 500, own: ['daily'] });
+      const t = trigger('products/update');
+      const stopped = event(t.id, 'failed', eventLimitStopped(1));
+      expect((await run(t.id, stopped)).status).toBe(409);
+      expect(forgot).not.toHaveBeenCalled();
+      resetPersistentBudget();
+      expect((await run(t.id, stopped)).status).toBe(200);
+      expect(forgot).toHaveBeenCalledExactlyOnceWith(t.id);
     });
 
     it('an event another reason ended is not held at the cap, and below the cap a limit-stopped one is offered and starts', async () => {

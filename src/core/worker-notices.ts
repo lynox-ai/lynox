@@ -976,11 +976,12 @@ export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | nul
 
 /**
  * The period cap that holds back a start by hand of an event a spending limit ended: the month's
- * while it is reached (it outlasts the day's), else the day's, else none. A new run would stop at
- * the same cap again, and its stop is told once per period (`WorkerLoop#recordLimitStop`), so the
- * owner who started it would hear nothing. An event any other reason ended is not held here, and
- * neither is one only the limit per run stopped while no period cap is reached: that limit has no
- * period to wait for.
+ * while it is reached (it outlasts the day's), else the day's, else none. While it is reached a new
+ * run does not begin (the runner refuses it before its first step), so the page says when the event
+ * can be started again instead of offering a start that does nothing. An event any other reason
+ * ended is not held here, and neither is one the limit per run stopped while no period cap is
+ * reached: that limit has no period to wait for, and its start by hand is told however it ends
+ * (`WorkerLoop.startedByHand`).
  */
 export function eventRerunHeldBy(stored: string | null, reached: { readonly daily: boolean; readonly monthly: boolean }): 'daily' | 'monthly' | null {
   if (stored === null || (stored !== EVENT_CAP_NOT_STARTED && eventLimitStoppedStep(stored) === undefined)) return null;

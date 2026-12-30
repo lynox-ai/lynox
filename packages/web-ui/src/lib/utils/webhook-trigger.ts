@@ -39,8 +39,8 @@ export interface WebhookEvent {
 	held_by?: 'daily' | 'monthly';
 	/** When that period ends (UTC midnight, or the 1st at UTC midnight), as ISO. */
 	held_until?: string;
-	/** Whether the owner set that cap and so can raise it in the settings. */
-	held_raisable?: boolean;
+	/** Where it can come sooner: the owner raises the cap in the settings, writes to support (the plan sets it), or neither. */
+	held_way?: 'settings' | 'support' | 'none';
 }
 
 const two = (n: number): string => String(n).padStart(2, '0');
@@ -65,8 +65,9 @@ export function heldUntilText(cap: 'daily' | 'monthly', iso: string, locale: Loc
 
 /**
  * What a held event says in place of its button: when it can be started by hand again and why,
- * and the way to sooner only where the owner's own cap holds, since only that one is
- * raised under Settings → Limits. Empty for an event that is not held.
+ * then the way to sooner: under Settings → Limits where the owner's own cap holds, through support
+ * where the plan sets it, none where the owner set it through the environment. Empty for an event
+ * that is not held.
  */
 export function heldLines(ev: WebhookEvent, now: Date = new Date()): string[] {
 	if ((ev.held_by !== 'daily' && ev.held_by !== 'monthly') || typeof ev.held_until !== 'string') return [];
@@ -74,7 +75,8 @@ export function heldLines(ev: WebhookEvent, now: Date = new Date()): string[] {
 	const lines = [ev.held_by === 'daily'
 		? tf('triggers.webhook.events.retry_blocked_day', { time: when })
 		: tf('triggers.webhook.events.retry_blocked_month', { date: when })];
-	if (ev.held_raisable === true) lines.push(t('triggers.webhook.events.retry_blocked_sooner'));
+	if (ev.held_way === 'settings') lines.push(t('triggers.webhook.events.retry_blocked_sooner'));
+	else if (ev.held_way === 'support') lines.push(t('triggers.webhook.events.retry_blocked_support'));
 	return lines;
 }
 

@@ -352,26 +352,28 @@ describe('a webhook trigger\'s row', () => {
 
 		const failed = { state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Ein Lauf stoppte an einem Ausgabenlimit.' };
 
-		it('says in place of the button when it can be started again and why, with the way to sooner only where the owner set the cap', async () => {
+		it('says in place of the button when it can be started again and why, with the way to sooner the engine names: the settings, support, or none', async () => {
 			const at = new Date();
 			const dayEnd = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1)).toISOString();
 			const monthEnd = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1)).toISOString();
-			rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 3 }) }];
+			rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 4 }) }];
 			events = [
-				{ id: 'e-day', ...failed, runs_again: false, held_by: 'daily', held_until: dayEnd, held_raisable: true },
-				{ id: 'e-month', ...failed, runs_again: false, held_by: 'monthly', held_until: monthEnd, held_raisable: false },
+				{ id: 'e-day', ...failed, runs_again: false, held_by: 'daily', held_until: dayEnd, held_way: 'settings' },
+				{ id: 'e-month', ...failed, runs_again: false, held_by: 'monthly', held_until: monthEnd, held_way: 'support' },
+				{ id: 'e-self', ...failed, runs_again: false, held_by: 'daily', held_until: dayEnd, held_way: 'none' },
 				{ id: 'e-free', ...failed, runs_again: true },
 			];
 			await render();
 			q('[data-webhook-events-toggle]')!.click();
 			await settle();
 			const items = all('[data-webhook-event]');
-			expect(items.map((i) => i.querySelector('[data-webhook-event-retry]') !== null)).toEqual([false, false, true]);
-			expect(items.map((i) => i.querySelector('[data-webhook-event-retry-note]') !== null)).toEqual([false, false, true]);
+			expect(items.map((i) => i.querySelector('[data-webhook-event-retry]') !== null)).toEqual([false, false, false, true]);
+			expect(items.map((i) => i.querySelector('[data-webhook-event-retry-note]') !== null)).toEqual([false, false, false, true]);
 			const held = items.map((i) => i.querySelector('[data-webhook-event-held]')?.textContent ?? null);
 			expect(held[0]).toBe(`${t('triggers.webhook.events.retry_blocked_day').replace('{time}', heldUntilText('daily', dayEnd, 'de'))} ${t('triggers.webhook.events.retry_blocked_sooner')}`);
-			expect(held[1]).toBe(t('triggers.webhook.events.retry_blocked_month').replace('{date}', heldUntilText('monthly', monthEnd, 'de')));
-			expect(held[2]).toBeNull();
+			expect(held[1]).toBe(`${t('triggers.webhook.events.retry_blocked_month').replace('{date}', heldUntilText('monthly', monthEnd, 'de'))} ${t('triggers.webhook.events.retry_blocked_support')}`);
+			expect(held[2]).toBe(t('triggers.webhook.events.retry_blocked_day').replace('{time}', heldUntilText('daily', dayEnd, 'de')));
+			expect(held[3]).toBeNull();
 		});
 
 		it('a start the route refuses at the cap is told by the same sentence, and the list is read again', async () => {
@@ -379,7 +381,7 @@ describe('a webhook trigger\'s row', () => {
 			const dayEnd = '2026-12-31T00:00:00.000Z';
 			rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 1 }) }];
 			events = [{ id: 'e-f', ...failed, runs_again: true }];
-			runAnswer = { status: 409, body: { error: 'The daily limit is reached.', code: 'limit_reached', held_by: 'daily', held_until: dayEnd, held_raisable: false } };
+			runAnswer = { status: 409, body: { error: 'The daily limit is reached.', code: 'limit_reached', held_by: 'daily', held_until: dayEnd, held_way: 'none' } };
 			await render();
 			q('[data-webhook-events-toggle]')!.click();
 			await settle();
@@ -411,13 +413,15 @@ describe('a webhook trigger\'s row', () => {
 
 		it('the held sentences in both languages', () => {
 			setLocale('de');
-			expect(t('triggers.webhook.events.retry_blocked_day')).toBe('Von Hand starten geht erst wieder ab {time}. Das Tageslimit ist erreicht, und ein neuer Lauf hielte wieder daran an.');
-			expect(t('triggers.webhook.events.retry_blocked_month')).toBe('Von Hand starten geht erst wieder ab {date}. Das Monatslimit ist erreicht, und ein neuer Lauf hielte wieder daran an.');
+			expect(t('triggers.webhook.events.retry_blocked_day')).toBe('Von Hand starten geht erst wieder ab {time}. Das Tageslimit ist erreicht, und ein neuer Lauf hielte daran an.');
+			expect(t('triggers.webhook.events.retry_blocked_month')).toBe('Von Hand starten geht erst wieder ab {date}. Das Monatslimit ist erreicht, und ein neuer Lauf hielte daran an.');
 			expect(t('triggers.webhook.events.retry_blocked_sooner')).toBe('Früher geht es, wenn du das Limit unter Einstellungen → Limits anhebst.');
+			expect(t('triggers.webhook.events.retry_blocked_support')).toBe('Das Limit ist für diese Instanz festgelegt. Willst du es ändern, schreib an support@lynox.ai.');
 			setLocale('en');
-			expect(t('triggers.webhook.events.retry_blocked_day')).toBe('You can start it by hand again from {time}. The daily limit is reached, and a new run would stop at it again.');
-			expect(t('triggers.webhook.events.retry_blocked_month')).toBe('You can start it by hand again from {date}. The monthly limit is reached, and a new run would stop at it again.');
+			expect(t('triggers.webhook.events.retry_blocked_day')).toBe('You can start it by hand again from {time}. The daily limit is reached, and a new run would stop at it.');
+			expect(t('triggers.webhook.events.retry_blocked_month')).toBe('You can start it by hand again from {date}. The monthly limit is reached, and a new run would stop at it.');
 			expect(t('triggers.webhook.events.retry_blocked_sooner')).toBe('Sooner if you raise the limit in Settings → Limits.');
+			expect(t('triggers.webhook.events.retry_blocked_support')).toBe('The limit is set for this instance. To change it, write to support@lynox.ai.');
 		});
 	});
 });

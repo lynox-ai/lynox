@@ -1995,6 +1995,16 @@ function keyInputRefused(res: ServerResponse, err: unknown): boolean {
 /** How the destination's importer starts its refusal of a second handshake while a session runs. */
 const MIGRATION_SESSION_ACTIVE = 'Migration session already active';
 
+/**
+ * Where a held start by hand can come sooner: under Settings → Limits where the owner's own value
+ * is the cap that holds; through support on an instance lynox hosts, whose plan sets the cap; and
+ * nowhere to say on a self-hosted one, whose owner set the cap through the environment.
+ */
+function heldWay(cap: 'daily' | 'monthly'): 'settings' | 'support' | 'none' {
+  if (budgetCapIsOwn(cap)) return 'settings';
+  return isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER')) ? 'support' : 'none';
+}
+
 function errorResponse(
   res: ServerResponse,
   status: number,
@@ -12429,8 +12439,8 @@ export class LynoxHTTPApi {
       // takes events, by the same test that route makes.
       const live = webhookTriggerTakesEvents(triggers, row);
       const since = new Date(Date.now() - ENDED_EVENTS_SHOWN_MS).toISOString();
-      // An event a spending limit ended is not offered while the same period cap is still reached:
-      // the page says when it can be started again instead (`eventRerunHeldBy`), as the route refuses.
+      // An event a spending limit ended is not offered while a period cap is still reached: the page
+      // says when it can be started again instead (`eventRerunHeldBy`), as the route refuses.
       const reached = periodCapsReached();
       const now = new Date();
       jsonResponse(res, 200, {
@@ -12442,7 +12452,7 @@ export class LynoxHTTPApi {
             reason: shownEventReason(notices, e.state, e.reason),
             runs_again: offered && held === null,
             after_change: eventRunsAgainAfterChange(e.reason),
-            ...(held === null ? {} : { held_by: held, held_until: capResetAt(held, now).toISOString(), held_raisable: budgetCapIsOwn(held) }),
+            ...(held === null ? {} : { held_by: held, held_until: capResetAt(held, now).toISOString(), held_way: heldWay(held) }),
           };
         }),
         waiting: ledger.countWaiting(id),
@@ -12451,7 +12461,7 @@ export class LynoxHTTPApi {
 
     // The owner starts a failed event again by hand, with the values it was received with: only a
     // failed event of this trigger that kept them, only while the trigger takes events, and not one
-    // a spending limit ended while the same period cap is still reached (`eventRerunHeldBy`). The
+    // a spending limit ended while a period cap is still reached (`eventRerunHeldBy`). The
     // event goes back to waiting in one statement, so of two starts at once one moves it; the drain
     // runs it at its next pass. A token cannot start one, and no agent tool reaches this route.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/triggers/webhook/:id/events/:eventId/run', async (req, res, params) => {
@@ -12475,10 +12485,12 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, held === 'daily'
           ? 'The daily limit is reached, and a new run would stop at it again. It can be started by hand again once the day is over.'
           : 'The monthly limit is reached, and a new run would stop at it again. It can be started by hand again once the month is over.',
-        'limit_reached', { held_by: held, held_until: capResetAt(held, new Date()).toISOString(), held_raisable: budgetCapIsOwn(held) });
+        'limit_reached', { held_by: held, held_until: capResetAt(held, new Date()).toISOString(), held_way: heldWay(held) });
         return;
       }
       if (!ledger.requeueFailed(event.id, id)) { errorResponse(res, 409, 'Only a failed event can be run again.', 'not_failed'); return; }
+      // The run this start makes is told however it ends, even at the limit the owner saw it stop at.
+      engine.getWorkerLoop()?.startedByHand(id);
       jsonResponse(res, 200, { id: event.id, state: 'received' });
     }, ownerOnly('run an event of a webhook trigger again')));
 
