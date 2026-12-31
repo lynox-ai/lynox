@@ -85,23 +85,23 @@ describe('tabindex and a data attribute pass only as the same element of the sou
   });
 
   it('refuses a data attribute whose value the translation translates', () => {
-    expect(reason('<div data-not-applicable="To be confirmed"><p>Text</p></div>', '<div data-not-applicable="À confirmer"><p>Texte</p></div>')).toBe('attribute_not_allowed');
+    expect(reason('<div data-not-applicable="To be confirmed"><p>Text</p></div>', '<div data-not-applicable="À confirmer"><p>Texte</p></div>')).toBe('markup_beyond_source');
   });
 
   it('refuses one the translation adds', () => {
-    expect(reason('<p>Text</p>', '<p tabindex="0">Texte</p>')).toBe('attribute_not_allowed');
-    expect(reason('<div><p>Text</p></div>', '<div data-id="1"><p>Texte</p></div>')).toBe('attribute_not_allowed');
+    expect(reason('<p>Text</p>', '<p tabindex="0">Texte</p>')).toBe('markup_beyond_source');
+    expect(reason('<div><p>Text</p></div>', '<div data-id="1"><p>Texte</p></div>')).toBe('markup_beyond_source');
   });
 
   it('refuses one the translation changes', () => {
-    expect(reason('<p tabindex="0">Text</p>', '<p tabindex="1">Texte</p>')).toBe('attribute_not_allowed');
-    expect(reason('<div data-id="1"><p>Text</p></div>', '<div data-id="2"><p>Texte</p></div>')).toBe('attribute_not_allowed');
+    expect(reason('<p tabindex="0">Text</p>', '<p tabindex="1">Texte</p>')).toBe('markup_beyond_source');
+    expect(reason('<div data-id="1"><p>Text</p></div>', '<div data-id="2"><p>Texte</p></div>')).toBe('markup_beyond_source');
   });
 
   it('refuses one the translation moves to another element', () => {
-    expect(reason('<div data-id="1"><p>Text</p></div>', '<div><p data-id="1">Texte</p></div>')).toBe('attribute_not_allowed');
+    expect(reason('<div data-id="1"><p>Text</p></div>', '<div><p data-id="1">Texte</p></div>')).toBe('markup_beyond_source');
     expect(reason('<p tabindex="0">Eins</p><p>Zwei</p>', '<p>Un</p><p tabindex="0">Deux</p>')).toBe('block_structure');
-    expect(reason('<p><b data-x="1">Eins</b> <i>zwei</i></p>', '<p><b>Un</b> <i data-x="1">deux</i></p>')).toBe('attribute_not_allowed');
+    expect(reason('<p><b data-x="1">Eins</b> <i>zwei</i></p>', '<p><b>Un</b> <i data-x="1">deux</i></p>')).toBe('markup_beyond_source');
   });
 
   it('refuses the editor\'s own marks and an empty data name the source holds too', () => {
@@ -115,7 +115,7 @@ describe('tabindex and a data attribute pass only as the same element of the sou
   });
 
   it('refuses a held attribute inside a source template', () => {
-    expect(reason('<template><p data-id="1">x</p></template><p>Text</p>', '<p data-id="1">Texte</p>')).toBe('attribute_not_allowed');
+    expect(reason('<template><p data-id="1">x</p></template><p>Text</p>', '<p data-id="1">Texte</p>')).toBe('markup_beyond_source');
   });
 
   it('still refuses a changed link target and a dropped meta next to held attributes', () => {
@@ -204,7 +204,7 @@ describe('what a translation may not do with markup that passes through', () => 
   });
 
   it('refuses a frame title that names a script, as any translated title', () => {
-    expect(reason(`<p>Text</p>${VIDEO}`, `<p>Texte</p>${VIDEO.replace('Video', 'javascript:x()')}`)).toBe('attribute_text_mark');
+    expect(reason(`<p>Text</p>${VIDEO}`, `<p>Texte</p>${VIDEO.replace('Video', 'javascript:x()')}`)).toBe('attribute_not_plain');
   });
 
   it('refuses role, aria-* or id the translation adds, changes or moves to another block', () => {

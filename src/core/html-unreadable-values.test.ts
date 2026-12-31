@@ -69,7 +69,7 @@ describe('a value that cannot be read as HTML', () => {
     expect(check(value)).toMatchObject({ ok: false, reason: 'not_canonical' });
     expect(check(FINE, value)).toMatchObject({ ok: false, reason: 'not_canonical' });
     expect(checkTranslatedMarkup(FINE, value)).toMatchObject({ ok: false, reason: 'not_canonical' });
-    expect(checkTranslatedMarkup(value, FINE)).toMatchObject({ ok: false, reason: 'not_canonical' });
+    expect(checkTranslatedMarkup(value, FINE)).toMatchObject({ ok: false, reason: 'source_unreadable' });
     expect(translatedBodyPasses(FINE, value)).toBe(false);
     expect(translatedBodyPasses(value, FINE)).toBe(false);
   });

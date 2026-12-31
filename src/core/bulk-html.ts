@@ -1778,7 +1778,15 @@ export type TranslatedMarkupRefusal =
   | 'inline_moved'
   | 'hidden_char'
   | 'template_syntax'
-  | 'attribute_text_mark';
+  /** the translated description writes a `[`, which none may, whatever the source holds */
+  | 'bracket'
+  | 'attribute_text_mark'
+  /** a translated `alt` or `title` holds a script scheme or a tag, which no translation may, whatever the source holds */
+  | 'attribute_not_plain'
+  /** the source is larger or nested deeper than this check reads, or cannot be read as HTML */
+  | 'source_unreadable'
+  /** the source holds what leaves a translation nothing to keep to ({@link holdsForAdded}) */
+  | 'source_not_allowed';
 
 /** A translation that passes carries the bytes to write: the serialisation of the tree that was
  *  checked, never the value as given, so the store holds what this check read (the store keeps a
@@ -1842,6 +1850,11 @@ function translationSafetyRefusal(tree: HtmlFragment, held: ReadonlySet<string>)
       const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
       const sourceMark = SOURCE_MARK_ELEMENTS.has(c.tagName) && SOURCE_MARK_ATTRIBUTE.test(name);
       const sourceHeld = SOURCE_HELD_ATTRIBUTE.test(name) && held.has(JSON.stringify([c.tagName, name, a.value]));
+      // One the source would vouch for, on another element or with another value: a difference from
+      // the source, not an attribute no translation may write.
+      if (!a.prefix && !a.namespace && SOURCE_HELD_ATTRIBUTE.test(name) && !sourceHeld) {
+        return translationRefused('markup_beyond_source', `${c.tagName} ${name}`);
+      }
       if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name) || sourceMark || sourceHeld)) {
         return translationRefused('attribute_not_allowed', `${c.tagName} ${name}`);
       }
@@ -2007,13 +2020,16 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     const targetRead = readWithinBounds(target);
     // The bounds count the attribute text of every element the parser builds, the copies it makes
     // of a formatting element included, so every check below reads a bounded tree.
-    if (sourceRead === null || targetRead === null) {
-      return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
+    if (sourceRead === null) {
+      return translationRefused('source_unreadable', 'The source is larger or nested deeper than this check reads, or cannot be read as HTML.');
+    }
+    if (targetRead === null) {
+      return translationRefused('not_canonical', 'The translation is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (!endsClosed(target, targetRead)) return translationRefused('not_canonical', 'The translation leaves a tag, a comment, raw text or an element open at its end.');
     // The source holds for every element and attribute below; one that holds for nothing
     // ({@link holdsForAdded}) leaves a translation nothing to keep to.
-    if (!holdsForAdded(source)) return translationRefused('element_not_allowed', '<select> in the source');
+    if (!holdsForAdded(source)) return translationRefused('source_not_allowed', '<select> in the source');
     const dropped = droppedTagsOf(target);
     if (dropped.length > 0) return translationRefused('markup_dropped', dropped[0]!);
     // The bounded trees are the ones every check below reads: neither side is parsed again as such.
@@ -2060,7 +2076,7 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     // Shortcodes: none is written. Where WordPress runs one, and with what, depends on how it splits
     // the value into markup and text, which no reading here matched in full; a translation writes
     // no `[` at all, so a source's shortcodes and brackets stay with the source.
-    if (serialized.includes('[')) return translationRefused('template_syntax', '[');
+    if (serialized.includes('[')) return translationRefused('bracket', '[');
 
     // Liquid: the target's spans are the source's, byte for byte, in the same order, none dropped
     // and none added; a translation has no reason to touch one. Keeping them in order keeps each
@@ -2087,12 +2103,12 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
       for (const a of c.attrs) {
         if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
         const script = scriptSchemeIn(a.value);
-        if (script !== null) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${script}`);
+        if (script !== null) return translationRefused('attribute_not_plain', `${c.tagName} ${a.name}: ${script}`);
         // Serialising leaves a `<` raw in an attribute value, where a page that copies the value into
         // its markup (a theme's tooltip, a lightbox caption) reads a tag it opens. An `alt` or a
         // `title` is plain text: a translated one holds no tag, whatever the source holds.
         const tag = TAG_START.exec(a.value);
-        if (tag !== null) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${a.value.slice(tag.index, tag.index + 16)}`);
+        if (tag !== null) return translationRefused('attribute_not_plain', `${c.tagName} ${a.name}: ${a.value.slice(tag.index, tag.index + 16)}`);
         for (const word of wordsOf(a.value, true)) {
           if (!sourceWords.has(word)) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${word}`);
         }

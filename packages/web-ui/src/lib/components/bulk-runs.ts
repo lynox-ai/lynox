@@ -3049,6 +3049,9 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	// A translation checked against the German text it translates.
 	translation_new_mark: 'translation_new_mark', translation_seo_mark: 'translation_seo_mark', translation_new_number: 'translation_new_number', translation_price: 'translation_price',
 	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup', translation_body_markup: 'translation_body_markup',
+	translation_body_not_allowed: 'translation_body_not_allowed', translation_body_unreadable: 'translation_body_unreadable', translation_body_source: 'translation_body_source',
+	translation_body_placeholder: 'translation_body_placeholder', translation_body_bracket: 'translation_body_bracket',
+	translation_body_attribute_word: 'translation_body_attribute_word',
 	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
 	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
 	translation_source_too_long: 'translation_source_too_long', translation_context_too_long: 'translation_context_too_long',
