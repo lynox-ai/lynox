@@ -13,8 +13,8 @@
  *    reservation back.
  * 3. The verifier checks the raw bytes. Nothing is stored before it passes.
  * 4. The verified delivery is recorded in `inbound_events`; recording is the 200. A new delivery
- *    for the trigger's shop over its cap of waiting events is only counted (`webhook_overflow`),
- *    and still answered 200.
+ *    over the trigger's cap of waiting events (for a Shopify trigger, one for its shop) is only
+ *    counted (`webhook_overflow`), and still answered 200.
  *
  * Every refusal answers the same status and body, whether the token is unknown, the trigger is
  * switched off, the body is too large or the signature is wrong. Equal timing is not promised:
@@ -293,7 +293,8 @@ export class WebhookReceiver {
     // body a sender with the token makes up. Without a row its body has no key, so a redelivery
     // once the queue has drained runs; it cannot run twice, since it was never received.
     const full = !shopMismatch && !duplicate && this.deps.ledger.countWaiting(trigger.id) >= MAX_WAITING_EVENTS;
-    // Read only for a delivery that will be kept with them: a new one for this trigger's shop.
+    // Read only for a delivery that will be kept with them: a new one (for a Shopify trigger, for
+    // its shop) under the cap.
     // A duplicate, a misdelivery or one over the cap would be parsed for nothing.
     const values = verification.mapping !== undefined && !shopMismatch && !full && !duplicate
       ? extractMappedValues(body, verification.mapping)

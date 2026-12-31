@@ -3,9 +3,10 @@
  *
  * Under the trigger's cap of waiting events, recording is what the receiver's 200 means: the
  * insert either adds a row (a new event) or meets the unique `dedup_key` (a delivery whose
- * signed content is already here, which starts nothing). The key is unique per instance, not
- * per trigger, because one provider secret verifies at every trigger of that provider: a body
- * recorded at one trigger is a duplicate at all of them.
+ * signed content is already here, which starts nothing). For a Shopify trigger the key is unique
+ * per instance, not per trigger, because one provider secret verifies at every trigger of that
+ * provider: a body recorded at one trigger is a duplicate at all of them. A shared-token
+ * trigger's key names the trigger, so the same body at another one is a new event.
  *
  * Rows move `received` → `running` → `done` | `failed` | `dropped`, or `received` → `dropped`
  * when the drain refuses to run one; the owner's start by hand moves a `failed` one that kept its
@@ -14,10 +15,11 @@
  * that lost the race changes nothing. The erasure of a store connection clears the headers and
  * values of the deliveries that name its shop (`store-host-remains.ts`), and drops the ones still
  * waiting; their rows and keys stay. It also clears a reason that names the shop, on any row.
- * A new verified delivery for the trigger's shop over its cap of waiting events is no row here
- * (one from another shop is still a dropped row, a duplicate is neither): the receiver only
- * counts it ({@link InboundEventStore.countNotKept}), so its body has no key, and sent again once
- * the queue drained it is a new event.
+ * A new verified delivery over the trigger's cap of waiting events (for a Shopify trigger, one
+ * for its shop) is no row here: the receiver only counts it
+ * ({@link InboundEventStore.countNotKept}), so its body has no key, and sent again once the queue
+ * drained it is a new event. One for another shop is still a dropped row, and a duplicate is
+ * neither.
  * Nothing deletes a row, and no boot sweep
  * touches the table: a `received` row survives a restart and runs after it, and a `running` row
  * a lost process left behind is reported once as of unknown outcome, never run again by itself.
