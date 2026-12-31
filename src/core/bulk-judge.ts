@@ -843,8 +843,8 @@ function translationTextRefusalOf(
  * The reason a target is left out for, per refusal of `checkTranslatedMarkup`: each names its class
  * to the owner. `translation_body_markup` says the markup differs from the source's, so it carries
  * only the refusals that hang on a difference; what no translation may write, what the source holds,
- * a tag the store would drop, a placeholder, a bracket, a hidden character and a word that may name
- * a link each have their own sentence.
+ * a tag the parser drops, a translation it cannot read whole, a placeholder, a bracket, a hidden
+ * character and a word marked by its spelling each have their own sentence.
  */
 const TRANSLATION_BODY_REASON: Readonly<Record<TranslatedMarkupRefusal, BulkInvalidReason>> = Object.freeze({
   markup_beyond_source: 'translation_body_markup',
@@ -855,8 +855,8 @@ const TRANSLATION_BODY_REASON: Readonly<Record<TranslatedMarkupRefusal, BulkInva
   attribute_text_mark: 'translation_body_attribute_word',
   element_not_allowed: 'translation_body_not_allowed', attribute_not_allowed: 'translation_body_not_allowed',
   url_scheme: 'translation_body_not_allowed', attribute_not_plain: 'translation_body_not_allowed',
-  // A tag the parser drops, read in the target alone: what is saved is built otherwise than checked.
-  markup_dropped: 'translation_body_unreadable', not_canonical: 'translation_body_unreadable',
+  // A tag the parser drops (a stray end tag, a document tag), read in the target alone.
+  markup_dropped: 'translation_body_dropped_tag', not_canonical: 'translation_body_unreadable',
   source_unreadable: 'translation_body_source', source_not_allowed: 'translation_body_source',
   template_syntax: 'translation_body_placeholder',
   bracket: 'translation_body_bracket',

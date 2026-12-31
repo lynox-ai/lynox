@@ -273,13 +273,15 @@ export type BulkInvalidReason =
   | 'translation_markup'
   /** a translated description's markup is not its source's (`checkTranslatedMarkup`) */
   | 'translation_body_markup'
-  /** a translated description holds an element, an attribute or a link kind no translation may write, whatever its source holds */
+  /** a translated description holds an element, an attribute, a style value or a link kind no translation may write, or a script scheme or a tag inside an `alt` or `title`, whatever its source holds */
   | 'translation_body_not_allowed'
-  /** a translated description is larger or nested deeper than the markup check reads or cannot be read as HTML, leaves something open at its end, holds a tag the parser drops, or reads as another tree once serialised */
+  /** a translated description is larger or nested deeper than the markup check reads or cannot be read as HTML, leaves an element, a tag or a comment open at its end, or reads as another tree once serialised */
   | 'translation_body_unreadable'
+  /** a translated description holds a tag the parser drops, such as an end tag without its start (`droppedTagsOf`) */
+  | 'translation_body_dropped_tag'
   /** the source of a translated description is larger or nested deeper than the markup check reads or cannot be read as HTML, or holds what leaves a translation nothing to keep to */
   | 'translation_body_source'
-  /** a translated description's Liquid placeholders are not its source's, byte for byte and in order */
+  /** a translated description's Liquid placeholders are not its source's, byte for byte and in order, or the source's own read in its bytes and in its tree differ */
   | 'translation_body_placeholder'
   /** a translated description writes a `[`, which no translated description may, whatever its source holds */
   | 'translation_body_bracket'

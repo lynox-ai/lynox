@@ -177,7 +177,7 @@ describe('markup beyond the source', () => {
     ];
     for (const value of hidden) {
       const source = `<p><img src="https://cdn.shopify.com/x.png" alt="${value}"></p>`;
-      // A `[` (the CDATA opener) is refused before, as a template's bracket.
+      // A `[` (the CDATA opener) is refused before, as a bracket.
       for (const target of ['<img src=x onerror=alert(1)>', '<script>alert(1)</script>', ...(value.includes('[') ? [] : [value])]) {
         expect(reason(source, `<p><img src="https://cdn.shopify.com/x.png" alt="${target}"></p>`), `${value} → ${target}`).toBe('attribute_not_plain');
       }

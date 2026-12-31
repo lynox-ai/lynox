@@ -91,12 +91,14 @@ describe('a translation checked against its source', () => {
     expect(body('<p>Olivenöl</p>', '<p>Huile <b')).toBe('translation_body_unreadable');
     // Markup that differs from the source's keeps the sentence that says so.
     expect(body('<p>Olivenöl</p>', '<p>Huile <strong>d\'olive</strong></p>')).toBe('translation_body_markup');
+    // An inline element moved into another block is a difference too.
+    expect(body('<p><strong>Olivenöl</strong></p><p>Kreta</p>', '<p>Huile</p><p><strong>Crète</strong></p>')).toBe('translation_body_markup');
     // An attribute the source vouches for only on its own element and with its own value: one that
     // differs is a difference from the source, and the same one passes.
     expect(body('<p data-id="1">Olivenöl</p>', '<p data-id="2">Huile</p>')).toBe('translation_body_markup');
     expect(body('<p data-id="1">Olivenöl</p>', '<p data-id="1">Huile</p>')).toBeNull();
-    // A tag the store drops, copied from the source as it stands: not a difference from it.
-    expect(body('<p>Olivenöl</span></p>', '<p>Huile</span></p>')).toBe('translation_body_unreadable');
+    // A tag the parser drops, copied from the source as it stands: not a difference from it.
+    expect(body('<p>Olivenöl</span></p>', '<p>Huile</span></p>')).toBe('translation_body_dropped_tag');
     // A word in a translated alt written like part of an address, which the source does not hold:
     // an abbreviation as much as a host, so not the sentence on a link the translation adds.
     expect(body('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche, z.B. für Öl"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Bottle, e.g. for oil"></p>')).toBe('translation_body_attribute_word');
