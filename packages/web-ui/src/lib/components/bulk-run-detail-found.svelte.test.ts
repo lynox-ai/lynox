@@ -109,7 +109,7 @@ describe('a target the write found already holding its planned value', () => {
 		expect(inCell(cell!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
 	});
 
-	it('says a found entry to delete was removed already and shows no "(leer)" value, while a found update keeps it', async () => {
+	it('says a found entry to delete was removed already and shows no field under it, while a found update keeps its "(leer)"', async () => {
 		run = makeRun({ total: 2, changes: { update: 1, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
 		targets = [
 			targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true }),
@@ -118,8 +118,8 @@ describe('a target the write found already holding its planned value', () => {
 		await render();
 		const [gone, emptied] = cells();
 		expect(inCell(gone!, 'bulk-target-found')?.textContent).toBe(t('bulk.target.found_delete'));
-		expect(inCell(gone!, 'bulk-found-value')).not.toBeNull();
-		expect(inCell(gone!, 'bulk-found-value')?.textContent).toBe('');
+		expect(inCell(gone!, 'bulk-found-value')).toBeNull();
+		expect(inCell(gone!, 'bulk-field-name')).toBeNull();
 		expect(gone!.textContent).not.toContain(t('bulk.preview.empty_value'));
 		expect(inCell(emptied!, 'bulk-target-found')?.textContent).toBe(t('bulk.target.found'));
 		expect(inCell(emptied!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
