@@ -1500,7 +1500,7 @@ export class WorkerLoop {
       ...(stop.limit === 'run' ? {} : { resetAtMs: capResetAt(stop.limit, now).getTime() }),
     };
     // A webhook event's stop is told here, with the run's push, and not again by the drain.
-    endEvent(slot, { state: 'failed', reason: eventLimitStopped(stop.stepsDone), runId });
+    endEvent(slot, { state: 'failed', reason: eventLimitStopped(stop.stepsDone), runId, limitKind: stop.limit });
     this.#recordRun(this.engine.getTaskManager(), task.id, `${limitStopCard(lang, cause, now)}${report.stored}`, 'limit_stopped', undefined, { cause, runId, ...(report.refused !== undefined ? { refused: report.refused } : {}) });
     const hasLines = report.ownerLines !== '' || report.grantLines !== '';
     const tellKey = `limit_stop:${stop.limit}:${String(limitStopPeriod(stop.limit, now))}`;

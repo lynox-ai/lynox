@@ -499,6 +499,8 @@ export interface WorkerNotices {
   eventReason(stored: string): string;
   /** The sentence of a limit-stop reason that names Settings → Limits, as {@link eventReason} says it. */
   readonly eventLimitsWay: string;
+  /** What an event's limit-stop reason says in place of {@link eventLimitsWay} when the control plane set the limit that stopped it. */
+  readonly eventLimitsSupport: string;
   /** One or more dropped events of a trigger, with the reason as {@link eventReason} says it. */
   eventsNotRun(count: number, why: string): string;
   /** An event that was running when the engine stopped (E3). */
@@ -863,6 +865,7 @@ const EN: WorkerNotices = Object.freeze({
   eventRunFailed: EVENT_RUN_FAILED_EN,
   eventReason: (stored: string) => stored,
   eventLimitsWay: EVENT_LIMITS_WAY_EN,
+  eventLimitsSupport: 'The limit is set for this instance. To change it, write to support@lynox.ai.',
   eventsNotRun: (count: number, why: string) => count === 1 ? `An event was not run: ${why}` : `${String(count)} events were not run: ${why}`,
   eventOutcomeUnknown: EVENT_OUTCOME_UNKNOWN,
   webhookAlarm: (failures: number) =>
@@ -1018,19 +1021,22 @@ export function eventRunsAgainAfterChange(stored: string | null): boolean {
  * other text, which can hold a run's error with a third party's words, not at all. A failed run
  * then reads as the run that did not complete, a dropped event as a reason not shown.
  */
-export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null, opts?: { held?: boolean }): string | null {
+export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null, opts?: { limitsWay?: 'settings' | 'support' | 'none' }): string | null {
   if (stored === null) return null;
   // A drop, and a run that did not start, as the push groups them: any of lynox's own sentences.
   if (state === 'dropped' || EVENT_NOT_STARTED_REASONS.has(stored)) {
     return isOwnEventReason(stored) ? notices.eventReason(stored) : notices.eventReasonWithheldOnPage;
   }
   // A spending limit's stop, after a numbered step or without one: the parser takes only the exact
-  // sentence. Held (a period cap still reached), the line under it names the way out, or none where
-  // there is none: the reason then leaves its own out, so the block neither says it twice nor
-  // contradicts it. Before the fixed set below, which holds the form without a step too.
+  // sentence. Its way out is the caller's (`limitsWay`): the settings, as stored; support, where the
+  // control plane set the limit; or none, where nothing on the instance changes it, or where the line
+  // under a held event already names it, so the block neither says it twice nor contradicts it.
+  // Before the fixed set below, which holds the form without a step too.
   if (eventLimitStoppedStep(stored) !== undefined) {
     const said = notices.eventReason(stored);
-    return opts?.held === true ? said.replace(` ${notices.eventLimitsWay}`, '') : said;
+    const way = opts?.limitsWay ?? 'settings';
+    if (way === 'settings') return said;
+    return said.replace(` ${notices.eventLimitsWay}`, way === 'support' ? ` ${notices.eventLimitsSupport}` : '');
   }
   // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
   if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
@@ -1192,6 +1198,7 @@ const DE: WorkerNotices = Object.freeze({
   eventRunFailed: DE_EVENT_RUN_FAILED,
   eventReason: deEventReason,
   eventLimitsWay: EVENT_LIMITS_WAY_DE,
+  eventLimitsSupport: 'Das Limit ist für diese Instanz festgelegt. Willst du es ändern, schreib an support@lynox.ai.',
   eventsNotRun: (count: number, why: string) => count === 1 ? `Ein Ereignis wurde nicht ausgeführt: ${why}` : `${String(count)} Ereignisse wurden nicht ausgeführt: ${why}`,
   eventOutcomeUnknown: 'Ein Ereignis lief gerade, als die Engine anhielt. Es kann gewirkt haben und läuft nicht von selbst noch einmal. Prüf, ob es gewirkt hat, bevor du dasselbe von Hand tust.',
   webhookAlarm: (failures: number) =>

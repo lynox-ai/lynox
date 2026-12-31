@@ -2287,6 +2287,13 @@ const MIGRATIONS: string[] = [
      unreported INTEGER NOT NULL DEFAULT 0,
      last_at    TEXT NOT NULL
    ) WITHOUT ROWID;`,
+  // v116: the spending limit that stopped a webhook event's run after a step (`limit_kind`: run,
+  // daily or monthly), so the event's reason on the trigger's page can name the way to change that
+  // limit by where it comes from (`shownEventReason`). Written with the event's outcome, cleared on a
+  // start by hand; NULL on every existing row and on every other outcome, which keeps the reason as
+  // it was.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (116);
+   ALTER TABLE inbound_events ADD COLUMN limit_kind TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
