@@ -5859,9 +5859,9 @@ export class Agent implements IAgent {
 
   /** Whether every refused host of a read belongs to a connection the owner saved that does not count
    *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. It names the
-   *  settings button only in the owner's run and only when the owner can allow every such host there
-   *  (`ApiStore.ownerMayAllowReads`); a mandate cannot, and a connection a person with access set up
-   *  has no button. In the owner's run, a refused connection whose acceptance lynox can check but
+   *  settings button only when the owner can allow every such host there (`ApiStore.ownerMayAllowReads`);
+   *  a connection whose token endpoint a person with access chose has none. Only the owner's run reaches here: a
+   *  session of someone the owner let in has its own refusal (`originRefusedMandate`). In the owner's run, a refused connection whose acceptance lynox can check but
    *  that does not count here gets the same button, with its own reason (`'releasable'`). */
   private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): SavedConnection {
     if (!asRead || hosts.length === 0) return false;
@@ -5875,6 +5875,20 @@ export class Agent implements IAgent {
       // whose acceptance does not count here (bound to another chat, or none), with no connection on
       // it from a mandate (`connectionsForChatYes`). Otherwise the text stays as it was.
       return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h) && store.connectionsForChatYes(h) !== null) ? 'releasable' : false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether every refused host of a read is a connection the owner can allow in the settings
+   *  (`ApiStore.ownerMayAllowReads`). The owner's allowing counts in the sessions and runs of someone
+   *  the owner let in as well (`ApiStore.readKnownHosts`), so their refusal then names it. False when
+   *  no store can answer or it throws: the refusal then names nothing more. */
+  private _ownerMayAllowAll(asRead: boolean, targets: readonly SendTarget[]): boolean {
+    if (!asRead || targets.length === 0 || !targets.every((t) => t.kind === 'host')) return false;
+    try {
+      const store = this.toolContext?.apiStore;
+      return store !== undefined && store !== null && targets.every((t) => store.ownerMayAllowReads(t.value));
     } catch {
       return false;
     }
@@ -6140,7 +6154,7 @@ export class Agent implements IAgent {
         try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
       }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedMandate(shown) : data !== null ? (dataInHeaders ? originHeaderDataMandate(shown) : originDataMandate(shown)) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign)));
+      return refuse(carried ? originCarriedMandate(shown) : data !== null ? (dataInHeaders ? originHeaderDataMandate(shown) : originDataMandate(shown)) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign), this._ownerMayAllowAll(asRead, foreign.map((v) => v.target))));
     }
     if (!this.promptUser) return refuseUnattended();
     const lang = this._noticeLanguage();

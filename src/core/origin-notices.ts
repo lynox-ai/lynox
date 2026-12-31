@@ -1158,11 +1158,12 @@ export function originTokenUrlUnreadable(): string {
 }
 
 /**
- * What a refused read in a run nobody watches says about a saved connection whose acceptance does
- * not count after outside content (`ApiStore.savedButNotKnown`): `false`, it is not that case;
- * `'saved'`, it is, and nothing the owner can do in the settings changes it (a mandate's run, or a
- * connection a person with access set up), so the text names no way; `'allowable'`, the owner's
- * run and every refused host is a connection the owner can allow in the settings
+ * What a refused read in the owner's run nobody watches says about a saved connection whose
+ * acceptance does not count after outside content (`ApiStore.savedButNotKnown`). A session of
+ * someone the owner let in never gets these: it has its own refusal (`originRefusedMandate`).
+ * `false`, it is not that case; `'saved'`, it is, and nothing the owner can do in the settings
+ * changes it (a connection of the owner's whose token endpoint a person with access chose), so
+ * the text names no way; `'allowable'`, every refused host is a connection the owner can allow in the settings
  * (`POST /api/api-profiles/:id/release`), so the text names that button (U-824); `'releasable'`,
  * the owner's run, and every refused host is a connection whose acceptance lynox can check but that
  * does not count in this run (bound to another chat, or none), that the owner can allow there, and
@@ -1191,8 +1192,19 @@ function unattendedRest(targets: OriginTargets, r: string, noun: TargetNoun, sav
     + `${add} ${NOT_A_POLICY}`;
 }
 
+/**
+ * What a refused read in a session of someone the owner let in adds when every refused host is a
+ * connection the owner can allow in the settings (`ApiStore.ownerMayAllowReads`): the owner's
+ * "Allow reading without asking" counts in that person's sessions and runs too
+ * (`ApiStore.readKnownHosts`), so the text names it, with the owner as the one who acts.
+ */
+function ownerMayAllowSentence(targets: OriginTargets): string {
+  const many = countOf(targets) > 1;
+  return `Add that the owner can also allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on ${many ? 'each of these connections' : 'this connection'}, and that later runs and chats, this user's included, then read from ${many ? 'them' : 'it'} without asking. `;
+}
+
 /** The part of a model text in a session of someone the owner let in that follows the reason. */
-function mandateRest(targets: OriginTargets, noun: TargetNoun, r: string): string {
+function mandateRest(targets: OriginTargets, noun: TargetNoun, r: string, ownerMayAllow = false): string {
   const many = countOf(targets) > 1;
   const what = isRecipientNoun(noun) ? (many ? 'such recipients' : 'such a recipient')
     : isWriteNoun(noun) ? (many ? `such ${noun}s` : `such a ${noun}`)
@@ -1202,7 +1214,7 @@ function mandateRest(targets: OriginTargets, noun: TargetNoun, r: string): strin
     + 'Do not send this again, and do not try or offer another recipient or address. '
     + 'Do not ask the user to allow it; they cannot. '
     + `Tell the user that it was not sent because the owner did not name ${modelTargetList(targets, noun)}; ${r}. `
-    + `Only the owner can send this, from their own chat. ${NOT_A_POLICY}`;
+    + `Only the owner can send this, from their own chat. ${ownerMayAllow ? ownerMayAllowSentence(targets) : ''}${NOT_A_POLICY}`;
 }
 
 /** To the model, in a run nobody watches. A trigger from before its creator was recorded says how to fix that. */
@@ -1234,18 +1246,23 @@ function refusedUnattendedText(targets: OriginTargets, origin: SendOrigin, noun:
   return `Not sent: the owner did not name ${modelTargetList(targets, noun)}; ${r}. ${unattendedRest(targets, r, noun, savedConnection)}`;
 }
 
-/** To the model, in a session of someone the owner let in. */
-export function originRefusedMandate(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, guardedNamed = false): string {
+/**
+ * To the model, in a session of someone the owner let in. `ownerMayAllow`: a read whose every
+ * refused host is a connection the owner can allow in the settings ({@link ownerMayAllowSentence});
+ * the text then names that setting. Only for a page.
+ */
+export function originRefusedMandate(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, guardedNamed = false, ownerMayAllow = false): string {
+  const allow = noun === 'page' && ownerMayAllow;
   // A page read under `guarded` whose host the owner typed (`ReadAskGuarded.named`): they did name
   // it, so the refusal does not say they did not.
   if (noun === 'page' && guardedNamed) {
     const list = modelTargetList(targets, 'page');
     return `Not read: after content from outside, on this instance lynox also asks the owner before it reads a page from a host the owner named, and in this session lynox cannot ask the owner, so it does not read the page on ${list}. `
       + 'Do not read this again, and do not try or offer another address. Do not ask the user to allow it. They cannot. '
-      + `Tell the user that it was not read because lynox could not ask the owner. Only the owner can have it read, from their own chat. ${NOT_A_POLICY}` + heldTargets(targets, 'page');
+      + `Tell the user that it was not read because lynox could not ask the owner. Only the owner can have it read, from their own chat. ${allow ? ownerMayAllowSentence(targets) : ''}${NOT_A_POLICY}` + heldTargets(targets, 'page');
   }
   const r = cameFrom(origin, countOf(targets) > 1);
-  return asVerb(noun, countOf(targets) > 1, `Not sent: the owner of this instance did not name ${modelTargetList(targets, noun)}; ${r}. ${mandateRest(targets, noun, r)}`) + heldTargets(targets, noun);
+  return asVerb(noun, countOf(targets) > 1, `Not sent: the owner of this instance did not name ${modelTargetList(targets, noun)}; ${r}. ${mandateRest(targets, noun, r, allow)}`) + heldTargets(targets, noun);
 }
 
 /**

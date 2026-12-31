@@ -534,22 +534,66 @@ describe('a read after foreign content from a connection whose acceptance does n
     expect(text, 'the read verb, as for every read').toContain('Not read');
   });
 
-  it('in a mandate\'s run nobody watches, the refusal names no way: a mandate cannot allow it', async () => {
-    const tool = http(); const asked: string[] = [];
+  /** A run of someone the owner let in, nobody watching (a workflow they made or changed). */
+  function mandateRun(tool: ReturnType<typeof http>, apiStore: ApiStore): Agent {
     const agent = new Agent({
-      name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en',
+      name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', autonomy: 'autonomous',
       principal: { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'TEST-MANDATE-1' },
       tools: [tool], ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
       conversationLatch: ConversationLatch.detached(),
-      toolContext: { ...createToolContext({}), apiStore: store },
+      // A read of someone the owner let in goes out only once it is recorded (the actor trail).
+      toolContext: { ...createToolContext({}), auditLog: testAuditLog().log, apiStore },
     } as ConstructorParameters<typeof Agent>[0]);
     agent.restoreConversationTaint();
-    const text = String((await call(agent, { url: 'https://api.crm.example/v1/items' })).content);
+    return agent;
+  }
+  // The sentence for someone the owner let in: the owner is the one who acts.
+  const OWNER_MAY_ALLOW = 'Add that the owner can also allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on this connection, and that later runs and chats, this user\'s included, then read from it without asking.';
+
+  it('in a mandate\'s run nobody watches, the refusal sends the user to the owner and names the owner\'s setting, which counts in this run too', async () => {
+    const tool = http();
+    const text = String((await call(mandateRun(tool, store), { url: 'https://api.crm.example/v1/items' })).content);
     expect(tool.sent).toEqual([]);
     // A mandate's session has a refusal of its own, which sends the user to the owner.
     expect(text).toContain('Only the owner can read this, from their own chat.');
+    expect(text).toContain(OWNER_MAY_ALLOW);
+    expect(text, 'the owner\'s own paragraph is not this one').not.toContain('is saved, but after content from outside');
+  });
+
+  it('a mandate\'s run nobody watches reads, without asking, from a connection the owner allowed in the settings', async () => {
+    const released = new ApiStore();
+    // What the settings button stamps (`POST /api/api-profiles/:id/release`).
+    released.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, owner_clean_host: 'api.crm.example' }));
+    const tool = http();
+    const r = await call(mandateRun(tool, released), { url: 'https://api.crm.example/v1/items' });
+    expect(tool.sent).toEqual(['https://api.crm.example/v1/items']);
+    expect(String(r.content)).not.toContain('Not read');
+  });
+
+  it('CONTROL: for a connection a person with access set up, the mandate\'s refusal names no setting: the owner cannot allow it', async () => {
+    const theirs = new ApiStore();
+    theirs.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, created_by: 'mandate:helper@example.invalid' }));
+    expect(theirs.ownerMayAllowReads('api.crm.example'), 'positive control: no button for it').toBe(false);
+    const tool = http();
+    const text = String((await call(mandateRun(tool, theirs), { url: 'https://api.crm.example/v1/items' })).content);
+    expect(tool.sent).toEqual([]);
+    expect(text).toContain('Only the owner can read this, from their own chat.');
     expect(text).not.toContain('Allow reading without asking');
-    expect(text).not.toContain('is saved, but after content from outside');
+  });
+
+  it('on a host with a connection of the owner\'s and one a person with access set up, the refusal names the setting, and the owner\'s allowing then lets the read through', async () => {
+    const shared = new ApiStore();
+    shared.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
+    shared.register(profile('helper', 'https://api.crm.example/v2', { created_by: 'mandate:helper@example.invalid' }));
+    const tool = http();
+    const text = String((await call(mandateRun(tool, shared), { url: 'https://api.crm.example/v1/items' })).content);
+    expect(tool.sent).toEqual([]);
+    expect(text).toContain(OWNER_MAY_ALLOW);
+    // What the settings button stamps on the owner's connection makes the sentence true.
+    shared.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, owner_clean_host: 'api.crm.example' }));
+    const after = http();
+    await call(mandateRun(after, shared), { url: 'https://api.crm.example/v1/items' });
+    expect(after.sent).toEqual(['https://api.crm.example/v1/items']);
   });
 
   it('for a connection whose token endpoint a person with access chose, the owner\'s run names no way: it has no button', async () => {

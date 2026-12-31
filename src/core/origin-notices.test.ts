@@ -1220,3 +1220,28 @@ describe('a page read under guarded: the texts per case and language', () => {
       'Not read: after content from outside, on this instance lynox also asks before it reads a page from a host the owner named, and this run has no reader, so lynox cannot ask the owner and does not read the page on "docs.example.org". Do not read this again, and do not try or offer another address. Do not ask anyone to allow it. No one can answer in this run. In your result, state that it was not read because lynox could not ask the owner. Add: if it should be read, the owner can ask lynox in the chat, and lynox will ask them there.' + NOT_A_POLICY);
   });
 });
+
+// The owner's "Allow reading without asking" counts in the sessions of someone the owner let in too
+// (`ApiStore.readKnownHosts`), so their refusal of a read names it, with the owner as the one who acts.
+describe('a refused read of someone the owner let in, on connections the owner can allow', () => {
+  const two: OriginTargets = { values: ['api.crm.example', 'api.shop.example'], unreadable: false };
+  const ONE = 'Add that the owner can also allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on this connection, and that later runs and chats, this user\'s included, then read from it without asking.';
+  const MANY = 'Add that the owner can also allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on each of these connections, and that later runs and chats, this user\'s included, then read from them without asking.';
+
+  it('names the setting for several connections in the plural', () => {
+    const text = originRefusedMandate(two, { kind: 'readContent' }, 'page', false, true);
+    expect(text).toContain(MANY);
+    expect(text).not.toContain(ONE);
+  });
+
+  it('names it under `guarded` for a host the owner typed too, after the sentence that sends the user to the owner', () => {
+    const text = originRefusedMandate(one('api.crm.example'), { kind: 'readContent' }, 'page', true, true);
+    expect(text).toContain(`Only the owner can have it read, from their own chat. ${ONE}`);
+  });
+
+  it('CONTROL: without it, neither branch names the setting, and a send never does', () => {
+    expect(originRefusedMandate(one('api.crm.example'), { kind: 'readContent' }, 'page', true, false)).not.toContain('Allow reading without asking');
+    expect(originRefusedMandate(one('api.crm.example'), { kind: 'readContent' }, 'page', false, false)).not.toContain('Allow reading without asking');
+    expect(originRefusedMandate(one('api.crm.example'), { kind: 'readContent' }, 'host', false, true)).not.toContain('Allow reading without asking');
+  });
+});

@@ -81,7 +81,7 @@ describe('releasing a saved connection for all runs', () => {
 		if (b === null) throw new Error('no release button');
 		b.click();
 		await settle();
-		expect(confirms).toEqual([`Danach liest lynox in geplanten Läufen und in Chats von ${HOST}, ohne dich zu fragen, auch nachdem es Inhalt von aussen gelesen hat. Zurücknehmen kannst du das, indem du die Verbindung löschst. Erlauben?`]);
+		expect(confirms).toEqual([`Danach liest lynox in geplanten Läufen und in Chats von ${HOST}, ohne dich zu fragen, auch nachdem es Inhalt von aussen gelesen hat. Das gilt auch für Chats und Workflows von Personen, denen du Zugang gegeben hast. Zurücknehmen kannst du das, indem du die Verbindung löschst. Erlauben?`]);
 		expect(posts).toEqual([{ path: expect.stringMatching(/\/api-profiles\/bexio\/release$/), body: { expect: HOST } }]);
 		expect(button()).toBeNull();
 		expect(releasedLabel()).not.toBeNull();
