@@ -91,20 +91,33 @@ export const FOLLOW_UP_FALLBACK_SYSTEM =
 const LANGUAGE_NAME: Record<MessageLanguage, string> = { de: 'German', en: 'English' };
 
 /**
- * The recovery call's system prompt for a turn whose language the engine could tell
- * (`messageLanguage`, the same reading the turn's `[Now: …]` marker names). "The same language
- * as the answer" alone was not followed every time: under an English answer, Mistral's fast
- * model wrote the chips of 1 in 8 runs in another language. Named, the language covers the
- * task as well, because a chip's task is sent as the user's next message and is read for its
- * language in turn.
+ * Where the recovery call's language comes from, when the engine knows it:
+ * - a {@link MessageLanguage} alone: the user wrote this turn's message in it (`messageLanguage`,
+ *   the same reading the turn's `[Now: …]` marker names);
+ * - `setting`: the instance has a language set (`config.language`). The chat model gets it in its
+ *   system prompt and answers in it; the recovery call does not get that prompt, so it is named here;
+ * - `answer`: the message was too short to tell (or mixed), and the answer is in this language.
  */
-export function followUpFallbackSystem(writtenIn?: MessageLanguage | null | undefined): string {
-  if (!writtenIn) return FOLLOW_UP_FALLBACK_SYSTEM;
-  const name = LANGUAGE_NAME[writtenIn];
-  return FOLLOW_UP_FALLBACK_SYSTEM.replace(
-    '- Write labels in the SAME language as the answer.\n',
-    `- The user wrote in ${name}. Write labels and tasks in ${name}.\n`,
-  );
+export type FollowUpLanguage =
+  | MessageLanguage
+  | { readonly from: 'setting'; readonly name: string }
+  | { readonly from: 'answer'; readonly language: MessageLanguage };
+
+/**
+ * The recovery call's system prompt for a turn whose language the engine could tell
+ * ({@link FollowUpLanguage}). "The same language as the answer" alone was not followed every
+ * time: under an English answer, Mistral's fast model wrote the chips of 1 in 8 runs in another
+ * language. Named, the language covers the task as well, because a chip's task is sent as the
+ * user's next message and is read for its language in turn.
+ */
+export function followUpFallbackSystem(language?: FollowUpLanguage | null | undefined): string {
+  if (!language) return FOLLOW_UP_FALLBACK_SYSTEM;
+  const line = typeof language === 'string'
+    ? `- The user wrote in ${LANGUAGE_NAME[language]}. Write labels and tasks in ${LANGUAGE_NAME[language]}.\n`
+    : language.from === 'setting'
+      ? `- The user has set ${language.name} as their language. Write labels and tasks in ${language.name}.\n`
+      : `- The answer is in ${LANGUAGE_NAME[language.language]}. Write labels and tasks in ${LANGUAGE_NAME[language.language]}.\n`;
+  return FOLLOW_UP_FALLBACK_SYSTEM.replace('- Write labels in the SAME language as the answer.\n', line);
 }
 
 /**
@@ -138,7 +151,7 @@ export const FOLLOW_UP_FALLBACK_BULK_LOCKED =
 
 /**
  * The system, message and tool of the follow-up recovery call, built from the turn's last
- * user text and the answer, and the language the user wrote in where the engine could tell
+ * user text and the answer, and the language of the conversation where the engine could tell
  * (`followUpFallbackSystem`). One builder for the agent and for the model-fitness replay
  * (`scripts/model-fitness/caller-replay.ts`). The replay passes no language and no `bulkRunsOff`, so
  * it measures the request the agent sends for a turn that names none on an instance with bulk runs
@@ -150,7 +163,7 @@ export function buildFollowUpRequest(
   question: string,
   answer: string,
   tool: BetaTool,
-  writtenIn?: MessageLanguage | null | undefined,
+  language?: FollowUpLanguage | null | undefined,
   opts: { bulkRunsOff?: boolean; bulkPlanLocked?: boolean } = {},
 ): {
   system: string;
@@ -158,7 +171,7 @@ export function buildFollowUpRequest(
   tools: BetaTool[];
 } {
   return {
-    system: followUpFallbackSystem(writtenIn) + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF
+    system: followUpFallbackSystem(language) + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF
       : opts.bulkPlanLocked === true ? FOLLOW_UP_FALLBACK_BULK_LOCKED : ''),
     messages: [{ role: 'user', content: buildFollowUpExcerpt(question, answer) }],
     tools: [tool],

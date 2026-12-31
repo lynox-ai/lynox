@@ -64,6 +64,7 @@ import {
   FOLLOW_UP_FALLBACK_MAX_TOKENS,
   FOLLOW_UP_TIMEOUT_MS,
   buildFollowUpRequest,
+  type FollowUpLanguage,
   dropBulkOffFollowUpInput,
   dropBulkOffFollowUps,
   dropBulkLockedFollowUpInput,
@@ -77,7 +78,7 @@ import {
   ASKS_THE_USER,
   lastUserText,
 } from './follow-up-fallback.js';
-import type { MessageLanguage } from './message-language.js';
+import { messageLanguage, type MessageLanguage } from './message-language.js';
 import {
   CAPTURE_FALLBACK_MAX_TOKENS, CAPTURE_TIMEOUT_MS,
   CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, lastOperatorTurn, parseExtractedFacts,
@@ -146,7 +147,7 @@ import { computeComposition, type CompositionSnapshot } from './context-composit
 import { appendContextCostLog } from './context-cost-log.js';
 import { pv } from './prompt-value.js';
 import { accessTokenKey, collectVaultKeys, grantTokenNames, isMandateConnection, lockedTurnBriefing, readersRefreshSlot, tokenSlotNames } from './api-store.js';
-import { lockedTurnPrompt } from './prompts.js';
+import { configuredLanguageName, lockedTurnPrompt } from './prompts.js';
 import { MEMBER_CONNECTION_PREFIX, noteMemberConnection } from './member-connection-notes.js';
 import { boundCtx, memberRefusalCase, memberRefusalOwnerNote, memberRefusalText, slotMayReach, type BindingCtx, type MemberRefusal, type OwnerNote } from './profile-secret-view.js';
 import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-presets.js';
@@ -963,6 +964,9 @@ export class Agent implements IAgent {
   readonly autonomy: AutonomyLevel | undefined;
   /** The instance's language for this agent's questions (`noticeLanguage` of its config). */
   private readonly _instanceDialogLanguage: DialogLanguage;
+  /** The name of the language set on the instance (`configuredLanguageName` of its config), or
+   *  `undefined` for none: the chat model answers in it, so the chip call names it as well. */
+  private readonly _setLanguageName: string | undefined;
   /** See `IAgent.runLanguage`. Set per run by the session. */
   runLanguage?: DialogLanguage | undefined;
   /** The language this agent asks its confirmation questions in: the run's page language when
@@ -1261,6 +1265,19 @@ export class Agent implements IAgent {
    * run; the follow-up chip call names it ({@link followUpsAfterRun}).
    */
   writtenIn: MessageLanguage | null = null;
+
+  /**
+   * The language the chip call names ({@link FollowUpLanguage}): the one set on the instance,
+   * which the chat model answers in; else the one the user wrote this turn in ({@link writtenIn});
+   * else, for a message too short or too mixed to tell, the language of the answer the chips
+   * follow. `null` where none of them can be told: the call keeps its general wording.
+   */
+  private _followUpLanguage(answer: string): FollowUpLanguage | null {
+    if (this._setLanguageName !== undefined) return { from: 'setting', name: this._setLanguageName };
+    if (this.writtenIn !== null) return this.writtenIn;
+    const inAnswer = messageLanguage(answer);
+    return inAnswer === null ? null : { from: 'answer', language: inAnswer };
+  }
   /**
    * Whether the turn-end capture pass runs. Opt-in, and for the same two reasons
    * its sibling is: it must only run where the proposal can actually be SHOWN
@@ -1991,6 +2008,7 @@ export class Agent implements IAgent {
     this.secretsBriefing = config.secretsBriefing;
     this.autonomy = config.autonomy;
     this._instanceDialogLanguage = noticeLanguage(config.language);
+    this._setLanguageName = configuredLanguageName(config.language);
     this.runLanguage = config.runLanguage;
     this.capabilityContract = config.capabilityContract;
     this.knowledgeContext = config.knowledgeContext;
@@ -2423,7 +2441,7 @@ export class Agent implements IAgent {
       const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
       // On, but this model may not plan one: the helper is told so, and its chips get their own filter.
       const bulkPlanLocked = !bulkRunsOff && this.bulkPlanModelLocked;
-      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff, bulkPlanLocked });
+      const request = buildFollowUpRequest(question, text, entry.definition, this._followUpLanguage(text), { bulkRunsOff, bulkPlanLocked });
       const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,

@@ -32,6 +32,29 @@ describe('llmTitlePrompt', () => {
     expect(llmTitlePrompt('Bonjour, pouvez-vous préparer une offre pour la société Dupont ?')).toBe(LLM_TITLE_PROMPT);
     expect(llmTitlePrompt('ok, mach')).toBe(LLM_TITLE_PROMPT);
   });
+
+  it('names the language set on the instance, which the chat model answers in, over the words of the message', () => {
+    const prompt = llmTitlePrompt('Please draft a short quote for Nordglas GmbH for 20 hours of consulting.', 'de');
+    expect(prompt).toContain('Write it in German, as a German speaker would; do not use Title Case. ');
+    expect(prompt).not.toContain('English');
+    expect(llmTitlePrompt('ok, mach', 'EN')).toContain('Write it in English, in Title Case. ');
+  });
+
+  it('names a set language the message reader does not know, without Title Case', () => {
+    expect(llmTitlePrompt('Schreib mir bitte eine kurze Offerte für die Keller AG über 20 Stunden Beratung.', 'fr')).toBe(
+      'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
+      'Write it in French. ' +
+      'No quotes, no trailing punctuation. Reply with ONLY the title.\n\n',
+    );
+  });
+
+  it('reads the words where no language is set or the code is not one offered', () => {
+    const en = 'Please draft a short quote for Nordglas GmbH for 20 hours of consulting.';
+    for (const set of [undefined, null, '', 'xx', 'constructor']) {
+      expect(llmTitlePrompt(en, set)).toBe(llmTitlePrompt(en));
+    }
+    expect(llmTitlePrompt('ok, mach', 'xx')).toBe(LLM_TITLE_PROMPT);
+  });
 });
 
 describe('llmTitleSource', () => {

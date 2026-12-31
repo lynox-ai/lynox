@@ -69,7 +69,7 @@ import {
   modelIdentityContext,
   proactiveDeepGuidance,
   providerFamilyLabel,
-  withCurrentTimePrefix, languageOverrideSuffix, lockedTurnPrompt } from './prompts.js';
+  withCurrentTimePrefix, languageOverrideSuffix, configuredLanguageName, lockedTurnPrompt } from './prompts.js';
 import type { TierModelInfo } from './prompts.js';
 import { isFeatureEnabled } from './features.js';
 import { opensLoadedApprovalDraft, stripLoadedContext } from './chat-context.js';
@@ -3264,7 +3264,7 @@ export class Session {
         }
         return;
       }
-      const prompt = llmTitlePrompt(firstMessage);
+      const prompt = llmTitlePrompt(firstMessage, this.engine.config.language);
       const stream = titleClient.beta.messages.stream({
         model: fastSnap.modelId,
         max_tokens: 64,
@@ -3987,6 +3987,10 @@ export function llmTitleSource(taskText: string): string {
  * messages in Portuguese, German or Russian in more than half its runs), so where the words decide
  * it ({@link messageLanguage}) the prompt names the language. Elsewhere it keeps the general
  * sentence.
+ *
+ * Where the instance has a language set (`config.language`, passed as `setLanguage`), the chat
+ * model answers in it whatever the message's words, so the title names that language instead: a
+ * thread answered in German is listed under a German title.
  */
 export const LLM_TITLE_PROMPT =
   'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
@@ -3998,11 +4002,17 @@ const LLM_TITLE_IN: Record<MessageLanguage, string> = {
   en: 'Write it in English, in Title Case. ',
 };
 
-export function llmTitlePrompt(firstMessage: string): string {
-  const language = messageLanguage(firstMessage);
-  if (language === null) return LLM_TITLE_PROMPT;
+export function llmTitlePrompt(firstMessage: string, setLanguage?: string | null | undefined): string {
+  const setName = configuredLanguageName(setLanguage);
+  const setCode = String(setLanguage ?? '').toLowerCase();
+  const language: MessageLanguage | null = setName === undefined ? messageLanguage(firstMessage)
+    : setCode === 'de' || setCode === 'en' ? setCode : null;
+  const rule = language !== null ? LLM_TITLE_IN[language]
+    : setName !== undefined ? `Write it in ${setName}. `
+    : null;
+  if (rule === null) return LLM_TITLE_PROMPT;
   return 'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
-    LLM_TITLE_IN[language] +
+    rule +
     'No quotes, no trailing punctuation. Reply with ONLY the title.\n\n';
 }
 
