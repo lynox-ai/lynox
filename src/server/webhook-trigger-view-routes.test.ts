@@ -487,6 +487,36 @@ describe('webhook trigger view routes (real engine)', () => {
       expect(stateOf(stopped)).toBe('received');
     });
 
+    it('held, the reason leaves out the settings sentence, since the held line names the way or none; not held, it keeps it', async () => {
+      type Shown = Listed & { reason: string | null };
+      const EN_HELD = 'A run for an event stopped at a spending limit after step 2. The finished steps keep their result. lynox does not make up the remaining steps of this event. The trigger stays on.';
+      const DE_HELD = 'Ein Lauf zu einem Ereignis hat nach Schritt 2 an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Der Trigger bleibt an.';
+      const DE_SHOWN = 'Ein Lauf zu einem Ereignis hat nach Schritt 2 an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.';
+      const t = trigger('products/update');
+      const stopped = event(t.id, 'failed', eventLimitStopped(2));
+      const reasonOf = async (): Promise<Shown | undefined> => (await list(t.id)).get(stopped) as Shown | undefined;
+      // Held, with the settings named in the held line (own cap) and with no way at all (set by env).
+      spend(5, 5, { daily: 5, monthly: 500, own: ['daily'] });
+      expect(await reasonOf()).toMatchObject({ held_way: 'settings', reason: EN_HELD });
+      spend(5, 5, { daily: 5, monthly: 500, env: ['daily', 'monthly'] });
+      expect(await reasonOf()).toMatchObject({ held_way: 'none', reason: EN_HELD });
+      // Below the cap: no held line, and the reason keeps its way out.
+      spend(4, 4, { daily: 5, monthly: 500, own: ['daily'] });
+      const free = await reasonOf();
+      expect(free?.held_by).toBeUndefined();
+      expect(free?.reason).toBe(eventLimitStopped(2));
+      process.env['LYNOX_LANGUAGE'] = 'de';
+      reloadConfig();
+      try {
+        expect((await reasonOf())?.reason).toBe(DE_SHOWN);
+        spend(5, 5, { daily: 5, monthly: 500, own: ['daily'] });
+        expect(await reasonOf()).toMatchObject({ held_by: 'daily', reason: DE_HELD });
+      } finally {
+        delete process.env['LYNOX_LANGUAGE'];
+        reloadConfig();
+      }
+    });
+
     it('raising the cap lifts the hold at once: the check reads the limit as it is now', async () => {
       spend(5, 5, { daily: 5, monthly: 500, own: ['daily'] });
       const t = trigger('products/update');

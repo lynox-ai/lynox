@@ -65,7 +65,10 @@ export const EVENT_RUN_LIMIT_NOT_STARTED = 'the limit per run was too low for th
 /** The reasons a webhook event's workflow run did not start for; the drain tells them grouped. */
 export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_RUN_LIMIT_NOT_STARTED]);
 /** What an event's limit-stop reason says after the step: the rest of the sentence, fixed. */
-const EVENT_LIMIT_STOPPED_REST = '. The finished steps keep their result. lynox does not make up the remaining steps of this event. You can change the limits under Settings → Limits. The trigger stays on.';
+/** The way out a limit-stop reason names. Left out where the held line under it names the way (`shownEventReason`). */
+const EVENT_LIMITS_WAY_EN = 'You can change the limits under Settings → Limits.';
+const EVENT_LIMITS_WAY_DE = 'Ändern lassen sich die Limits unter Einstellungen → Limits.';
+const EVENT_LIMIT_STOPPED_REST = `. The finished steps keep their result. lynox does not make up the remaining steps of this event. ${EVENT_LIMITS_WAY_EN} The trigger stays on.`;
 const EVENT_LIMIT_STOPPED_HEAD = 'A run for an event stopped at a spending limit after ';
 /**
  * Why an event's workflow run ended before all its steps: a spending limit stopped it after step
@@ -494,6 +497,8 @@ export interface WorkerNotices {
    * this language, the stored text as it is where there is none. English says it as stored.
    */
   eventReason(stored: string): string;
+  /** The sentence of a limit-stop reason that names Settings → Limits, as {@link eventReason} says it. */
+  readonly eventLimitsWay: string;
   /** One or more dropped events of a trigger, with the reason as {@link eventReason} says it. */
   eventsNotRun(count: number, why: string): string;
   /** An event that was running when the engine stopped (E3). */
@@ -857,6 +862,7 @@ const EN: WorkerNotices = Object.freeze({
     `${workflowId !== undefined ? `Workflow ${workflowId} no longer exists` : 'This plan\'s workflow no longer exists'}, so the run was skipped. Delete the plan under Automation › Triggers if you no longer need it.`,
   eventRunFailed: EVENT_RUN_FAILED_EN,
   eventReason: (stored: string) => stored,
+  eventLimitsWay: EVENT_LIMITS_WAY_EN,
   eventsNotRun: (count: number, why: string) => count === 1 ? `An event was not run: ${why}` : `${String(count)} events were not run: ${why}`,
   eventOutcomeUnknown: EVENT_OUTCOME_UNKNOWN,
   webhookAlarm: (failures: number) =>
@@ -946,7 +952,7 @@ function deEventReason(stored: string): string {
   if (own !== undefined) return own;
   const limitStep = eventLimitStoppedStep(stored);
   if (limitStep !== undefined) {
-    return `Ein Lauf zu einem Ereignis hat ${limitStep === null ? 'nach einigen Schritten' : `nach Schritt ${String(limitStep)}`} an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.`;
+    return `Ein Lauf zu einem Ereignis hat ${limitStep === null ? 'nach einigen Schritten' : `nach Schritt ${String(limitStep)}`} an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. ${EVENT_LIMITS_WAY_DE} Der Trigger bleibt an.`;
   }
   const workflowId = firstRunUnconfirmedId(stored);
   if (workflowId !== undefined) {
@@ -1012,7 +1018,7 @@ export function eventRunsAgainAfterChange(stored: string | null): boolean {
  * other text, which can hold a run's error with a third party's words, not at all. A failed run
  * then reads as the run that did not complete, a dropped event as a reason not shown.
  */
-export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null): string | null {
+export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null, opts?: { held?: boolean }): string | null {
   if (stored === null) return null;
   // A drop, and a run that did not start, as the push groups them: any of lynox's own sentences.
   if (state === 'dropped' || EVENT_NOT_STARTED_REASONS.has(stored)) {
@@ -1021,7 +1027,12 @@ export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'drop
   // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
   if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
   // A spending limit's stop after a numbered step: the parser takes only the exact sentence with a number.
-  if (eventLimitStoppedStep(stored) !== undefined) return notices.eventReason(stored);
+  // Held (a period cap still reached), the line under it names the way out, or none where there is
+  // none: the reason then leaves its own out, so the block neither says it twice nor contradicts it.
+  if (eventLimitStoppedStep(stored) !== undefined) {
+    const said = notices.eventReason(stored);
+    return opts?.held === true ? said.replace(` ${notices.eventLimitsWay}`, '') : said;
+  }
   if (stored.startsWith(EVENT_MAPPING_REFUSED)) return notices.eventReason(EVENT_MAPPING_REFUSED);
   return notices.eventReason(EVENT_RUN_FAILED_EN);
 }
@@ -1178,6 +1189,7 @@ const DE: WorkerNotices = Object.freeze({
     `${workflowId !== undefined ? `Workflow ${workflowId} existiert` : 'Der Workflow dieses Plans existiert'} nicht mehr, deshalb wurde der Lauf übersprungen. Lösch den Plan unter Automation → Trigger, wenn du ihn nicht mehr brauchst.`,
   eventRunFailed: DE_EVENT_RUN_FAILED,
   eventReason: deEventReason,
+  eventLimitsWay: EVENT_LIMITS_WAY_DE,
   eventsNotRun: (count: number, why: string) => count === 1 ? `Ein Ereignis wurde nicht ausgeführt: ${why}` : `${String(count)} Ereignisse wurden nicht ausgeführt: ${why}`,
   eventOutcomeUnknown: 'Ein Ereignis lief gerade, als die Engine anhielt. Es kann gewirkt haben und läuft nicht von selbst noch einmal. Prüf, ob es gewirkt hat, bevor du dasselbe von Hand tust.',
   webhookAlarm: (failures: number) =>
