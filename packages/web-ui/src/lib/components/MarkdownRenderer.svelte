@@ -57,6 +57,21 @@
 		return sourceThreadId ? { source_thread_id: sourceThreadId } : {};
 	}
 
+	/** Whether a save from this view is held: text that may hold data read through a store
+	 *  connection (a stamped report, a contained chat, a held answer such as a run's in the history)
+	 *  with no chat to stamp the save as that chat's. The engine cannot tell where such a save comes
+	 *  from and would keep it clean, so nothing is saved and the toast says why; for a data card
+	 *  (`container` with a file) it adds that the card copies its data. */
+	function saveHeld(container?: HTMLElement): boolean {
+		if (sourceThreadId) return false;
+		if (stamped || containedChat || framesHeld !== false) {
+			const dataCard = container?.dataset['raw'] !== undefined;
+			addToast(t('artifacts.save_held_unstamped') + (dataCard ? ` ${t('artifacts.save_held_copy_data')}` : ''), 'error');
+			return true;
+		}
+		return false;
+	}
+
 	let highlightedHtml = $state('');
 
 	const baseHtml = $derived(renderSanitizedMarkdown(content));
@@ -416,6 +431,7 @@
 		if (hit.kind === 'mermaid-save') {
 			const encoded = hit.button.dataset['content'] ?? '';
 			const mermaidCode = decodeURIComponent(escape(atob(encoded)));
+			if (saveHeld()) return;
 			const title = prompt('Titel für dieses Diagramm:', 'Diagramm') ?? 'Diagramm';
 			// The save never rejects; both outcomes are said, the placeholder refusal with its reason.
 			void trySaveArtifact({ title, content: mermaidCode, type: 'mermaid', ...sourceOf() }).then(result => {
@@ -461,6 +477,7 @@
 	async function handleOpenBig(container: HTMLElement) {
 		const existingId = container.dataset['artifactId'];
 		if (existingId) { await goto(`/app/artifacts?id=${encodeURIComponent(existingId)}`); return; }
+		if (saveHeld(container)) return;
 		const title = container.dataset['title'] ?? 'Artifact';
 		const type = (container.dataset['artifactType'] ?? 'html') as
 			'html' | 'svg' | 'markdown' | 'mermaid' | 'csv' | 'tsv' | 'json' | 'text';

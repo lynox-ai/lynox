@@ -22,9 +22,10 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('mermaid', () => ({
 	default: { initialize: () => {}, render: async () => ({ svg: '<svg data-test="diagram"></svg>' }) },
 }));
+const toasts = vi.hoisted(() => [] as string[]);
 vi.mock('../stores/toast.svelte.js', async (importOriginal) => ({
 	...(await importOriginal<Record<string, unknown>>()),
-	addToast: () => {},
+	addToast: (text: string) => { toasts.push(text); },
 }));
 
 // Spelled in two parts: a module parser reads the comment opener as an HTML-like comment.
@@ -32,6 +33,7 @@ const OPEN = '<!' + '--';
 const fence = (lang: string, body: string): string => '```' + lang + '\n' + body + '\n```';
 const markdownCard = fence('artifact', `${OPEN} type: markdown -->\n${OPEN} title: Bericht -->\n# Umsatz`);
 const diagram = fence('mermaid', 'graph TD; A-->B');
+const dataCard = fence('artifact', `${OPEN} type: csv -->\n${OPEN} title: Liste -->\nsku,title\nA1,Teekanne`);
 
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
@@ -62,6 +64,7 @@ async function click(selector: string): Promise<void> {
 
 beforeEach(() => {
 	saves = [];
+	toasts.length = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		if (init?.method === 'POST' && String(url).endsWith('/artifacts')) {
 			saves.push(JSON.parse(String(init.body)) as Record<string, unknown>);
@@ -115,5 +118,67 @@ describe('the chat a save from the renderer comes from', () => {
 		await click('.mermaid-save');
 		expect(saves).toHaveLength(2);
 		for (const save of saves) expect(save).not.toHaveProperty('source_thread_id');
+	});
+});
+
+const HELD_DE = 'Das stammt aus einem Bericht oder Lauf, der über eine Shop-Verbindung gelesen haben kann. Darum speichert lynox es hier nicht noch einmal als eigenes Dokument. Es bleibt hier sichtbar.';
+const HELD_EN = 'This comes from a report or run that may have read through a store connection, so lynox does not save it again as a document of its own here. It stays visible here.';
+const COPY_DE = 'Die Daten kannst du auf der Karte kopieren.';
+const COPY_EN = 'You can copy the data from the card.';
+
+describe('a save from text that may hold store data, with no chat to stamp it as', () => {
+	async function inLocale(locale: 'de' | 'en', run: () => Promise<void>): Promise<void> {
+		const { setLocale, getLocale } = await import('../i18n.svelte.js');
+		const before = getLocale();
+		setLocale(locale);
+		try { await run(); } finally { setLocale(before); }
+	}
+
+	it.each([
+		['a stamped report', { stamped: true }],
+		['a run\'s answer in the history', { framesHeld: 'history' }],
+		['a contained chat', { containedChat: true }],
+	])('is not sent from %s, and the toast says why (de, en)', async (_name, props) => {
+		for (const [locale, text] of [['de', HELD_DE], ['en', HELD_EN]] as const) {
+			await inLocale(locale, async () => {
+				toasts.length = 0;
+				await render(markdownCard, props);
+				await click('.artifact-md button[data-action="expand"]');
+				if (component) unmount(component);
+				target.replaceChildren();
+				await render(diagram, props);
+				await click('.mermaid-save');
+				if (component) unmount(component);
+				component = undefined;
+				target.replaceChildren();
+				expect(toasts).toEqual([text, text]);
+			});
+		}
+		expect(saves).toEqual([]);
+		expect(window.prompt).not.toHaveBeenCalled();
+	});
+
+	it('of a data card adds that the card copies its data (de, en)', async () => {
+		for (const [locale, text] of [['de', `${HELD_DE} ${COPY_DE}`], ['en', `${HELD_EN} ${COPY_EN}`]] as const) {
+			await inLocale(locale, async () => {
+				toasts.length = 0;
+				await render(dataCard, { stamped: true });
+				await click('.artifact-container button[data-action="expand"]');
+				if (component) unmount(component);
+				component = undefined;
+				target.replaceChildren();
+				expect(toasts).toEqual([text]);
+			});
+		}
+		expect(saves).toEqual([]);
+	});
+
+	it('is sent with the chat where the history names it (control)', async () => {
+		await render(diagram, { framesHeld: 'history', sourceThreadId: 't-run' });
+		await click('.mermaid-save');
+		expect(saves).toHaveLength(1);
+		expect(saves[0]).toMatchObject({ type: 'mermaid', source_thread_id: 't-run' });
+		expect(toasts).not.toContain(HELD_DE);
+		expect(toasts).not.toContain(HELD_EN);
 	});
 });

@@ -14199,13 +14199,16 @@ export class LynoxHTTPApi {
         }
         // The owner keeps a stamp (`stampAfterWrite`), so a save of theirs is refused for these three
         // reasons only; any other is not answered with a cause that would not be the case. A contained
-        // chat's save is refused for the same three with the same answers.
+        // chat's save meets them too: `type` and `unreadable` hold for it as written, and `no_isolation`
+        // says what is the case for a chat (it never held a stamped report there).
         if (err instanceof StampedWriteRefused && err.refusal === 'unreadable') {
           errorResponse(res, 409, 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.', 'artifact_stamp_unreadable');
           return;
         }
         if (err instanceof StampedWriteRefused && err.refusal === 'no_isolation') {
-          errorResponse(res, 409, 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.', 'artifact_stamp_no_isolation');
+          errorResponse(res, 409, writer.kind === 'chat'
+            ? 'This chat read data through a store connection, and this instance does not keep such data apart, so nothing from it is saved as an artifact. Nothing was saved.'
+            : 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.', 'artifact_stamp_no_isolation');
           return;
         }
         if (err instanceof StampedWriteRefused && err.refusal === 'type') {

@@ -140,6 +140,7 @@ describe('memory and artifact writes from a contained chat (real engine)', () =>
     const unisolated = await call('POST', '/api/artifacts', { title: 'no-isolation', content: '# x', type: 'markdown', source_thread_id: 't-contained' });
     expect(unisolated.status).toBe(409);
     expect(unisolated.text).toContain('artifact_stamp_no_isolation');
+    expect(unisolated.text).toContain('This chat read data through a store connection, and this instance does not keep such data apart');
     // A chat counted as contained that gives no stamp, and one whose record cannot be read, keep the refusal.
     const clean = vi.spyOn(containment, 'writerStamp').mockReturnValue('clean');
     const noStamp = await call('POST', '/api/artifacts', { title: 'no-stamp', content: '# x', type: 'markdown', source_thread_id: 't-contained' });
