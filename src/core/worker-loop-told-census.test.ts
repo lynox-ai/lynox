@@ -144,6 +144,10 @@ describe('what a run\'s end tells a person with access who may not read its chat
       ['C[\'prototype\'][name].call(other, task, task.title, false);', 1],
       ['Reflect.get(C.prototype, name);', 1],
       ['const p = C.prototype; p[name];', 1],
+      ['prototype.a.b;', 1],
+      // A key written out whose value is a prototype hands it on too.
+      ['D.prototype.__proto__[name].call(other, task, task.title, false);', 1],
+      ['this.__proto__[name](task, task.title, false);', 1],
     ] as const) expect(strays(body), body).toHaveLength(n);
     // In a static method, `this` is the class: its prototype by a key not written out is stray too.
     expect(strays('', 'class C { static m(o: C) { this.prototype[name].call(o, task, task.title, false); } }')).toHaveLength(1);
@@ -154,7 +158,7 @@ describe('what a run\'s end tells a person with access who may not read its chat
     expect(strays('', '@wrap class C { recordAndNotify(t: unknown) { return t; } }')).toHaveLength(1);
     // Control: a prototype read by a key written out or compared, Function as a type, and an
     // undecorated declaration are no stray.
-    expect(strays('', 'class C { recordAndNotify(t: unknown) { return t; } m(f: Function) { log(C.prototype.m, C.prototype[\'m\'], C.prototype[0], Object.getPrototypeOf(err) === Err.prototype); } }')).toEqual([]);
+    expect(strays('', 'class C { recordAndNotify(t: unknown) { return t; } m(f: Function) { log(C.prototype.m, C.prototype[\'m\'], C.prototype[0], Object.getPrototypeOf(err) === Err.prototype, a !== Err.prototype, a == Err.prototype, a != Err.prototype); } }')).toEqual([]);
     // A field that holds `this` is stray too, as is `this` in a nested function: strict on purpose.
     expect(strays('', 'class C { self = this; m() { this.self[name](task, task.title, false); } }')).toHaveLength(1);
     expect(strays('function f() { return this; }')).toHaveLength(1);

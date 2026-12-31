@@ -91,7 +91,8 @@ export interface Call {
  *  arguments no counted call carries; every `eval` and every `Function` outside a type reference,
  *  as a name or a string, whose code is a string the tree does not read; and every `prototype`,
  *  as a name or a string, unless `X.prototype` is read by a key written out or compared, since
- *  what holds a prototype reaches the member on any receiver.
+ *  what holds a prototype reaches the member on any receiver; and every `__proto__`, a key
+ *  written out whose value is itself a prototype.
  *  The limit: only `this` is read as the receiver. A receiver held by another name (a parameter,
  *  a cast, a global) reaches the member, or `eval`, by a key not written out unseen, when that name
  *  never came from an escaping `this` in this source (another module that holds the instance, say). */
@@ -125,7 +126,8 @@ export function memberUses(sf: ts.SourceFile, name: string): { calls: Call[]; st
   const strayNode = (node: ts.Node): boolean => ts.isDecorator(node)
     || named(node, 'eval')
     || (named(node, 'Function') && !ts.isTypeReferenceNode(node.parent))
-    || (named(node, 'prototype') && !prototypeRead(node));
+    || (named(node, 'prototype') && !prototypeRead(node))
+    || named(node, '__proto__');
   const visit = (node: ts.Node): void => {
     if (strayNode(node)) stray.push(`${lineOf(node)}: ${printed(node.parent, sf)}`);
     if (node.kind === ts.SyntaxKind.ThisKeyword) {
