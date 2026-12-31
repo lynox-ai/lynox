@@ -111,8 +111,15 @@ const CONTAINER_HOST = '127.0.0.1';
 const HEALTH_PATHS = ['/health', '/api/health'] as const;
 const HEALTH_METHOD = 'GET';
 
-/** Routes the control plane reaches with the instance admin bearer. */
-const ADMIN_SCOPED_ROUTES = ['GET /api/export'] as const;
+/**
+ * Routes the control plane reaches with the instance admin bearer. The private repo pins the
+ * same paths as literals, so a rename on this side turns red here.
+ */
+const ADMIN_SCOPED_ROUTES = [
+  'GET /api/export',
+  'GET /api/admin/store-erasure/files',
+  'GET /api/admin/workspace/status',
+] as const;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
