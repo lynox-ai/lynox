@@ -2625,7 +2625,9 @@ describe('httpRequestTool', () => {
     });
 
     it('a stray closing tag after the body is read as the handler sends it', () => {
-      expect(send('https://api.bexio.com/2.0/kb_offer/8/send', `${SEND}</body>`)).toEqual([MAIL, HOST]);
+      let targets: unknown;
+      expect(() => { targets = send('https://api.bexio.com/2.0/kb_offer/8/send', `${SEND}</body>`); }).not.toThrow();
+      expect(targets).toEqual([MAIL, HOST]);
     });
 
     it.each([
