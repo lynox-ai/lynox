@@ -39,6 +39,15 @@ export function readsAskedNoOne(refusals: readonly OriginRefusal[] | undefined):
   return reads.length > 0 && reads.every((r) => r.asksNoOne === true);
 }
 
+/** Whether the release of saved connections applies to every page the run was refused: each refused read
+ *  is one the agent marked `releasable`. `'one'` for a single host, `'many'` for more, null when it does
+ *  not apply to every one, or the run was refused no page. */
+export function readsReleasable(refusals: readonly OriginRefusal[] | undefined): 'one' | 'many' | null {
+  const reads = (refusals ?? []).filter(isRefusedRead);
+  if (reads.length === 0 || !reads.every((r) => r.releasable === true)) return null;
+  return new Set(reads.flatMap((r) => r.targets.values)).size > 1 ? 'many' : 'one';
+}
+
 /** The stored cause read back, or null for anything {@link readRefusedCause} does not write. */
 export function parseReadRefusedReason(value: unknown): ReadRefusedReason | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
