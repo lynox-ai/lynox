@@ -1270,11 +1270,12 @@ export class Agent implements IAgent {
    * The language the chip call names ({@link FollowUpLanguage}): the one the user wrote this turn
    * in ({@link writtenIn}, named only where the instance has no language set); else the language of
    * the answer the chips sit under, where its words tell; else, where the answer is too short to
-   * tell, the one set on the instance. The set language comes last because the chat model is not
-   * bound to it: the prompt's Voice rule answers in the user's language, and chips under an English
-   * answer belong in English whatever the setting. An answer in a third language (`'other'`) is
-   * not too short: it gets `null`, and the call keeps its general wording ("the SAME language as
-   * the answer"), as it does where nothing can be told.
+   * tell or mixes German and English (`messageReading` → null), the one set on the instance. The
+   * set language comes last because the chat model is not bound to it: the prompt's Voice rule
+   * answers in the user's language, and chips under an English answer belong in English whatever
+   * the setting. An answer in a third language (`'other'`) is not too short: it gets `null`, and
+   * the call keeps its general wording ("the SAME language as the answer"), as it does where
+   * nothing can be told.
    */
   private _followUpLanguage(answer: string): FollowUpLanguage | null {
     if (this.writtenIn !== null) return this.writtenIn;

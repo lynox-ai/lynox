@@ -3988,7 +3988,8 @@ export function llmTitleSource(taskText: string): string {
  * it ({@link messageLanguage}) the prompt names the language. Elsewhere it keeps the general
  * sentence.
  *
- * Where the words are too short to decide and the instance has a language set (`config.language`,
+ * Where the words do not decide (too short, or German and English mixed: `messageReading` → null)
+ * and the instance has a language set (`config.language`,
  * passed as `setLanguage`), the prompt names that language: a short first message ("ok, mach") on a
  * German instance gets a German title. The words come first because the chat model answers in the
  * user's language (the prompt's Voice rule), set language or not; a message in a third language
