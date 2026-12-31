@@ -888,7 +888,7 @@ describe('going on from a run that halted', () => {
 	it('places every halt the engine names', () => {
 		const STARTS = ['awaitingStart', 'listed'];
 		const ENDS_THE_RUN = ['superseded', 'mandateEnded', 'discarded'];
-		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged', 'forbiddenWrite', 'writeFormUnconfirmed', 'shownFormOnly'];
+		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged', 'priceRuleChanged', 'forbiddenWrite', 'writeFormUnconfirmed', 'shownFormOnly'];
 		const left = [...STARTS, ...ENDS_THE_RUN, ...WRITE_RUNS_ONLY];
 		for (const haltKey of Object.keys(BULK_HALT_REASONS)) {
 			const kind = bulkRestartKind({ ...base, haltKey });
@@ -1469,6 +1469,24 @@ describe('going on from a run that halted', () => {
 		expect(EN.t('bulk.halt.markupRuleChanged_more')).toBe('lynox writes nothing more in this run. What it already wrote stays. lynox now checks the HTML in product descriptions differently than at this run\'s preview. A value of the run does not pass the new check, or lynox did not check it in the form it would now write.');
 		// The way stands once, in the note every halt without going on carries.
 		expect(bulkResumeWords({ kind: 'apply', haltKey: 'markupRuleChanged' }, DE)?.none.before).toBe(DE.t('bulk.resume.none'));
+	});
+
+	// A translation run the price rule halts is planned again, never continued, and says whether
+	// anything of it was written.
+	it('offers no way on for a translation run the price rule now halts, and says whether it wrote anything, in DE and EN', () => {
+		const found = { deselected: 0, invalid: 0, unchanged: 2, takenBack: 0, written: 0, settled: 0, conflict: 0, unclear: 0, failed: 0, open: 1 };
+		const wrote = { ...found, unchanged: 1, written: 1 };
+		expect(bulkResumeKind(w('priceRuleChanged'))).toBe('none');
+		for (const lang of [DE, EN]) {
+			expect(bulkResumeText(w('priceRuleChanged', { applied: 0, heads: found }), true, lang, false)?.cause).toBe(lang.t('bulk.halt.priceRuleChanged'));
+			expect(bulkResumeText(w('priceRuleChanged', { applied: 1, heads: wrote }), true, lang, false)?.cause).toBe(lang.t('bulk.halt.priceRuleChanged_more'));
+		}
+		expect(DE.t('bulk.halt.priceRuleChanged')).toBe('lynox hat nichts geschrieben. lynox lässt Texte, die einen Preis nennen, inzwischen aus Übersetzungen heraus. Bei der Vorschau dieses Laufs galt das noch nicht, und in einem Text des Laufs hat lynox einen Preis erkannt.');
+		expect(DE.t('bulk.halt.priceRuleChanged_more')).toBe('lynox schreibt in diesem Lauf nichts mehr. Was schon geschrieben ist, bleibt. lynox lässt Texte, die einen Preis nennen, inzwischen aus Übersetzungen heraus. Bei der Vorschau dieses Laufs galt das noch nicht, und in einem Text des Laufs hat lynox einen Preis erkannt.');
+		expect(EN.t('bulk.halt.priceRuleChanged')).toBe('lynox wrote nothing. lynox now leaves texts that name a price out of translations. At this run\'s preview that did not apply yet, and lynox found a price in a text of the run.');
+		expect(EN.t('bulk.halt.priceRuleChanged_more')).toBe('lynox writes nothing more in this run. What it already wrote stays. lynox now leaves texts that name a price out of translations. At this run\'s preview that did not apply yet, and lynox found a price in a text of the run.');
+		// The way stands once, in the note every halt without going on carries.
+		expect(bulkResumeWords({ kind: 'apply', haltKey: 'priceRuleChanged' }, DE)?.none.before).toBe(DE.t('bulk.resume.none'));
 	});
 
 	it('says all the rest is tried only when the maximum does not stop the pass first', () => {

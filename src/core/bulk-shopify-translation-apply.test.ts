@@ -10,9 +10,10 @@ import { tmpdir } from 'node:os';
 import { runBulkEffect } from './bulk-apply.js';
 import { EngineDb } from './engine-db.js';
 import { BULK_HALT_REASONS, BulkLedger } from './bulk-ledger.js';
+import { BULK_NOTICES } from './bulk-notices.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { listReadContract, SHOPIFY_TRANSLATION_LIST_FORM, type BulkListSource } from './bulk-list.js';
-import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
+import { SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { shopifyTranslationTargetKey } from './shopify-graphql.js';
 
 const HOST = 'my-store.myshopify.com';
@@ -101,6 +102,7 @@ describe('a translation run in the ledger', () => {
       reads: [`${gid(1)}#fr/title`, `${gid(2)}#fr/title`],
       writes: [1, 2].map((n) => ({ form: 'shopify_product_translation', op: 'register', gid: gid(n), after: { tr_title: 'Titre' }, locale: 'fr', digests: { tr_title: 'a'.repeat(64) } })),
       markupRuleChanged: false,
+      priceRuleChanged: false,
     });
   });
 
@@ -134,6 +136,68 @@ describe('a translation run in the ledger', () => {
     set(seqs[0]!, undefined);
     set(seqs[1]!, { tr_title: null });
     expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
+  });
+
+  /** Every target of the run translates `source` as `title`, as a preview before the price rule left them. */
+  function translateAll(id: string, title: string, source: string): void {
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ?, before = ? WHERE run_id = ?').run(
+      engineDb.enc(JSON.stringify({ tr_title: title })),
+      engineDb.enc(JSON.stringify({ absent: false, value: { tr_title: null }, digests: { tr_title: 'a'.repeat(64) }, sources: { tr_title: source } })),
+      id,
+    );
+  }
+
+  it('names the price rule for a text it refuses in a run previewed before that rule', () => {
+    const id = approved();
+    // CONTROL: a number that names no price is granted, and the price rule is not named.
+    translateAll(id, 'Titre 500', 'Titel 500');
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [expect.anything(), expect.anything()], markupRuleChanged: false, priceRuleChanged: false });
+    translateAll(id, 'Titre 20 CHF', 'Titel 20 CHF');
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false, priceRuleChanged: true });
+  });
+
+  it('names no price rule for a text another check refuses, nor for a target already written', () => {
+    const id = approved();
+    // A new number is refused before the price is read, so the run halts outside its contract.
+    translateAll(id, 'Titre 30 CHF', 'Titel 20 CHF');
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], priceRuleChanged: false });
+    // A target already written is not sent again, so its price holds nothing back.
+    translateAll(id, 'Titre 20 CHF', 'Titel 20 CHF');
+    engineDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ?').run(Date.now(), id);
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], priceRuleChanged: false });
+  });
+
+  // The cause in DE and EN, whether anything was written, the way, and the push's short form.
+  it('tells the price rule\'s halt in DE and EN, in full and as pushed', () => {
+    const cause = {
+      de: 'lynox lässt Texte, die einen Preis nennen, inzwischen aus Übersetzungen heraus. Bei der Vorschau dieses Laufs galt das noch nicht, und in einem Text des Laufs hat lynox einen Preis erkannt.',
+      en: 'lynox now leaves texts that name a price out of translations. At this run\'s preview that did not apply yet, and lynox found a price in a text of the run.',
+    };
+    expect(BULK_NOTICES.de.priceRuleChanged(true)).toBe(`lynox hat nichts geschrieben. ${cause.de} Bitte lynox im Chat, den Lauf neu zu planen.`);
+    expect(BULK_NOTICES.de.priceRuleChanged(false)).toBe(`lynox schreibt in diesem Lauf nichts mehr. Was schon geschrieben ist, bleibt. ${cause.de} Bitte lynox im Chat, den Lauf neu zu planen.`);
+    expect(BULK_NOTICES.en.priceRuleChanged(true)).toBe(`lynox wrote nothing. ${cause.en} Ask lynox in the chat to plan the run again.`);
+    expect(BULK_NOTICES.en.priceRuleChanged(false)).toBe(`lynox writes nothing more in this run. What it already wrote stays. ${cause.en} Ask lynox in the chat to plan the run again.`);
+    expect(BULK_NOTICES.de.halted('apply', BULK_HALT_REASONS.priceRuleChanged)).toContain('lynox lässt Texte mit Preis jetzt aus Übersetzungen heraus und hat in diesem Lauf einen erkannt. Bitte lynox im Chat, den Lauf neu zu planen.');
+    expect(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.priceRuleChanged)).toContain('lynox now leaves texts with a price out of translations and found one in this run. Ask lynox in the chat to plan the run again.');
+  });
+
+  it('halts a run previewed before the price rule with that rule as its cause, before a writer is built', async () => {
+    // Approved as a preview before the rule left it: the title names a price, and the approval holds it.
+    const id = approved();
+    translateAll(id, 'Titre 20 CHF', 'Titel 20 CHF');
+    engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+    const writerFor = vi.fn(() => null);
+    // A connection that may write translations: nothing else holds the run back.
+    const out = await runBulkEffect(id, 'bulk_apply', {
+      ledger, trailFor: () => null, writerFor,
+      shopifyGrantOf: () => ({ asked_scope: ALL, granted_scope: ALL, consent_version: SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0] }),
+    });
+    expect(out.status).toBe('refused');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.priceRuleChanged);
+    expect(out.summary).toContain(BULK_NOTICES.en.priceRuleChanged(true));
+    expect(out.pushSummary).toContain(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.priceRuleChanged));
+    expect(writerFor).not.toHaveBeenCalled();
+    expect(ledger.sentCount(id)).toBe(0);
   });
 
   it('grants no removal to a run that is not an undo: a translation is only removed by taking a write back', () => {

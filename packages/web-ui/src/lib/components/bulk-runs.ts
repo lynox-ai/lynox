@@ -538,7 +538,7 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 // `ownerOnly` (an owner-only halt as another reader reads it, U-752) stands in no such set on purpose:
 // one of the causes behind it lets the owner write on and the other does not, and the reader is told
 // only that the run cannot go on for now.
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'shownFormOnly']);
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'priceRuleChanged', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */
@@ -677,6 +677,7 @@ export function bulkResumeText(
 		// An undo's way is to reset the values in WooCommerce, which the sentence names.
 		: key === 'shownFormOnly' ? i18n.tf(bulkHaltKeyOf(run, 'bulk.halt.shownFormOnly'), { where: i18n.t('bulk.invalid.where_woocommerce') })
 		: key === 'markupRuleChanged' ? i18n.t(bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.markupRuleChanged' : 'bulk.halt.markupRuleChanged_more')
+		: key === 'priceRuleChanged' ? i18n.t(bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.priceRuleChanged' : 'bulk.halt.priceRuleChanged_more')
 		: i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), vars);
 	// "Check the targets with an error in the preview" only where the preview marks one.
 	const beforeKey = failures ? (failureMarked === false || failureMarked === 0 ? null : `bulk.halt.failures_before_${verb}${failureMarked === 1 ? '_one' : ''}`)
