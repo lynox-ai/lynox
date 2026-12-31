@@ -614,7 +614,7 @@ describe('http_request in a contained chat, at the handler alone', () => {
     const [a, b] = await Promise.all([send(OTHER_SERVICE_POST), send(other)]);
     expect(asked).toBe(2);
     expect([a, b]).toEqual([refusal, containedCallRefusal('http_request', other)!.text]);
-    for (const out of [a, b]) expect(out).not.toContain('denied earlier in this batch');
+    for (const out of [a, b]) expect(out).not.toContain('did not get a yes earlier in this batch');
     expect(sent).toEqual([]);
   });
 
@@ -622,10 +622,10 @@ describe('http_request in a contained chat, at the handler alone', () => {
     const { send } = batchOf(consentOptions('guard')[1]!, false);
     const [a, b] = await Promise.all([send(OTHER_SERVICE_POST), send(OTHER_SERVICE_POST)]);
     expect(asked).toBe(1);
-    for (const out of [a, b]) expect(out).toContain('denied by user');
+    for (const out of [a, b]) expect(out).toContain('declined this request when asked');
     const later = await send(OTHER_SERVICE_POST);
     expect(asked).toBe(1);
-    expect(later).toContain('denied earlier in this batch');
+    expect(later).toContain('did not get a yes earlier in this batch');
     expect(sent).toEqual([]);
   });
 

@@ -1,5 +1,5 @@
 import type { ToolEntry } from '../../types/index.js';
-import { consentMeta, consentOptions, consentRefusal, decideConsent, type ConsentOutcome } from '../../core/consent-ask.js';
+import { CONSENT_UNRECOGNISED_SENTENCE, consentMeta, consentOptions, decideConsent, type ConsentOutcome } from '../../core/consent-ask.js';
 import { HTTP_DIALOG, effectSaysIn, exfilWarning as exfilWarningText, type QueryOnlyReason } from '../dialog-text.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { urlScanForms } from '../../core/url-scan-forms.js';
@@ -218,6 +218,24 @@ function blockedFriendly(technical: string): never {
  */
 function blockedVerbatim(message: string): never {
   throw new ToolSoftFailure(message, message);
+}
+
+/**
+ * What the model is told when a request that needed the user's yes did not get one: what
+ * happened, that this request was not sent, and not to name another cause. Only a recognised no
+ * says the user declined. An answer that was none of the choices, and a question nobody answered
+ * (closed, timed out, withdrawn, or never shown in a run without anyone to ask), claim no decline.
+ * Nothing here speaks of the token: an expiring one may have been renewed before the question.
+ */
+export function notAllowedRefusal(outcome: ConsentOutcome, lead: string, held = ''): string {
+  const opening = /[.!?]$/.test(lead.trimEnd()) ? lead.trimEnd() : `${lead.trimEnd()}.`;
+  if (outcome === 'deny') {
+    return `${opening} The user declined this request when asked, so it was not sent.${held} The decline says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.`;
+  }
+  if (outcome === 'unrecognised') {
+    return `${opening} The request was not sent.${held} ${CONSENT_UNRECOGNISED_SENTENCE}`;
+  }
+  return `${opening} The request needed a yes and did not get one, so it was not sent.${held} This says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.`;
 }
 
 /**
@@ -3980,7 +3998,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         );
         const outcome = decideConsent('guard', answer);
         if (outcome !== 'allow') {
-          blockedVerbatim(consentRefusal(outcome, `Blocked: ${exfilWarning} — denied by user.`));
+          blockedVerbatim(notAllowedRefusal(outcome, `Blocked: ${exfilWarning}`));
         }
       }
     }
@@ -4417,7 +4435,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             // gated as: a denied PUT stands against a PATCH that also names PUT.
             const deniedNamed = deniedHere === undefined ? [] : named.filter((m) => deniedHere.has(approvalKey(approvalMethod(m), hostname)));
             if (remembers && deniedNamed.length > 0) {
-              blockedVerbatim(`Blocked: outbound ${refusedAs} to ${service()} was not asked: a ${deniedNamed.join(' or ')} to this service was denied earlier in this batch.`);
+              blockedVerbatim(`Blocked: outbound ${refusedAs} to ${service()} was not asked: a ${deniedNamed.join(' or ')} to this service did not get a yes earlier in this batch.`);
             }
             // A call that waited in the queue raises no prompt once the run is aborted: the
             // prompt would outlive the run as a pending row and block the Session's next one.
@@ -4485,7 +4503,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
           // A no the chat's containment made, not the user: this call is refused for that, with its
           // reason, also when it only awaited a twin's question.
           refuseIfContainedAtSend(input, method, headers, repairedBody?.body ?? input.body, bulkPlanLockedFor(agent));
-          blockedVerbatim(consentRefusal(outcome, `Blocked: outbound ${refusedAs} to ${service()} denied by user.${effectHeld}`));
+          blockedVerbatim(notAllowedRefusal(outcome, `Blocked: outbound ${refusedAs} to ${service()}`, effectHeld));
         }
         // Outside a batch, and for a write asked every time, the answer covers this call alone.
         if (!remembers || batch === undefined) break;
