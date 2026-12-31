@@ -22,6 +22,7 @@ import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
 import { CHAT_DELETED_RESULT, isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
+import { QUEUE_FULL_REASON } from '../server/webhook-receiver.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -2834,6 +2835,10 @@ export class WorkerLoop {
         // The summaries go out even when a later claim throws: a dropped event already marked
         // reported is told by nothing else.
         try {
+          // Deliveries the receiver did not keep over the cap are a count, not rows: taken here and
+          // set back to 0, they are told with the dropped events of the same reason.
+          const notKept = ledger.takeNotKept(triggerId);
+          if (notKept > 0) dropped.set(QUEUE_FULL_REASON, notKept);
           for (const ended of ledger.unreportedEnds(triggerId)) {
             if (!ledger.markReported(ended.id)) continue;
             if (ended.state === 'dropped' || (ended.reason !== null && EVENT_NOT_STARTED_REASONS.has(ended.reason))) {

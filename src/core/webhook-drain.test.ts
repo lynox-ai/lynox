@@ -625,6 +625,19 @@ describe('the webhook drain', () => {
       expect(pushed()).toHaveLength(1);
     });
 
+    it('tells the deliveries the receiver counted over the cap once, with their number, and the count stays for the page', async () => {
+      const t = shopTrigger();
+      for (let i = 0; i < 5; i++) ledger.countNotKept(t);
+      ledger.record({ triggerId: t, dedupKey: 'full-old', headers: {}, state: 'dropped', reason: QUEUE_FULL_REASON });
+      await loop.tick();
+      const told = pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON));
+      expect(told).toHaveLength(1);
+      expect(told[0]!.body).toContain(`6 events were not run: ${QUEUE_FULL_REASON}`);
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON))).toHaveLength(1);
+      expect(ledger.notKept(t)).toMatchObject({ count: 5 });
+    });
+
     it('tells events the receiver did not keep while a run of the trigger holds a lease the erasure overlapped', async () => {
       let finish: (r: { ok: boolean; status: string }) => void = () => undefined;
       runner.run.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));

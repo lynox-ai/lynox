@@ -479,6 +479,8 @@ describe('the notice tables', () => {
       for (const m of source.matchAll(/reason: (shopMismatch \? [^\n]+),$/gm)) {
         for (const c of m[1]!.match(/\b[A-Z][A-Z0-9_]{3,}\b/g) ?? []) written.add(c);
       }
+      // Deliveries the receiver only counted are told by the drain under a reason it names itself.
+      for (const m of source.matchAll(/dropped\.set\(([A-Z][A-Z0-9_]{3,}), notKept\)/g)) written.add(m[1]!);
     }
     expect([...written].sort()).toEqual(Object.keys(said).sort());
     for (const [key, stored] of Object.entries(said)) expect([key, WORKER_NOTICES.de.eventReason(stored) !== stored]).toEqual([key, true]);

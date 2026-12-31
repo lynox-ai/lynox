@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
-import { alarmLines, heldLines, heldUntilText, webhookRefusalText } from '../utils/webhook-trigger.js';
+import { alarmLines, heldLines, heldUntilText, notKeptLine, webhookRefusalText } from '../utils/webhook-trigger.js';
 import { getToasts } from '../stores/toast.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
@@ -28,6 +28,7 @@ let viewer: 'owner' | 'mandate' = 'owner';
 let switchOn = true;
 let createAnswer: { status: number; body: unknown } = { status: 201, body: { id: 'w-new' } };
 let events: Record<string, unknown>[] = [];
+let notKept: Record<string, unknown> | null = null;
 let runAnswer: { status: number; body: unknown } = { status: 200, body: { state: 'received' } };
 const calls: Array<{ method: string; url: string; body?: unknown }> = [];
 const before = getLocale();
@@ -50,7 +51,7 @@ beforeEach(() => {
 		if (u.includes('/workflows/library')) return json(200, { workflows: [{ id: 'wf-1', name: 'Produkte prüfen' }] });
 		if (u.endsWith('/api-profiles')) return json(200, { profiles: [{ id: 'plain', name: 'CRM', built_in_provider: null }, { id: 'shop-a', name: 'Shop A', built_in_provider: 'Shopify' }, { id: 'g', name: 'Google', built_in_provider: 'Google' }] });
 		if (u.endsWith('/triggers/webhook') && method === 'POST') return json(createAnswer.status, createAnswer.body);
-		if (u.endsWith('/events') && method === 'GET') return json(200, { events, waiting: 0 });
+		if (u.endsWith('/events') && method === 'GET') return json(200, { events, waiting: 0, not_kept: notKept });
 		if (u.endsWith('/run') && method === 'POST') return json(runAnswer.status, runAnswer.body);
 		return json(200, {});
 	}));
@@ -67,6 +68,7 @@ afterEach(() => {
 	setLocale(before);
 	viewer = 'owner';
 	switchOn = true;
+	notKept = null;
 	createAnswer = { status: 201, body: { id: 'w-new' } };
 	events = [];
 	runAnswer = { status: 200, body: { state: 'received' } };
@@ -326,6 +328,35 @@ describe('a webhook trigger\'s row', () => {
 		const first = items[0]!;
 		const order = [...first.children].map((c) => c.hasAttribute('data-webhook-event-reason') ? 'reason' : c.hasAttribute('data-webhook-event-retry-note') ? 'note' : c.hasAttribute('data-webhook-event-retry') ? 'button' : 'other');
 		expect(order.filter((o) => o !== 'other')).toEqual(['reason', 'note', 'button']);
+	});
+
+	it('names over the list how many deliveries the trigger did not keep over its cap, only when there were any', async () => {
+		rows = [{ ...WEBHOOK_ROW, webhook: view({ waiting: 500, failed: 0 }) }];
+		events = [];
+		notKept = { count: 12, last_at: '2026-12-31T09:30:00.000Z', limit: 500 };
+		await render();
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		const line = q('[data-webhook-not-kept]')?.textContent ?? '';
+		expect(line).toMatch(/^Über der Grenze von 500 wartenden Ereignissen hat lynox 12 Ereignisse nicht aufbewahrt, zuletzt .+\.$/);
+		expect(line).not.toContain('2026-12-31T');
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		notKept = null;
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		expect(q('[data-webhook-events-empty]')).not.toBeNull();
+		expect(q('[data-webhook-not-kept]')).toBeNull();
+	});
+
+	it('the line of deliveries not kept, in both languages and both forms, with the limit the engine sends', () => {
+		const at = (iso: string): string => `[${iso}]`;
+		setLocale('de');
+		expect(notKeptLine({ count: 1, last_at: 'T', limit: 500 }, at)).toBe('Über der Grenze von 500 wartenden Ereignissen hat lynox 1 Ereignis nicht aufbewahrt, zuletzt [T].');
+		expect(notKeptLine({ count: 3, last_at: 'T', limit: 40 }, at)).toBe('Über der Grenze von 40 wartenden Ereignissen hat lynox 3 Ereignisse nicht aufbewahrt, zuletzt [T].');
+		setLocale('en');
+		expect(notKeptLine({ count: 1, last_at: 'T', limit: 500 }, at)).toBe('Above the limit of 500 waiting events, lynox did not keep 1 event, [T].');
+		expect(notKeptLine({ count: 3, last_at: 'T', limit: 500 }, at)).toBe('Above the limit of 500 waiting events, lynox did not keep 3 events, the last one [T].');
 	});
 
 	it('the line under the reason, in both languages and both forms', () => {

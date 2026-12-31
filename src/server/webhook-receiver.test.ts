@@ -313,19 +313,43 @@ describe('a verified delivery', () => {
 });
 
 describe('the cap on waiting events', () => {
-  it('drops a delivery over the cap without values but with its key, so a redelivery after the queue drained runs nothing', async () => {
-    const token = webhookTrigger('t1', { spec: { verifier: 'shopify-hmac', mapping: { id: '/id' } } });
+  const seedFull = (): void => {
     for (let i = 0; i < MAX_WAITING_EVENTS; i++) {
       ledger.record({ triggerId: 't1', dedupKey: `seed-${String(i)}`, headers: {}, state: 'received' });
     }
+  };
+
+  it('counts deliveries over the cap with ever new bodies through a shared token, and adds no row for them', async () => {
+    const shared = ['shared', 'token', 'value'].join('-');
+    const hash = createHash('sha256').update(shared).digest('hex');
+    const token = webhookTrigger('t1', { spec: { verifier: 'shared-token', shared_token_hash: hash }, connectionId: null });
+    seedFull();
+    const rows = (): number => (engine.getDb().prepare('SELECT (SELECT COUNT(*) FROM inbound_events) + (SELECT COUNT(*) FROM webhook_overflow) AS n').get() as { n: number }).n;
+    const before = rows();
+    const n = 7;
+    for (let i = 0; i < n; i++) {
+      const res = await fetch(`${base}/api/webhooks/${token}`, { method: 'POST', headers: { 'x-lynox-webhook-token': shared }, body: `body-${String(i)}` });
+      expect(res.status).toBe(200);
+    }
+    expect(ledger.count()).toBe(MAX_WAITING_EVENTS);
+    expect(rows()).toBe(before + 1);
+    expect(ledger.notKept('t1')).toMatchObject({ count: n });
+    expect(ledger.takeNotKept('t1')).toBe(n);
+    expect(ledger.takeNotKept('t1')).toBe(0);
+    // The page's count is not taken with the drain's.
+    expect(ledger.notKept('t1')).toMatchObject({ count: n });
+  });
+
+  it('keeps no key for a body over the cap, so sent again once the queue drained it is received', async () => {
+    const token = webhookTrigger('t1', { spec: { verifier: 'shopify-hmac', mapping: { id: '/id' } } });
+    seedFull();
     const body = JSON.stringify({ id: 9001 });
     expect((await deliver(token, body)).status).toBe(200);
-    const over = ledger.listByTrigger('t1').find((e) => !e.dedupKey.startsWith('seed-'))!;
-    expect(over).toMatchObject({ state: 'dropped', reason: QUEUE_FULL_REASON, valuesJson: null });
-    // The queue drains; the same body again is a duplicate, not a new event.
+    expect(ledger.listByTrigger('t1').filter((e) => !e.dedupKey.startsWith('seed-'))).toHaveLength(0);
     engine.getDb().prepare(`UPDATE inbound_events SET state = 'done' WHERE trigger_id = 't1' AND dedup_key LIKE 'seed-%'`).run();
     expect((await deliver(token, body)).status).toBe(200);
-    expect(ledger.listByTrigger('t1').filter((e) => e.state === 'received')).toHaveLength(0);
+    expect(ledger.listByTrigger('t1').filter((e) => e.state === 'received')).toHaveLength(1);
+    expect(ledger.notKept('t1')).toMatchObject({ count: 1 });
   });
 
   it('CONTROL: one under the cap is received', async () => {

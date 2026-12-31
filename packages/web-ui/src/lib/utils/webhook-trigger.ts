@@ -24,6 +24,21 @@ export interface WebhookView {
 	alarm: WebhookAlarm | null;
 }
 
+/** The deliveries a trigger did not keep because its queue was full, as the events route counts them. */
+export interface WebhookNotKept {
+	count: number;
+	/** When the last one came, as ISO. */
+	last_at: string;
+	/** The engine's cap of waiting events. */
+	limit: number;
+}
+
+/** The line over a trigger's events that names the deliveries it did not keep, in its singular or plural. */
+export function notKeptLine(nk: WebhookNotKept, fmtDate: (iso: string) => string): string {
+	const vars = { limit: String(nk.limit), n: String(nk.count), time: fmtDate(nk.last_at) };
+	return nk.count === 1 ? tf('triggers.webhook.events.not_kept_one', vars) : tf('triggers.webhook.events.not_kept_many', vars);
+}
+
 /** A failed or dropped event as `GET /api/triggers/webhook/:id/events` lists it. */
 export interface WebhookEvent {
 	id: string;

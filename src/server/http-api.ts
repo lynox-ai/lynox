@@ -190,7 +190,7 @@ import { ConnectionStore } from '../core/connection-store.js';
 import { ENDED_EVENTS_SHOWN_MAX, ENDED_EVENTS_SHOWN_MS, InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { workflowGrantEnabled as requestGrantOn, workflowTargetsEnabled as targetsGrantOn } from '../core/workflow-grant.js';
-import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
+import { MAX_WAITING_EVENTS, WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { parseWebhookSpec } from '../core/webhook-verifiers.js';
 import type { WebhookTopic, WebhookTriggerState } from '../core/webhook-topics.js';
@@ -12571,7 +12571,10 @@ export class LynoxHTTPApi {
       // says when it can be started again instead (`eventRerunHeldBy`), as the route refuses.
       const reached = periodCapsReached();
       const now = new Date();
+      // Deliveries over the cap are counted, not listed: the page names how many, ever, and when the last came.
+      const notKept = ledger.notKept(id);
       jsonResponse(res, 200, {
+        not_kept: notKept === undefined ? null : { count: notKept.count, last_at: notKept.lastAt, limit: MAX_WAITING_EVENTS },
         events: ledger.listEnded(id, since, ENDED_EVENTS_SHOWN_MAX).map((e) => {
           const offered = live && eventRunsAgain(e.state, e.reason, e.hasValues);
           const held = offered ? eventRerunHeldBy(e.reason, reached) : null;

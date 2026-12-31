@@ -14,6 +14,7 @@ import { InboundEventStore } from '../core/inbound-events.js';
 import { TriggerStore } from '../core/trigger-store.js';
 import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
+import { MAX_WAITING_EVENTS } from './webhook-receiver.js';
 import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
 import { configurePersistentBudget, resetPersistentBudget, setPersistentCaps } from '../core/session-budget.js';
 import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventLimitStopped, firstRunUnconfirmedReason } from '../core/worker-notices.js';
@@ -202,6 +203,18 @@ describe('webhook trigger view routes (real engine)', () => {
     expect(body.events[1]!.reason).toBe(EVENT_RUN_FAILED_EN);
     expect(text).not.toContain('Secret value of a third party');
     expect(text).not.toContain('x-shopify-topic');
+    expect((body as { not_kept?: unknown }).not_kept).toBeNull();
+  });
+
+  it('the events route names how many deliveries the trigger did not keep over its cap, and when the last came', async () => {
+    const t = trigger('products/update');
+    ledger().countNotKept(t.id, '2026-12-30T10:00:00.000Z');
+    ledger().countNotKept(t.id, '2026-12-31T09:30:00.000Z');
+    ledger().takeNotKept(t.id);
+    const res = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+    const body = await res.json() as { not_kept: unknown };
+    expect(res.status).toBe(200);
+    expect(body.not_kept).toEqual({ count: 2, last_at: '2026-12-31T09:30:00.000Z', limit: MAX_WAITING_EVENTS });
   });
 
   it('the events route shows lynox\'s own reasons and holds back any other text, as the push does', async () => {

@@ -287,8 +287,9 @@ export class WebhookReceiver {
     const duplicate = this.deps.ledger.has(dedupKey);
     // A trigger holds at most so many events waiting to run: a leaked route token or
     // a busy shop would otherwise grow the ledger without bound and spend the owner's budget. One
-    // over the cap is recorded dropped, without values but with its dedup key, so a redelivery
-    // once the queue has drained stays a duplicate and runs nothing.
+    // over the cap is only counted, never recorded: a row each would grow the ledger by every
+    // body a sender with the token makes up. Without a row its body has no key, so a redelivery
+    // once the queue has drained runs; it cannot run twice, since it was never received.
     const full = !shopMismatch && !duplicate && this.deps.ledger.countWaiting(trigger.id) >= MAX_WAITING_EVENTS;
     // Read only for a delivery that will be kept with them: a new one for this trigger's shop.
     // A duplicate, a misdelivery or one over the cap would be parsed for nothing.
@@ -299,16 +300,20 @@ export class WebhookReceiver {
     // for a success: a provider resends a delivery whose answer it lost.
     this.countDelivery(trigger.id, duplicate ? 'duplicate' : 'success');
     // A duplicate records nothing and is answered like the first delivery, not charged ([SC-1]).
-    this.deps.ledger.record({
-      triggerId: trigger.id,
-      dedupKey,
-      headers: evidenceHeaders(req),
-      state: shopMismatch || full ? 'dropped' : 'received',
-      reason: shopMismatch ? SHOP_MISMATCH_REASON : full ? QUEUE_FULL_REASON : undefined,
-      // Read here, from the verified bytes, because the body is not kept. The ledger keeps them
-      // only on a `received` event.
-      values,
-    });
+    if (full) {
+      this.deps.ledger.countNotKept(trigger.id);
+    } else {
+      this.deps.ledger.record({
+        triggerId: trigger.id,
+        dedupKey,
+        headers: evidenceHeaders(req),
+        state: shopMismatch ? 'dropped' : 'received',
+        reason: shopMismatch ? SHOP_MISMATCH_REASON : undefined,
+        // Read here, from the verified bytes, because the body is not kept. The ledger keeps them
+        // only on a `received` event.
+        values,
+      });
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end('{"ok":true}');
   }

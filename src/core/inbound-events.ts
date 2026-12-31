@@ -14,6 +14,9 @@
  * that lost the race changes nothing. The erasure of a store connection clears the headers and
  * values of the deliveries that name its shop (`store-host-remains.ts`), and drops the ones still
  * waiting; their rows and keys stay. It also clears a reason that names the shop, on any row.
+ * A verified delivery over the trigger's cap of waiting events is no row here: the receiver only
+ * counts it ({@link InboundEventStore.countNotKept}), so its body has no key, and sent again once
+ * the queue drained it is a new event.
  * Nothing deletes a row, and no boot sweep
  * touches the table: a `received` row survives a restart and runs after it, and a `running` row
  * a lost process left behind is reported once as of unknown outcome, never run again by itself.
@@ -140,6 +143,7 @@ export class InboundEventStore {
 
   /**
    * The triggers with something for the drain: an event to run, a dropped one not reported yet,
+   * deliveries not kept over the cap that nobody told yet,
    * or a `running` one not reported yet (a run of this process writes its outcome before its
    * lease is free, so under the lease such a row is one a lost process left behind).
    */
@@ -149,6 +153,7 @@ export class InboundEventStore {
        WHERE state = 'received'
           OR (state IN ('dropped', 'failed') AND reported_at IS NULL)
           OR (state = 'running' AND unknown_reported_at IS NULL)
+       UNION SELECT trigger_id FROM webhook_overflow WHERE unreported > 0
        ORDER BY trigger_id`,
     ).all() as Array<{ trigger_id: string }>).map((r) => r.trigger_id);
   }
@@ -323,6 +328,36 @@ export class InboundEventStore {
       reportedAt: r.reported_at,
       unknownReportedAt: r.unknown_reported_at,
     };
+  }
+
+  /**
+   * One more verified delivery the trigger did not keep because its queue was full. A count, not a
+   * row: whatever a sender sends over the cap, the trigger has one row here (`webhook_overflow`).
+   */
+  countNotKept(triggerId: string, now = new Date().toISOString()): void {
+    this.db.prepare(
+      `INSERT INTO webhook_overflow (trigger_id, not_kept, unreported, last_at) VALUES (?, 1, 1, ?)
+       ON CONFLICT(trigger_id) DO UPDATE SET not_kept = not_kept + 1, unreported = unreported + 1, last_at = excluded.last_at`,
+    ).run(triggerId, now);
+  }
+
+  /**
+   * The deliveries the trigger did not keep and nobody told yet, set back to 0 in the same
+   * transaction: the drain tells each of them once. 0 when there are none.
+   */
+  takeNotKept(triggerId: string): number {
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT unreported FROM webhook_overflow WHERE trigger_id = ?').get(triggerId) as { unreported: number } | undefined;
+      if (row === undefined || row.unreported === 0) return 0;
+      this.db.prepare('UPDATE webhook_overflow SET unreported = 0 WHERE trigger_id = ?').run(triggerId);
+      return row.unreported;
+    })();
+  }
+
+  /** How many deliveries the trigger did not keep, ever, and when the last one came; undefined when none. */
+  notKept(triggerId: string): { count: number; lastAt: string } | undefined {
+    const row = this.db.prepare('SELECT not_kept, last_at FROM webhook_overflow WHERE trigger_id = ? AND not_kept > 0').get(triggerId) as { not_kept: number; last_at: string } | undefined;
+    return row === undefined ? undefined : { count: row.not_kept, lastAt: row.last_at };
   }
 
   /** How many events the instance holds, over all triggers. */
