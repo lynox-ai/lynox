@@ -110,7 +110,7 @@
 		{#if eventsError !== ''}
 			<p class="text-danger" role="alert" data-webhook-events-error>{eventsError}</p>
 		{:else if events !== null && events.length === 0}
-			<p class="text-text-muted" data-webhook-events-empty>{t('triggers.webhook.events.empty')}</p>
+			<p class="text-text-muted" data-webhook-events-empty>{t(notKept !== null && notKept.count > 0 ? 'triggers.webhook.events.empty_besides_not_kept' : 'triggers.webhook.events.empty')}</p>
 		{:else if events !== null}
 			<ul class="space-y-1" data-webhook-events>
 				{#each events as ev (ev.id)}

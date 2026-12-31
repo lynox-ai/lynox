@@ -340,12 +340,13 @@ describe('a webhook trigger\'s row', () => {
 		const line = q('[data-webhook-not-kept]')?.textContent ?? '';
 		expect(line).toMatch(/^Über der Grenze von 500 wartenden Ereignissen hat lynox 12 Ereignisse nicht aufbewahrt, zuletzt .+\.$/);
 		expect(line).not.toContain('2026-12-31T');
+		expect(q('[data-webhook-events-empty]')?.textContent).toBe('Sonst keine fehlgeschlagenen oder nicht ausgeführten Ereignisse in den letzten 30 Tagen.');
 		q('[data-webhook-events-toggle]')!.click();
 		await settle();
 		notKept = null;
 		q('[data-webhook-events-toggle]')!.click();
 		await settle();
-		expect(q('[data-webhook-events-empty]')).not.toBeNull();
+		expect(q('[data-webhook-events-empty]')?.textContent).toBe('Keine fehlgeschlagenen oder nicht ausgeführten Ereignisse in den letzten 30 Tagen.');
 		expect(q('[data-webhook-not-kept]')).toBeNull();
 	});
 
@@ -357,6 +358,7 @@ describe('a webhook trigger\'s row', () => {
 		setLocale('en');
 		expect(notKeptLine({ count: 1, last_at: 'T', limit: 500 }, at)).toBe('Above the limit of 500 waiting events, lynox did not keep 1 event, [T].');
 		expect(notKeptLine({ count: 3, last_at: 'T', limit: 500 }, at)).toBe('Above the limit of 500 waiting events, lynox did not keep 3 events, the last one [T].');
+		expect(t('triggers.webhook.events.empty_besides_not_kept')).toBe('No other events in the last 30 days that failed or did not run.');
 	});
 
 	it('the line under the reason, in both languages and both forms', () => {

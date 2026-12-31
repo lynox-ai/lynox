@@ -3793,6 +3793,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.webhook.events.empty': { de: 'Keine fehlgeschlagenen oder nicht ausgeführten Ereignisse in den letzten 30 Tagen.', en: 'No events in the last 30 days that failed or did not run.' },
 	'triggers.webhook.events.not_kept_one': { de: 'Über der Grenze von {limit} wartenden Ereignissen hat lynox 1 Ereignis nicht aufbewahrt, zuletzt {time}.', en: 'Above the limit of {limit} waiting events, lynox did not keep 1 event, {time}.' },
 	'triggers.webhook.events.not_kept_many': { de: 'Über der Grenze von {limit} wartenden Ereignissen hat lynox {n} Ereignisse nicht aufbewahrt, zuletzt {time}.', en: 'Above the limit of {limit} waiting events, lynox did not keep {n} events, the last one {time}.' },
+	'triggers.webhook.events.empty_besides_not_kept': { de: 'Sonst keine fehlgeschlagenen oder nicht ausgeführten Ereignisse in den letzten 30 Tagen.', en: 'No other events in the last 30 days that failed or did not run.' },
 	'triggers.webhook.events.state.failed': { de: 'Fehlgeschlagen', en: 'Failed' },
 	'triggers.webhook.events.state.dropped': { de: 'Nicht ausgeführt', en: 'Not run' },
 	'triggers.webhook.events.retry': { de: 'Noch einmal ausführen', en: 'Run again' },
