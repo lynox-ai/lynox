@@ -156,6 +156,22 @@ describe('a translation run in the ledger', () => {
     expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false, priceRuleChanged: true });
   });
 
+  it('names the price rule for a description it refuses, as for a title', () => {
+    const id = approvedBody('<p>Hallo Welt</p>', '<p>Bonjour le monde</p>');
+    const setBody = (german: string, french: string): void => {
+      engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ?, before = ? WHERE run_id = ?').run(
+        engineDb.enc(JSON.stringify({ tr_body_html: french })),
+        engineDb.enc(JSON.stringify({ absent: false, value: { tr_body_html: null }, digests: { tr_body_html: 'a'.repeat(64) }, sources: { tr_body_html: german } })),
+        id,
+      );
+    };
+    // CONTROL: a number that names no price is granted.
+    setBody('<p>Hallo Welt 500</p>', '<p>Bonjour le monde 500</p>');
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [expect.anything(), expect.anything()], priceRuleChanged: false });
+    setBody('<p>Hallo Welt 20 CHF</p>', '<p>Bonjour le monde 20 CHF</p>');
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false, priceRuleChanged: true });
+  });
+
   it('names no price rule for a text another check refuses, nor for a target already written', () => {
     const id = approved();
     // A new number is refused before the price is read, so the run halts outside its contract.
@@ -198,6 +214,23 @@ describe('a translation run in the ledger', () => {
     expect(out.pushSummary).toContain(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.priceRuleChanged));
     expect(writerFor).not.toHaveBeenCalled();
     expect(ledger.sentCount(id)).toBe(0);
+  });
+
+  it('says what stays when the price rule halts a run that already wrote a target', async () => {
+    const id = approved();
+    translateAll(id, 'Titre 20 CHF', 'Titel 20 CHF');
+    engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+    // The first target was written in an earlier pass; the second, still to send, names a price.
+    const first = (engineDb.getDb().prepare('SELECT MIN(seq) AS seq FROM bulk_targets WHERE run_id = ?').get(id) as { seq: number }).seq;
+    engineDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ? AND seq = ?').run(Date.now(), id, first);
+    engineDb.getDb().prepare('UPDATE bulk_runs SET targets_applied = 1 WHERE id = ?').run(id);
+    const out = await runBulkEffect(id, 'bulk_apply', {
+      ledger, trailFor: () => null, writerFor: vi.fn(() => null),
+      shopifyGrantOf: () => ({ asked_scope: ALL, granted_scope: ALL, consent_version: SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0] }),
+    });
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.priceRuleChanged);
+    expect(out.summary).toContain(BULK_NOTICES.en.priceRuleChanged(false));
+    expect(out.summary).not.toContain(BULK_NOTICES.en.priceRuleChanged(true));
   });
 
   it('grants no removal to a run that is not an undo: a translation is only removed by taking a write back', () => {
