@@ -291,9 +291,9 @@ function ownCapReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: numb
 }
 
 /**
- * A refused check's reason in `language`, for every result a person reads: a chat's run and a
- * saved workflow's run. The check's own `reason` stays English, for the server log and the
- * callers that answer an API client.
+ * A refused check's reason in `language`, for every result a person reads: a chat's run, a
+ * saved workflow's run, and the voice routes' refusal. The check's own `reason` stays English,
+ * for the server log and the callers that pass no language.
  */
 export function budgetRefusal(check: PersistentBudgetCheck, language: NoticeLanguage): string {
   const cap = reachedCap(check);

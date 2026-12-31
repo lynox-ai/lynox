@@ -193,6 +193,10 @@ export interface OriginRefusal {
    *  workflow came from (`GoverningContract.unrecordedOrigin`), and whose source could be read. Set
    *  by the agent, so a send's notice says the origin is unrecorded only then. */
   readonly grantWithheldUnrecorded?: true | undefined;
+  /** A page refused in the owner's run whose every host is a saved API connection the owner can release
+   *  with "Allow reading without asking" (`SavedConnection` `'allowable'` or `'releasable'`). Set by the
+   *  agent, so a workflow's notice names that release only where it applies (`readsReleasable`). */
+  readonly releasable?: true | undefined;
 }
 
 /**

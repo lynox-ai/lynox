@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ToolEntry, PromptText } from '../types/index.js';
+import type { OriginRefusal } from './origin-notices.js';
 
 /**
  * A connected API's host counts for reads after foreign content when the owner chose it: the
@@ -654,3 +655,79 @@ describe('a read after foreign content from a connection whose acceptance does n
   });
 });
 
+
+// What a run nobody watches hands on with a refused page: the worker names the release of saved
+// connections only where every refused page is one the owner can release (`readsReleasable`).
+describe('the refusal handed on by a run nobody watches marks a page the owner can release', () => {
+  const unmarkedAck = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-11-20T00:00:00Z' } };
+
+  function unattended(tool: ToolEntry, store: ApiStore, refusals: OriginRefusal[], principal?: unknown): Agent {
+    const agent = new Agent({
+      name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', autonomy: 'autonomous',
+      ...(principal !== undefined ? { principal } : {}),
+      tools: [tool], ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
+      conversationLatch: ConversationLatch.detached(),
+      onOriginRefused: (r: OriginRefusal) => { refusals.push(r); },
+      toolContext: { ...createToolContext({}), auditLog: testAuditLog().log, apiStore: store },
+    } as ConstructorParameters<typeof Agent>[0]);
+    agent.restoreConversationTaint();
+    return agent;
+  }
+
+  it('in the owner\'s run: a saved connection the owner can allow is marked', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
+    const refusals: OriginRefusal[] = [];
+    const tool = http();
+    await call(unattended(tool, store, refusals), { url: 'https://api.crm.example/v1/items' });
+    expect(tool.sent).toEqual([]);
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.releasable).toBe(true);
+  });
+
+  it('in the owner\'s run: a connection whose acceptance is bound to another chat is marked as well', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { ...unmarkedAck.custom_endpoint_ack, after_foreign_thread: 'thread-elsewhere' } }));
+    const refusals: OriginRefusal[] = [];
+    await call(unattended(http(), store, refusals), { url: 'https://api.crm.example/v1/items' });
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.releasable).toBe(true);
+  });
+
+  // A refusal for the data its address carries is not lifted by releasing the connection.
+  it('a read of a releasable connection whose address carries data is not marked', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
+    const refusals: OriginRefusal[] = [];
+    const tool = http();
+    await call(unattended(tool, store, refusals), { url: 'https://api.crm.example/v1/items/QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5eg' });
+    expect(tool.sent).toEqual([]);
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.releasable).toBeUndefined();
+  });
+
+  it('a web page no connection names is not marked', async () => {
+    const refusals: OriginRefusal[] = [];
+    await call(unattended(http(), new ApiStore(), refusals), { url: 'https://news.example.org/today' });
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.releasable).toBeUndefined();
+  });
+
+  it('a connection whose token endpoint a person with access chose is not marked: the owner cannot allow it', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, endpoint_from_mandate: true }));
+    const refusals: OriginRefusal[] = [];
+    await call(unattended(http(), store, refusals), { url: 'https://api.crm.example/v1/items' });
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.releasable).toBeUndefined();
+  });
+
+  it('in the run of a person with access, the same connection is not marked', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
+    const refusals: OriginRefusal[] = [];
+    await call(unattended(http(), store, refusals, { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'TEST-MANDATE-1' }), { url: 'https://api.crm.example/v1/items' });
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.releasable).toBeUndefined();
+  });
+});

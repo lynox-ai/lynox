@@ -2368,6 +2368,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.note.context_compacted.title': { de: 'Unterhaltung zusammengefasst', en: 'Conversation summarized' },
 	'chat.note.context_compacted': { de: 'Der Verlauf wurde hier gekürzt, um Kontext freizugeben. Frühere Nachrichten bleiben in deiner Historie, aber der Agent arbeitet ab hier mit einer Zusammenfassung. Fehlt etwas Wichtiges, erinnere ihn kurz daran.', en: 'The history was summarized here to free up context. Earlier messages stay in your history, but the agent now works from a summary. If something important is missing, just remind it.' },
 	'chat.run_blocked': { de: 'Anfrage blockiert', en: 'Request blocked' },
+	'chat.run_blocked_see_note': { de: 'Anfrage blockiert. Den Grund siehst du im Chat.', en: 'Request blocked. The reason is in the chat.' },
 	// Mistral thinking-flag guard: surfaced when a customer requests `thinking: enabled`
 	// on a non-reasoning Mistral model (e.g. Mistral Large 3 — only Magistral has native reasoning).
 	'chat.warning.thinking_disabled.title': { de: 'Thinking deaktiviert', en: 'Thinking disabled' },

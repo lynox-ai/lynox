@@ -452,10 +452,11 @@ export interface WorkerNotices {
    *  `scheduled`: its schedule is on, so it runs again and is told again. `chatAsks`: started in the
    *  owner's chat, the workflow runs for them, so they can be asked; one another person made or changed
    *  runs for that person there too, and asks no one. `release`: the run was the owner's own, for a
-   *  workflow and a trigger no other person made or changed; only then does the notice name the release
-   *  of a saved connection, since a release also lets another person's runs read without asking. Left
-   *  out, it is not named. */
-  workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: boolean }): string;
+   *  workflow and a trigger no other person made or changed, and every page it was refused is a saved
+   *  connection the owner can release (`readsReleasable`); `'one'` for one host, `'many'` for more, which may sit in more than one step, so the plural speaks of the workflow. Only
+   *  then does the notice name the release, since a release also lets another person's runs read without
+   *  asking, and a web page has no such way out. Left out, it is not named. */
+  workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: 'one' | 'many' }): string;
   /** The push of {@link workflowReadRefused}: a push is cut at 200 characters (`PUSH_BODY_MAX`,
    *  escalation.ts), so it says only that a page was not read and where the way out is, the notice in lynox. */
   workflowReadRefusedPush(at: { readonly only: boolean; readonly chatAsks: boolean }): string;
@@ -826,12 +827,13 @@ const EN: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(run ${runId}${workflowId ? ` · workflow ${workflowId}` : ''})`
     : (workflowId ? `(workflow ${workflowId})` : ''),
-  workflowReadRefused: ({ only, scheduled, chatAsks, release }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: boolean }) => (chatAsks
+  workflowReadRefused: ({ only, scheduled, chatAsks, release }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: 'one' | 'many' }) => (chatAsks
     ? 'A step did not read a page. lynox needed your yes for that, and this run could not ask you. lynox asks like this when a workflow, or the chat it was made in, has read content from outside, even if the address is in the workflow.\n\nWhich website the page is on is shown under Automation › Triggers.'
     : 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat.\n\nWhich website the page is on is shown under Automation › Triggers.')
-    + (scheduled ? ` There you can also pause the schedule. Until the workflow leaves the page out${chatAsks && release === true ? ' or lynox may read it' : ''}, you get this message after every such run.` : '')
+    + (scheduled ? ` There you can also pause the schedule. Until the workflow leaves the page out${chatAsks && release !== undefined ? ' or lynox may read it' : ''}, you get this message after every such run.` : '')
     // Only in the owner's own run: a release lets another person's runs read without asking too.
-    + (chatAsks && release === true ? '\n\nIf the step reads through a saved API connection you set up, you can release that connection under Settings → API connections with “Allow reading without asking”. Later runs then read through it without asking.' : '')
+    + (chatAsks && release === 'one' ? '\n\nThe step reads through a saved API connection you set up. You can release it under Settings → API connections with “Allow reading without asking”. Later runs then read through it without asking.' : '')
+    + (chatAsks && release === 'many' ? '\n\nThe workflow reads through saved API connections you set up. You can release them under Settings → API connections with “Allow reading without asking”. Later runs then read through them without asking.' : '')
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
   workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
@@ -1146,12 +1148,13 @@ const DE: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(Lauf ${runId}${workflowId ? ` · Workflow ${workflowId}` : ''})`
     : (workflowId ? `(Workflow ${workflowId})` : ''),
-  workflowReadRefused: ({ only, scheduled, chatAsks, release }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: boolean }) => (chatAsks
+  workflowReadRefused: ({ only, scheduled, chatAsks, release }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: 'one' | 'many' }) => (chatAsks
     ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. lynox fragt so, wenn ein Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat, auch wenn die Adresse im Workflow steht.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.'
     : 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.')
-    + (scheduled ? ` Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt${chatAsks && release === true ? ' oder lynox sie lesen darf' : ''}, kommt diese Meldung nach jedem solchen Lauf.` : '')
+    + (scheduled ? ` Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt${chatAsks && release !== undefined ? ' oder lynox sie lesen darf' : ''}, kommt diese Meldung nach jedem solchen Lauf.` : '')
     // Only in the owner's own run: a release lets another person's runs read without asking too.
-    + (chatAsks && release === true ? '\n\nLiest der Schritt über eine gespeicherte API-Verbindung, die du eingerichtet hast, kannst du diese Verbindung unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.' : '')
+    + (chatAsks && release === 'one' ? '\n\nDer Schritt liest über eine gespeicherte API-Verbindung, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.' : '')
+    + (chatAsks && release === 'many' ? '\n\nDer Workflow liest dabei über gespeicherte API-Verbindungen, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.' : '')
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
   workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
