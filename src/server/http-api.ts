@@ -15010,7 +15010,8 @@ export class LynoxHTTPApi {
       // call with the same language, and it can lengthen a text several times over (a table of
       // arrows becomes words), so the raw length is not a bound.
       const preparedChars = prepareForSpeech(text, lang ?? 'auto').length;
-      // A refusal is read next to a hook's, which speaks the instance's language: the cap's does too.
+      // A reached cap is read next to a hook's block, which speaks the instance's language: the cap's
+      // sentence does too. (The refusal within the balance, VOICE_HOLD_REFUSAL, is still English.)
       const gate = await fireBeforeRunGate(engine, 'fast', {
         maxCostCents: Math.ceil(preparedChars * SPEAK_USD_PER_CHAR * 100),
         language: noticeLanguage(loadConfig().language),

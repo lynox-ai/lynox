@@ -24934,6 +24934,26 @@ describe('metered audio routes: managed credit gate + debit', () => {
       expect(mockTranscribeWithStream).not.toHaveBeenCalled();
     });
 
+    it('on an English instance, speech at the cap says it in English', async () => {
+      // Kills: the speech route naming a fixed German (the transcribe route has its own English test above).
+      repayRateWindow();
+      mockEngineHooks = [];
+      const today = new Date().toISOString().slice(0, 10);
+      configurePersistentBudget({
+        costProvider: { getCostByDay: () => [{ day: today, cost_usd: 5, run_count: 1 }] },
+        dailyCapUSD: 5, monthlyCapUSD: 500,
+      });
+      let res: Response;
+      try {
+        res = await jsonFetch('/api/speak', { method: 'POST', body: JSON.stringify({ text: 'hello' }) });
+      } finally {
+        resetPersistentBudget();
+      }
+      expect(res.status).toBe(402);
+      expect(((await res.json()) as { error: string }).error).toBe('Daily budget of $5.00 reached, today $5.00.');
+      expect(mockSpeakStream).not.toHaveBeenCalled();
+    });
+
     it('debits Voxtral pool-key STT via onAfterRun ($0.003/min) keyed on the gate run id', async () => {
       const onBeforeRun = vi.fn();
       const onAfterRun = vi.fn();
