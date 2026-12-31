@@ -607,10 +607,14 @@ describe('the budget of bytes being read', () => {
         end: (_body: string, done?: () => void) => { done?.(); return res; },
       } as unknown as ServerResponse;
       const reserve = vi.spyOn(receiver.inflight, 'reserve');
+      // Of the refusals before the reservation, only the length check charges the failure budget.
+      const charge = vi.spyOn(receiver.failures, 'charge');
       await receiver.handle(req, res, token);
       expect(status).toBe(401);
+      expect(charge).toHaveBeenCalledTimes(1);
       expect(reserve).not.toHaveBeenCalled();
       reserve.mockRestore();
+      charge.mockRestore();
     }
   });
 
