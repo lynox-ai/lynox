@@ -961,6 +961,23 @@ describe('Engine + Session (Orchestrator)', () => {
       );
     });
 
+    it('says in the marker of a turn that the chat has read a store, and only then', async () => {
+      const { session } = await createEngineAndSession();
+      const contained = new Set<string>();
+      // The containment the session's agent reads (`chatIsContained`): this chat, once it has read a store.
+      (session as unknown as { agent: { toolContext: unknown } }).agent.toolContext = {
+        containment: { isContained: ({ threadId }: { threadId: string }) => contained.has(threadId) },
+      };
+      await session.run('Zeig mir die Produkte ohne SEO-Titel.');
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*; message written in German\]\n\nZeig mir/), expect.anything());
+      contained.add(session.sessionId);
+      await session.run('Schreib neue SEO-Titel für diese Produkte.');
+      expect(mockSend).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^\[Now: [^\]\n]*; message written in German; this chat only reads the store\]\n\nSchreib neue/),
+        expect.anything(),
+      );
+    });
+
     it('names the language the user wrote in, in the marker of that turn', async () => {
       const { session } = await createEngineAndSession();
       await session.run('What should I check before raising my prices by 5 %?');

@@ -7,7 +7,7 @@ import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
-import { planWayFor } from './bulk-plan-model-lock.js';
+import { containedMarkerClause, planWayFor } from './bulk-plan-model-lock.js';
 import { errorText, errorTextReduced } from './error-egress.js';
 import { effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, urlQueryStrings, writeMethodsNamed, type BodyReadings } from './outbound-write.js';
 
@@ -1287,6 +1287,15 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS =
 const CONTAINED_WRITE_HEAD =
   'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. ';
 export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-refusal', false);
+
+/**
+ * Put after the result of the call that contained its own chat (the agent appends it): the marker of
+ * the next message says so (`bulk-plan-model-lock.ts › containedMarkerClause`), but the model may go on in this
+ * same turn and offer the change the user asked for. A fixed text, no content of the chat.
+ */
+export function containedNowNote(): string {
+  return `[This call has made this chat read a store. From now on the time line of each message says "${containedMarkerClause()}", and this chat plans no bulk run. Do not offer to plan one or ask whether to plan one; for the rest of this turn, act as when the time line says so.]`;
+}
 
 /**
  * Put before the refusal when the chat became contained while a call waited for the user's

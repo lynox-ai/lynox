@@ -73,6 +73,7 @@ import {
 import type { TierModelInfo } from './prompts.js';
 import { isFeatureEnabled } from './features.js';
 import { opensLoadedApprovalDraft, stripLoadedContext } from './chat-context.js';
+import { chatIsContained } from './containment.js';
 import { approvalChatTitle } from './approval-chat-title.js';
 import { messageLanguage, type MessageLanguage } from './message-language.js';
 import { noticeLanguage, RUN_BLOCKED_PREFIX, type NoticeLanguage } from './notice-language.js';
@@ -1843,7 +1844,9 @@ export class Session {
     // carry byte-identical user content (keeps the count-based eager-persist
     // delta aligned — no duplicate row).
     const writtenIn = this._writtenIn(task, runOptions);
-    const userContent = withCurrentTimePrefix(task, this._userTimezone ?? undefined, writtenIn);
+    // The marker also says when the chat has read a store, so the model knows before it offers a change
+    // (`containedMarkerClause`).
+    const userContent = withCurrentTimePrefix(task, this._userTimezone ?? undefined, writtenIn, chatIsContained(this.agent));
     // The chip recovery names the same language as the marker, on the agent that will send.
     this.agent.writtenIn = writtenIn;
 

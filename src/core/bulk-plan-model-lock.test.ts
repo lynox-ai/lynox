@@ -184,7 +184,7 @@ function beforeSwitch(text: string): string {
 
 describe('planWayFor: no source names a planned bulk run as the way when the model may not plan one', () => {
   it('each source names that way when open and not when locked', () => {
-    expect(PLAN_WAY_SOURCES).toHaveLength(6);
+    expect(PLAN_WAY_SOURCES).toHaveLength(7);
     for (const source of PLAN_WAY_SOURCES) {
       expect(planWayFor(source, false), source).toMatch(PLANNING_WAY);
       const locked = planWayFor(source, true);
@@ -217,11 +217,13 @@ describe('planWayFor: no source names a planned bulk run as the way when the mod
     const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
     // The Shopify suffix's hash moves on purpose with the bullet for changing many products
     // (plan first, ask back and read only by exception, a notice of its own with bulk runs
-    // off); prompts.test.ts says what the bullet reads.
-    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a621189a5dc647b7c0a2267aa42b116bf8525f4d924c33067d45c71a4182fa43');
+    // off), and with the bullet for a chat that has read the store (its time line names that, and the
+    // way on is the new chat's prefilled input); prompts.test.ts and contained-turn.test.ts say what the bullets read.
+    // The two refusals' hashes moved on purpose: they no longer say what the new chat will do.
+    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('03d02a6bd96747f4afb0ed089b046e08eb090002bd4b40f92289d5990bf0d438');
     expect(sha(CONTAINED_ORIGIN_CONTEXT)).toBe('7b4801a0a4f175fe09b735673f67a570566fc68bd4dd716603b581d6dcf35964');
-    expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
-    expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
+    expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('8ab246a7d33a7cad99760ab81bee35a16d639d9bc683a8f1b0dfe394c26281a3');
+    expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('c1c3a2aa1ad1359b51ce254f1289a632231e190f0e9a6540bad288d30aec76aa');
     expect(sha(requestLimitMessage())).toBe('07934419f70d4ca7a05b89c2efa42423fa42df03e1cd2ee671b708a258bc6e0f');
     expect(BULK_PLAN_MODEL_LOCKED_TEXT).toContain(LOCKED_WAY);
   });

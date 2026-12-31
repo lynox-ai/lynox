@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { containedLineText, containedPrefill, containedReason, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
+import { composerSendOptions, containedLineText, containedPrefill, containedReason, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
 import { recordToolResult, recordToolCall, type AttributionState } from './chat-attribution.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -233,5 +233,28 @@ describe('the lines while the chat model may not plan a bulk run', () => {
 		expect(containedLineText('contained.plan_lock_line', t, tf)).toBe(`<contained.plan_lock_line|${path}>`);
 		expect(containedLineText('contained.origin_line_locked', t, tf)).toBe(`<contained.origin_line_locked|${path}>`);
 		expect(containedLineText('contained.origin_line_draft', t, tf)).toBe('<contained.origin_line_draft>');
+	});
+});
+
+describe('a send from the composer is marked typed only when the user wrote it into an empty composer', () => {
+	it('marks typed text from an empty composer, for the bubble and the engine', () => {
+		expect(composerSendOptions('Zeig mir die Tees', true)).toEqual({ typed: true, composedFromEmpty: true });
+	});
+
+	it('leaves text the app put into the composer unmarked, so it never reaches a new chat\'s prefill', () => {
+		// The sentence of the way back, a prefill or a drafted answer: the composer was not empty.
+		const sent = 'Merk dir die wichtigsten Ergebnisse aus diesem Chat, damit ich sie im Shop-Chat weiterverwenden kann.';
+		expect(composerSendOptions(sent, false)).toBeUndefined();
+		const messages = [{ role: 'user', content: sent, ...(composerSendOptions(sent, false)?.typed === true ? { typed: true } : {}) }];
+		expect(containedPrefill(messages).text).toBe('');
+	});
+
+	it('leaves a files-only send unmarked', () => {
+		expect(composerSendOptions('', true)).toBeUndefined();
+	});
+
+	it('is what the composer sends with', () => {
+		const view = readFileSync(fileURLToPath(new URL('../components/ChatView.svelte', import.meta.url)), 'utf-8');
+		expect(view).toContain("await sendMessage(task || t('chat.analyze_files'), undefined, files, composerSendOptions(task, fromEmpty));");
 	});
 });

@@ -49,7 +49,7 @@ import { appendUntrustedCauseLog } from './untrusted-cause-log.js';
 import { channels, measureTool } from './observability.js';
 import { appendCaptureTelemetry } from './capture-telemetry.js';
 import type { CaptureSuppressedReason } from './capture-telemetry.js';
-import { chatContainedBeyond, chatIsContained, containedCallRefusal, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
+import { chatContainedBeyond, chatIsContained, containedCallRefusal, containedNowNote, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
 import { isDangerousDetailed, pathFieldsRead, SENDS_OR_KEEPS_BASH } from '../tools/permission-guard.js';
 import { renderDiffHunks } from '../cli/diff.js';
 import { createLLMClient, getActiveProvider, clientForTierSnapshot } from './llm-client.js';
@@ -6783,6 +6783,8 @@ export class Agent implements IAgent {
 
     const timer = measureTool(tc.name);
     channels.toolStart.publish({ name: tc.name, agent: this.name });
+    // Read before the call: a call that contains its own chat gets a note after its result (below).
+    const containedBefore = chatIsContained(this);
 
     let toolTimer: ReturnType<typeof setTimeout> | undefined;
     let trailWatched = false;
@@ -6962,6 +6964,12 @@ export class Agent implements IAgent {
       // that throws on this input leaves the result as it is: the call already happened.
       if (callSlot.stoppedByRun === true && !thrownSoftFailure && callSlot.ownStopSentence !== true && Agent._readsOutsideOnly(tool, tc.input)) {
         sanitizedResult += `\n\n${TOOL_STOPPED_RESULT_NOTE}`;
+      }
+      // This call made the chat read a store: the model is told in this turn, and not only by the next
+      // message's marker or by a refusal after it offered a change (`containedNowNote`). After the cap,
+      // so a large read does not cut it off. Not for a call held by containment: its refusal says it.
+      if (held === undefined && !containedBefore && (callSlot.ownContainment?.length ?? 0) > 0 && chatIsContained(this)) {
+        sanitizedResult += `\n\n${containedNowNote()}`;
       }
 
       const duration = timer.end();

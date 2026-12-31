@@ -1,7 +1,10 @@
-import { LOCKED_WAY, planWayFor, storeReadStepBulkOff } from './bulk-plan-model-lock.js';
+import { LOCKED_WAY, containedMarkerClause, planWayFor, storeReadStepBulkOff } from './bulk-plan-model-lock.js';
 import { isFeatureEnabled } from './features.js';
 import { connectCallText } from './oauth-presets.js';
 import type { MessageLanguage } from './message-language.js';
+
+/** The time line's note for a chat that has read a store, kept with the texts that quote it. */
+export { containedMarkerClause };
 
 /** Worker system prompt suffix — appended for headless background task sessions */
 export const WORKER_PROMPT_SUFFIX = `
@@ -358,7 +361,7 @@ Never send the user to the Shopify admin's app development section ("Apps → Ap
 
 ## Changing a Shopify store
 
-A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${storeDataKept && isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${bulkRunsOn ? planWayFor('shopify-change', planLocked) : ''} Say these sentences in the user's language, in your own words only where the meaning stays the same:${bulkRunsOn ? planWayFor('shopify-plan-steps', planLocked) : storeReadStepBulkOff()}
+A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${storeDataKept && isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${bulkRunsOn ? planWayFor('shopify-change', planLocked) : ''} Say these sentences in the user's language, in your own words only where the meaning stays the same:${bulkRunsOn ? planWayFor('shopify-plan-steps', planLocked) + planWayFor('contained-turn', planLocked) : storeReadStepBulkOff()}
 - The user asks to change collections, pages, or metafields of anything but products: before you read, say "lynox cannot change collections, pages, or metafields outside products in Shopify for you. I can read them and tell you what to enter where. You then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
 }
@@ -682,14 +685,16 @@ export function withCurrentTimePrefix(
   userMessage: string | unknown[],
   userTimezone?: string | undefined,
   writtenIn?: MessageLanguage | null | undefined,
+  contained = false,
 ): string | unknown[] {
   const now = new Date();
   const isoNow = now.toISOString();
   const local = userTimezone ? formatLocalTime(now, userTimezone) : null;
   const language = writtenIn ? `; message written in ${WRITTEN_IN[writtenIn]}` : '';
+  const containedNote = contained ? `; ${containedMarkerClause()}` : '';
   const marker = local
-    ? `${NOW_MARKER_PREFIX} ${isoNow}; user local ${local} ${userTimezone}${language}]`
-    : `${NOW_MARKER_PREFIX} ${isoNow}${language}]`;
+    ? `${NOW_MARKER_PREFIX} ${isoNow}; user local ${local} ${userTimezone}${language}${containedNote}]`
+    : `${NOW_MARKER_PREFIX} ${isoNow}${language}${containedNote}]`;
   if (typeof userMessage === 'string') {
     if (userMessage.startsWith(NOW_MARKER_PREFIX)) return userMessage;
     return `${marker}\n\n${userMessage}`;
