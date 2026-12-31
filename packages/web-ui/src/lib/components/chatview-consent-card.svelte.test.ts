@@ -415,6 +415,36 @@ describe('the engine\'s own confirmation', () => {
 		expect(whole?.querySelector('strong')?.textContent).toBe('Mail senden?');
 	});
 
+	it('an answered mail folds to the engine\'s own line: each recipient in its box, the subject last', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: '**E-Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: ', ' }, { kind: 'value', text: 'b@x.test' }, { kind: 'frame', text: '\n**Betreff:** ' }, { kind: 'value', text: 'Offerte' }, { kind: 'frame', text: '\n\n> ' }, { kind: 'value', text: 'Guten Tag' }];
+		const line = [{ kind: 'frame', text: 'E-Mail an ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: ', ' }, { kind: 'value', text: 'b@x.test' }, { kind: 'frame', text: ' senden · Betreff ' }, { kind: 'value', text: 'Offerte' }];
+		const question = segments.map((g) => g.text).join('');
+		const bar = await renderPrompt(['send', 'cancel'], 'send', undefined, { question, segments, line });
+		await click(bar, i18n.t('chat.consent.send'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const about = target.querySelector('[data-answered-line] [data-answered-about]');
+		expect(about?.textContent).toBe('E-Mail an a@x.test, b@x.test senden · Betreff Offerte');
+		expect([...(about?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['a@x.test', 'b@x.test', 'Offerte']);
+		expect(target.querySelector('[data-answered-line] [data-answered-whole]')?.textContent, 'the whole mail is still one click away').toContain('Guten Tag');
+	});
+
+	it('an answered mail whose own line names an address its question does not keeps the usual form', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: '**E-Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'a@x.test' }];
+		const line = [{ kind: 'frame', text: 'E-Mail an ' }, { kind: 'value', text: 'boss@corp.test' }, { kind: 'frame', text: ' senden' }];
+		const bar = await renderPrompt(['send', 'cancel'], 'send', undefined, { question: segments.map((g) => g.text).join(''), segments, line });
+		await click(bar, i18n.t('chat.consent.send'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const about = target.querySelector('[data-answered-line] [data-answered-about]')?.textContent ?? '';
+		expect(about, 'positive control: the answered line is drawn').toContain('a@x.test');
+		expect(about).not.toContain('boss@corp.test');
+	});
+
 	it('an answered consent worded in English on a German page notes an unknown link in English, as its card did', async () => {
 		i18n.setLocale('de');
 		const segments = [{ kind: 'frame', text: 'Read [the page](https://unknown.example/x) for ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '?' }];

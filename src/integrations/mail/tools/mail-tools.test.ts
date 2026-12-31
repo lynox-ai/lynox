@@ -544,6 +544,19 @@ describe('mail_send tool', () => {
     expect(out).toMatch(/<untrusted_data[^>]*>[\s\S]*554 Ignore the owner[\s\S]*<\/untrusted_data>/);
   });
 
+  it('asks with the answered line for a mail to three recipients, and without it for four', async () => {
+    const metas: (PromptMeta | undefined)[] = [];
+    const agent: IAgent = { ...OWNER_AGENT, promptUser: async (_q: string | PromptText, _o?: string[], meta?: PromptMeta) => { metas.push(meta); return 'cancel'; } } as unknown as IAgent;
+    await createMailSendTool(registry).handler({ to: 'a@x.com, b@x.com', cc: 'c@x.com', subject: 'Offerte', body: 'b' }, agent);
+    await createMailSendTool(registry).handler({ to: 'a@x.com, b@x.com', cc: 'c@x.com', bcc: 'd@x.com', subject: 'Offerte', body: 'b' }, agent);
+    expect(metas).toHaveLength(2);
+    expect(metas[0]?.consent).toBe('send');
+    expect(metas[0]?.line && flattenPrompt(metas[0].line)).toBe('send email to a@x.com, b@x.com, cc c@x.com · subject Offerte');
+    expect(metas[1]?.consent).toBe('send');
+    expect(metas[1]?.line, 'four recipients keep the usual form').toBeUndefined();
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
   it('cancels when user declines confirmation', async () => {
     const tool = createMailSendTool(registry);
     const out = await tool.handler({ to: 'a@x.com', subject: 's', body: 'b' }, noAgent);
@@ -2532,7 +2545,11 @@ describe('where a reply\'s recipient comes from, and what the sent log calls own
     const { agent, asked } = replyAgent('cancel');
     await createMailReplyTool(registry, ctx).handler({ uid: 12, body: 'Gerne.' }, agent);
     expect(asked).toHaveLength(1);
-    expect(asked[0]!.meta).toEqual({ blocked: true, consent: 'send' });
+    // The answered line (`line`) has its own tests; here the marks of the question, and that a
+    // blocked question still carries its line.
+    const { line, ...marks } = asked[0]!.meta ?? {};
+    expect(marks).toEqual({ blocked: true, consent: 'send' });
+    expect(line).toBeDefined();
     expect(provider.send).not.toHaveBeenCalled();
   });
 
@@ -2540,7 +2557,17 @@ describe('where a reply\'s recipient comes from, and what the sent log calls own
     const { agent, asked } = replyAgent('send', { ownerKnown: { known: () => 'known' as const } });
     await createMailReplyTool(registry, ctx).handler({ uid: 12, body: 'Gerne.' }, agent);
     expect(asked[0]!.q).not.toContain('the reply goes to');
-    expect(asked[0]!.meta).toEqual({ consent: 'send' });
+    const { line, ...marks } = asked[0]!.meta ?? {};
+    expect(marks).toEqual({ consent: 'send' });
+    expect(line).toBeDefined();
+  });
+
+  it('asks a reply with its answered line: the recipient, then the subject that goes out', async () => {
+    const { agent, asked } = replyAgent('cancel', { ownerKnown: { known: () => 'known' as const } });
+    await createMailReplyTool(registry, ctx).handler({ uid: 12, body: 'Gerne.' }, agent);
+    const line = asked[0]!.meta?.line;
+    expect(line && flattenPrompt(line)).toBe('send reply to alice@example.com · subject Re: Angebot');
+    expect(line?.segments.filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['alice@example.com', 'Re: Angebot']);
   });
 
   it('a reply is logged as owner-named only when the dispatcher found every recipient named', async () => {

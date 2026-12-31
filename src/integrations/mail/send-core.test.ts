@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkSendAccount, sendMail, parseAddressList, buildBodyBlock, buildSendPreview, previewAddressList, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
+import { checkSendAccount, sendMail, parseAddressList, buildBodyBlock, buildSendLine, buildSendPreview, mailLine, MAIL_LINE_MAX_RECIPIENTS, previewAddressValues, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
 import { singleLine } from '../../core/prompt-value.js';
 import type { MailAddress, MailAccountConfig, MailProvider, MailSendResult } from './provider.js';
+import type { PromptText } from '../../types/index.js';
 import { MailError } from './provider.js';
 import { flattenPrompt, promptSegments } from '../../core/prompt-value.js';
 import { MAIL_DIALOG } from '../../tools/dialog-text.js';
@@ -834,7 +835,9 @@ describe('buildSendPreview', () => {
   // mail_reply takes its recipients straight from the inbound envelope, never
   // through parseAddressList — so the preview cannot rely on that guard.
   it('flattens addresses in the recipient list', () => {
-    expect(previewAddressList([{ address: 'a@x.com\r\n\r\n<!--' }])).toBe('a@x.com <!--');
+    const list = previewAddressValues([{ address: 'a@x.com\r\n\r\n<!--' }, { address: 'b@x.com' }]);
+    expect(promptSegments(list).filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['a@x.com <!--', 'b@x.com']);
+    expect(flattenPrompt(list)).toBe('a@x.com <!--, b@x.com');
   });
 });
 
@@ -917,5 +920,51 @@ describe('sendMail — recordSentMail integration', () => {
     const result = await sendMail(registry, { to: [RECIPIENT], subject: 's', body: 'b' }, {}, ctx);
     expect(result.ok).toBe(true);
     expect(recordSentMail).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the answered line of a mail', () => {
+  const office = { accountId: 'office', address: 'office@example.ch' } as MailProvider;
+  const addr = (address: string): MailAddress => ({ address });
+  const ctx = (over: Partial<SendCoreBeforeSendCtx>): SendCoreBeforeSendCtx => ({
+    accountConfig: null, to: [addr('a@x.com')], cc: [], bcc: [], subject: 'Offerte', body: 'Body', uniqueRecipientCount: 1,
+    isMassSend: false, provider: office, sendingAddress: 'office@example.ch', ...over,
+  } as SendCoreBeforeSendCtx);
+  const values = (p: PromptText): string[] => promptSegments(p).filter((s) => s.kind === 'value').map((s) => s.text);
+
+  it('names every recipient as its own value and ends on the subject, in both languages', () => {
+    const c = ctx({ to: [addr('a@x.com'), addr('b@x.com')], cc: [addr('c@x.com')] });
+    expect(flattenPrompt(buildSendLine(c)!)).toBe('send email to a@x.com, b@x.com, cc c@x.com · subject Offerte');
+    expect(flattenPrompt(buildSendLine(c, 'de')!)).toBe('E-Mail an a@x.com, b@x.com, Cc c@x.com senden · Betreff Offerte');
+    expect(values(buildSendLine(c)!)).toEqual(['a@x.com', 'b@x.com', 'c@x.com', 'Offerte']);
+  });
+
+  it('names a Bcc after the Cc', () => {
+    const c = ctx({ cc: [addr('c@x.com')], bcc: [addr('d@x.com')] });
+    expect(flattenPrompt(buildSendLine(c)!)).toBe('send email to a@x.com, cc c@x.com, bcc d@x.com · subject Offerte');
+    expect(flattenPrompt(buildSendLine(c, 'de')!)).toBe('E-Mail an a@x.com, Cc c@x.com, Bcc d@x.com senden · Betreff Offerte');
+  });
+
+  it('has no line past three recipients, for a mass send, without a recipient in To or without a subject', () => {
+    expect(MAIL_LINE_MAX_RECIPIENTS).toBe(3);
+    const three = ctx({ to: [addr('a@x.com')], cc: [addr('b@x.com')], bcc: [addr('c@x.com')] });
+    expect(buildSendLine(three)).toBeDefined();
+    expect(buildSendLine({ ...three, bcc: [addr('c@x.com'), addr('d@x.com')] })).toBeUndefined();
+    expect(buildSendLine(ctx({ isMassSend: true }))).toBeUndefined();
+    expect(buildSendLine(ctx({ to: [], cc: [addr('c@x.com')] }))).toBeUndefined();
+    expect(buildSendLine(ctx({ subject: ' \n ' }))).toBeUndefined();
+  });
+
+  it('holds no value the question does not show: each address and the subject are values of the question as well', () => {
+    const c = ctx({ to: [addr('a@x.com'), addr('b@x\n.com')], cc: [addr('c@x.com')], subject: 'Offerte\nBcc: boss@corp.ch' });
+    const asked = new Set(values(buildSendPreview(c)));
+    expect(values(buildSendLine(c)!).every((v) => asked.has(v))).toBe(true);
+    expect(flattenPrompt(buildSendPreview(c))).toContain('**To:** a@x.com, b@x .com\n**Cc:** c@x.com\n');
+  });
+
+  it('a reply names its recipients and the subject that goes out', () => {
+    expect(flattenPrompt(mailLine('en', 'reply', { to: [addr('a@x.com')], cc: [addr('c@x.com')] }, 'Re: Offerte')!)).toBe('send reply to a@x.com, cc c@x.com · subject Re: Offerte');
+    expect(flattenPrompt(mailLine('de', 'reply', { to: [addr('a@x.com')], cc: [] }, 'Re: Offerte')!)).toBe('Antwort an a@x.com senden · Betreff Re: Offerte');
+    expect(mailLine('de', 'reply', { to: [addr('a@x.com')], cc: [addr('b@x.com'), addr('c@x.com'), addr('d@x.com')] }, 'Re: x')).toBeUndefined();
   });
 });

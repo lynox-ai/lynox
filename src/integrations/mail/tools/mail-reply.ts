@@ -15,7 +15,7 @@ import {
   type MailSendResult,
 } from '../provider.js';
 import type { MailContext } from '../context.js';
-import { buildBodyBlock, checkSendAccount, parseAddressList, previewAddressList, recipientFieldTargets, previewSendingAccount, quotedLineValue, resolveSendingAddress, writeSentLog } from '../send-core.js';
+import { buildBodyBlock, checkSendAccount, mailLine, parseAddressList, previewAddressValues, recipientFieldTargets, previewSendingAccount, quotedLineValue, resolveSendingAddress, writeSentLog } from '../send-core.js';
 import { reflowMailBody } from '../body-reflow.js';
 import { pv, singleLine } from '../../../core/prompt-value.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../../core/consent-ask.js';
@@ -168,7 +168,10 @@ export function createMailReplyTool(registry: MailRegistry, ctx?: MailContext): 
             ? originReplyToAsk(defaultTo, sender, lang)
             : originAsk('mail_reply', input, 'mail', targets, origin, lang);
         const question = unnamed.length > 0 ? pv`${prepared.preview}\n\n${ask}` : prepared.preview;
-        const answer = await agent.promptUser(question, consentOptions('send'), consentMeta('send', unnamed.length > 0 ? { blocked: true } : undefined));
+        const answer = await agent.promptUser(question, consentOptions('send'), consentMeta('send', {
+          ...(unnamed.length > 0 ? { blocked: true } : {}),
+          ...(prepared.line !== undefined ? { line: prepared.line } : {}),
+        }));
         // Before the key is read: a run nobody watches refuses the blocked question as such.
         if (answer === UNATTENDED_BLOCK_ANSWER) return refused(withSender(originRefusedUnattended(targets, shownOrigin)));
         // Only the `send` key sends; a label, a typed "ja" or any other text does not.
@@ -231,7 +234,7 @@ export interface ReplyCommit {
 }
 
 export type PreparedReply =
-  | { ok: true; preview: PromptText; sendProvider: MailProvider; commit: ReplyCommit; filing: MailReplyPayload }
+  | { ok: true; preview: PromptText; line: PromptText | undefined; sendProvider: MailProvider; commit: ReplyCommit; filing: MailReplyPayload }
   | { ok: false; message: string };
 
 /**
@@ -398,8 +401,8 @@ export async function prepareReply(
 
   const preview = said.reply(
     singleLine(original.envelope.subject || said.noSubject),
-    previewAddressList(toAddrs),
-    ccAddrs.length > 0 ? said.cc(previewAddressList(ccAddrs)) : pv``,
+    previewAddressValues(toAddrs),
+    ccAddrs.length > 0 ? said.cc(previewAddressValues(ccAddrs)) : pv``,
     singleLine(subject),
     previewSendingAccount(sendProvider, sendingAddress, language),
     smartNote,
@@ -440,6 +443,8 @@ export async function prepareReply(
   return {
     ok: true,
     preview,
+    // The question's Subject field shows the subject that goes out, so the line ends on that one.
+    line: mailLine(language, 'reply', { to: toAddrs, cc: ccAddrs }, subject),
     sendProvider,
     filing,
     commit: {

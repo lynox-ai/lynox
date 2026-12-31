@@ -7251,6 +7251,9 @@ export class LynoxHTTPApi {
             consentLanguage: meta?.consent !== undefined ? meta.consentLanguage : undefined,
             // The plugin door a door question's second yes treats like other writes: the card names it.
             consentDoor: meta?.consent === 'guard-door' ? meta.consentDoor : undefined,
+            // The consent in one line for the page once it is answered (a mail to few recipients). Live
+            // only: the store does not keep it, so after a reload the answered line has its usual form.
+            line: meta?.consent !== undefined && meta.line !== undefined ? promptSegments(meta.line) : undefined,
           });
           res.write(`event: prompt\ndata: ${data}\n\n`);
         }

@@ -5148,6 +5148,57 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // A consent that can say what it does in one line sends that line live, as segments, for the page to
+    // show once the question is answered; the store keeps the question only (no line after a reload).
+    it('sends a consent\'s answered line live and does not store it', async () => {
+      repayRateWindow();
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-http-consent-line-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore } = await import('../core/prompt-store.js');
+      const { pv } = await import('../core/prompt-value.js');
+      const store = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown } }).engine;
+      const originalGetPromptStore = engineRef.getPromptStore;
+      engineRef.getPromptStore = (): unknown => store;
+      try {
+        mockSessionRun.mockImplementationOnce(async () => {
+          const promptUser = mockSessionInstance.promptUser as (q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>;
+          const line = pv`send email to ${'a@x.com'} · subject ${'Offerte'}`;
+          const first = await promptUser('Send email?', ['send', 'cancel'], { consent: 'send', line });
+          // A question that is no consent carries no line, whatever its meta says.
+          const second = await promptUser('Which one?', ['A', 'B'], { line });
+          return `settled:${first}:${second}`;
+        });
+        const res = await jsonFetch('/api/sessions/consent-line-chat/run', { method: 'POST', body: JSON.stringify({ task: 'send', protocol: 1 }) });
+        expect(res.status).toBe(200);
+        for (const answer of ['cancel', 'A']) {
+          let pending = store.getPending('consent-line-chat');
+          for (let i = 0; i < 200 && !pending; i++) {
+            await new Promise<void>((r) => setTimeout(r, 5));
+            pending = store.getPending('consent-line-chat');
+          }
+          // A question that is no consent stores no payload at all (`null`).
+          expect((JSON.parse(pending!.payload_json ?? 'null') as Record<string, unknown> | null)?.['line']).toBeUndefined();
+          expect(pending!.payload_json ?? '').not.toContain('subject');
+          store.answerUser(pending!.id, answer, OWNER_PRINCIPAL);
+        }
+        const text = await res.text();
+        expect(text).toContain('settled:cancel:A');
+        const frames = text.split('\n\n').filter((f) => f.startsWith('event: prompt\n'))
+          .map((f) => JSON.parse(f.split('\n')[1]!.replace(/^data:\s*/, '')) as { consent?: string; line?: unknown });
+        expect(frames).toHaveLength(2);
+        expect(frames[0]).toMatchObject({ consent: 'send', line: [
+          { kind: 'frame', text: 'send email to ' }, { kind: 'value', text: 'a@x.com' },
+          { kind: 'frame', text: ' · subject ' }, { kind: 'value', text: 'Offerte' },
+        ] });
+        expect(frames[1]!.line).toBeUndefined();
+      } finally {
+        engineRef.getPromptStore = originalGetPromptStore;
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('asks a hard block in the run\'s own chat: the chat is a reader who watches the run', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'lynox-http-hardblock-'));
       const history = new RunHistory(join(dir, 'history.db'));

@@ -117,6 +117,14 @@ export interface PromptMeta extends PromptOrigin {
    * marker; the reply route stores this door, never one an answer names.
    */
   consentDoor?: ConsentDoor | undefined;
+  /**
+   * For a consent that can say what it does in one line (a mail to at most three recipients):
+   * that line, in the question's language, each value as it stands in the question. The page
+   * shows it once the question is answered, in place of the question's first line, and only
+   * where every value of the line stands in the question too. Sent live only, never stored: after
+   * a reload the answered line has its usual form.
+   */
+  line?: PromptText | undefined;
 }
 
 /**

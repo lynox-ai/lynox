@@ -260,12 +260,21 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 	return out;
 }
 
+/** A consent's own line from the prompt event, when it came with one and reads as segments. */
+function promptLineOf(data: Record<string, unknown>): { line?: PromptSegment[] } {
+	const line = parsePromptSegments(data['line']);
+	return line !== undefined && line.length > 0 ? { line } : {};
+}
+
 export interface PermissionPrompt {
 	/** Flattened text. Always present; the only form an older engine sends. */
 	question: string;
 	/** Frame/value split, when the engine provides it. Absent means all-frame,
 	 *  which is exactly how this rendered before the split existed. */
 	segments?: PromptSegment[];
+	/** The engine's own line for the question once answered (a mail to few recipients), sent live
+	 *  only: after a reload it is absent, and the answered line has its usual form. */
+	line?: PromptSegment[];
 	options?: string[];
 	/** The time the question had left when this tab learned of it, in ms, from the server's
 	 *  `expiresInMs` (never the full timeout): the countdown runs from here. */
@@ -3571,6 +3580,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			pendingPermission = {
 				question: String(data['question'] ?? ''),
 				segments: parsePromptSegments(data['segments']),
+				...promptLineOf(data),
 				options: data['options'] as string[] | undefined,
 				...promptClock(data),
 				promptId: data['promptId'] as string | undefined,

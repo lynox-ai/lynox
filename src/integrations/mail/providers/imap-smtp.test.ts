@@ -879,7 +879,7 @@ describe('ImapSmtpProvider — send', () => {
     //   name `Bob\\" <attacker@evil.example>`  =>  RCPT TO: ["attacker@evil.example"]
     //
     // The real recipient was GONE and the consent preview never showed it —
-    // `previewAddressList` renders only `.address`. The name is remote-authored:
+    // `previewAddressValues` renders only `.address`. The name is remote-authored:
     // it arrives on an inbound envelope, survives `toAddresses` unfiltered, and
     // `mail_reply` defaults its recipient to that object.
     //

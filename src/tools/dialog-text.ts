@@ -1039,10 +1039,17 @@ export const CONSENT_ACTION_LABELS: Readonly<Record<DialogLanguage, Readonly<Rec
  */
 export interface MailDialog {
   readonly massSend: (count: string, account: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
-  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, body: PromptText) => PromptText;
-  readonly cc: (list: string) => PromptText;
-  readonly bcc: (list: string) => PromptText;
+  /** `to`, and the lists of `cc`/`bcc`: one value per address (`previewAddressValues`). */
+  readonly send: (to: PromptText, copies: PromptText, subject: string, from: PromptText, body: PromptText) => PromptText;
+  readonly reply: (original: string, to: PromptText, cc: PromptText, subject: string, from: PromptText, smart: PromptText, body: PromptText) => PromptText;
+  readonly cc: (list: PromptText) => PromptText;
+  readonly bcc: (list: PromptText) => PromptText;
+  /**
+   * The answered question in one line: every recipient, each a value, the subject last,
+   * where a cut of the line takes it first. Each address and the subject as the question shows them.
+   */
+  readonly sendLine: (to: readonly string[], cc: readonly string[], bcc: readonly string[], subject: string) => PromptText;
+  readonly replyLine: (to: readonly string[], cc: readonly string[], subject: string) => PromptText;
   /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
   readonly emptyBody: PromptText;
@@ -1052,6 +1059,16 @@ export interface MailDialog {
    *  approver should not have to guess what `⟨U+202E⟩` means in the middle of a mail. */
   readonly markedNote: PromptText;
   readonly noSubject: string;
+}
+
+/** The addresses of a one-line mail question, each its own value, apart by the question's comma. */
+function lineAddresses(list: readonly string[]): PromptText {
+  return joinPrompts(list.map((address) => pv`${address}`), ', ');
+}
+
+/** A copy list on a one-line mail question, after the recipients; nothing when it is empty. */
+function lineCopies(label: string, list: readonly string[]): PromptText {
+  return list.length > 0 ? pv`, ${promptFrame(label)} ${lineAddresses(list)}` : pv``;
 }
 
 export const MAIL_DIALOG: Readonly<Record<DialogLanguage, MailDialog>> = {
@@ -1082,6 +1099,8 @@ ${body}`,
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
+    sendLine: (to, cc, bcc, subject) => pv`send email to ${lineAddresses(to)}${lineCopies('cc', cc)}${lineCopies('bcc', bcc)} · subject ${subject}`,
+    replyLine: (to, cc, subject) => pv`send reply to ${lineAddresses(to)}${lineCopies('cc', cc)} · subject ${subject}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
@@ -1115,6 +1134,8 @@ ${body}`,
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
+    sendLine: (to, cc, bcc, subject) => pv`E-Mail an ${lineAddresses(to)}${lineCopies('Cc', cc)}${lineCopies('Bcc', bcc)} senden · Betreff ${subject}`,
+    replyLine: (to, cc, subject) => pv`Antwort an ${lineAddresses(to)}${lineCopies('Cc', cc)} senden · Betreff ${subject}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
