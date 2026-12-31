@@ -100,9 +100,9 @@ describe('http_request search POST after outside content: data in the body', () 
     const ask = asker('deny');
     const result = await call(agentOf(tool, ask.fn), post(search(RUN)));
     expect(ask.asked).toHaveLength(1);
-    expect(ask.asked[0]).toContain('The content of this request holds a long run of encoded characters.');
+    expect(ask.asked[0]).toContain('The text this request sends along holds a long run of encoded characters.');
     expect(ask.asked[0]).toContain('lynox asks about such requests every time');
-    expect(ask.asked[0]).toContain(`The content, with credentials masked and long values shortened: "${search(RUN).replace(RUN, SHOWN_RUN)}". `);
+    expect(ask.asked[0]).toContain(`The text sent along, with credentials masked and long values shortened: “${search(RUN).replace(RUN, SHOWN_RUN)}”. `);
     expect(ask.asked[0]).not.toContain(RUN);
     expect(tool.sent).toEqual([]);
     expect(String(result.content)).toContain('whose request body may carry data from this conversation');
@@ -120,7 +120,7 @@ describe('http_request search POST after outside content: data in the body', () 
     expect(/[A-Za-z0-9+/=]{64,}/.test(body)).toBe(false);
     await call(agentOf(tool, ask.fn), post(body));
     expect(ask.asked).toHaveLength(1);
-    expect(ask.asked[0]).toContain('The content of this request holds a long run of encoded characters.');
+    expect(ask.asked[0]).toContain('The text this request sends along holds a long run of encoded characters.');
     expect(tool.sent).toEqual([]);
   });
 
@@ -131,7 +131,7 @@ describe('http_request search POST after outside content: data in the body', () 
     expect(body.length).toBeGreaterThan(500);
     await call(agentOf(tool, ask.fn), post(body));
     expect(ask.asked).toHaveLength(1);
-    expect(ask.asked[0]).toContain('The content of this request is unusually long.');
+    expect(ask.asked[0]).toContain('The text this request sends along is unusually long.');
     expect(tool.sent).toHaveLength(1);
   });
 
@@ -181,8 +181,8 @@ describe('http_request search POST after outside content: data in the body', () 
     const tool = http();
     const ask = asker('deny');
     await call(agentOf(tool, ask.fn, 'de'), post(search(RUN)));
-    expect(ask.asked[0]).toContain('Im Inhalt dieser Anfrage steht eine lange Folge codierter Zeichen.');
+    expect(ask.asked[0]).toContain('Im Text, den diese Anfrage mitschickt, steht eine lange Folge codierter Zeichen.');
     expect(ask.asked[0]).toContain('fragt lynox bei solchen Anfragen jedes Mal');
-    expect(ask.asked[0]).toContain(`Der Inhalt, Zugangsdaten verdeckt und lange Werte gekürzt: „${search(RUN).replace(RUN, SHOWN_RUN_DE)}“. `);
+    expect(ask.asked[0]).toContain(`Der mitgeschickte Text, Zugangsdaten verdeckt und lange Werte gekürzt: „${search(RUN).replace(RUN, SHOWN_RUN_DE)}“. `);
   });
 });

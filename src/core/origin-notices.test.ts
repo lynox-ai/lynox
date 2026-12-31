@@ -200,12 +200,12 @@ describe('the run result a trigger\'s owner reads', () => {
   it('says a page was not read for the data its request body may carry, in each language and variant', () => {
     const data = { targets: one('api.example.ch'), noun: 'page', origin: { kind: 'readContent' }, reason: 'bodyData' } as const;
     expect(originRunNotice('Bericht', data, 'de')).toBe(
-      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Der Inhalt dieser Anfrage kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Der Text, den diese Anfrage mitschickt, kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
     expect(originRunNotice('Bericht', data, 'en')).toBe(
-      'The trigger "Bericht" did not read the page on "api.example.ch": the content of this request may carry data from this run to whoever sees the requests to its host. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
+      'The trigger "Bericht" did not read the page on "api.example.ch": the text this request sends along may carry data from this run to whoever sees the requests to its host. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
     const noOne = { ...data, asksNoOne: true } as const;
     expect(originRunNotice('Bericht', noOne, 'de')).toBe(
-      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Der Inhalt dieser Anfrage kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen.');
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Der Text, den diese Anfrage mitschickt, kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen.');
   });
 
   it('says to the model which part of a read carries data, never the shape', () => {

@@ -727,19 +727,19 @@ function headerDataAsk(head: PromptText, data: AddressData, shown: PromptText, y
 /** The question for a read whose body carries data (`bodyCarriesData`). */
 function bodyDataAsk(head: PromptText, data: AddressData, shown: PromptText, yes: PromptText, lang: NoticeLanguage): PromptText {
   if (lang === 'de') {
-    const what = promptFrame(data === 'long' ? 'Der Inhalt dieser Anfrage ist auffällig lang.' : 'Im Inhalt dieser Anfrage steht eine lange Folge codierter Zeichen.');
+    const what = promptFrame(data === 'long' ? 'Der Text, den diese Anfrage mitschickt, ist auffällig lang.' : 'Im Text, den diese Anfrage mitschickt, steht eine lange Folge codierter Zeichen.');
     return pv`${head} ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. ${shown}${yes}`;
   }
-  const what = promptFrame(data === 'long' ? 'The content of this request is unusually long.' : 'The content of this request holds a long run of encoded characters.');
+  const what = promptFrame(data === 'long' ? 'The text this request sends along is unusually long.' : 'The text this request sends along holds a long run of encoded characters.');
   return pv`${head} ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. ${shown}${yes}`;
 }
 
-/** The body a read sends, as its question shows it (`shownBody`). */
+/** The body a read sends, as its question shows it (`shownBody`): in typographic quotes, since the body itself holds straight ones. */
 function bodyLine(body: string | null, lang: NoticeLanguage): PromptText {
   if (body === null || body === '') return promptFrame('');
   return lang === 'de'
-    ? pv`Der Inhalt, Zugangsdaten verdeckt und lange Werte gekürzt: „${body}“. `
-    : pv`The content, with credentials masked and long values shortened: "${body}". `;
+    ? pv`Der mitgeschickte Text, Zugangsdaten verdeckt und lange Werte gekürzt: „${body}“. `
+    : pv`The text sent along, with credentials masked and long values shortened: “${body}”. `;
 }
 
 /** The headers a read sends, as its question shows them (`shownHeaders`), and whether it is one. */
@@ -1719,8 +1719,8 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
   // Before the old-trigger text: confirming recipients does not let a read that carries data through.
   if (refusal.reason === 'bodyData') {
     return lang === 'de'
-      ? `${trigger} hat nicht an ${list} gesendet: Der Inhalt dieser Anfrage kann Daten aus diesem Lauf an alle tragen, die die Anfragen an ${many ? 'diese Hosts' : 'diesen Host'} sehen. ${tail}`
-      : `${trigger} did not send to ${list}: the content of this request may carry data from this run to whoever sees the requests to ${many ? 'these hosts' : 'its host'}. ${tail}`;
+      ? `${trigger} hat nicht an ${list} gesendet: Der Text, den diese Anfrage mitschickt, kann Daten aus diesem Lauf an alle tragen, die die Anfragen an ${many ? 'diese Hosts' : 'diesen Host'} sehen. ${tail}`
+      : `${trigger} did not send to ${list}: the text this request sends along may carry data from this run to whoever sees the requests to ${many ? 'these hosts' : 'its host'}. ${tail}`;
   }
   if (refusal.reason === 'headerData') {
     return lang === 'de'
