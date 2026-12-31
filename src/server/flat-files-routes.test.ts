@@ -231,7 +231,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const res = await status();
       expect(res.status).toBe(200);
       const text = await res.text();
-      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', open_latest: '2026-12-03T10:00:00.000Z', left_count: 0, left_code: null });
+      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', open_set: '4e7988b29bbe4fd3', left_count: 0, left_code: null });
       expect(text).not.toMatch(/conn-|r1|r2|r3|127\.0\.0\.1|localhost/);
     });
 
@@ -245,20 +245,49 @@ describe('the routes over the profile files from before engine.db (real engine)'
 
     it('only a run failed at the vault: not held, one open, from its day; a released run is not open', async () => {
       run('v', { state: 'failed', failedStep: 'vault', markedAt: '2026-12-05T12:00:00.000Z' });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', open_latest: '2026-12-05T12:00:00.000Z', left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', open_set: '0777dafc1646c543', left_count: 0, left_code: null });
       db().prepare('DELETE FROM containment_erasures').run();
       run('done', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T12:00:00.000Z', released: true });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, open_latest: null, left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, open_set: null, left_count: 0, left_code: null });
     });
 
-    it('a held run replaced by a new held run on the same day keeps the day and moves open_latest', async () => {
+    it('open_set stays for the same open runs and changes when a run is replaced on the same day, opens or ends', async () => {
+      const set = async (): Promise<unknown> => ((await (await status()).json()) as Record<string, unknown>)['open_set'];
       run('old', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T09:00:00.000Z' });
-      const before = await (await status()).json() as Record<string, unknown>;
-      expect(before).toMatchObject({ held: true, runs: 1, open_runs: 1, open_since: '2026-12-05', open_latest: '2026-12-05T09:00:00.000Z' });
+      const first = await set();
+      expect(first).toMatch(/^[0-9a-f]{16}$/);
+      expect(await set()).toBe(first);
+      // Replaced on the same day: count and day stay, the set does not.
       db().prepare('DELETE FROM containment_erasures').run();
       run('new', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T11:00:00.000Z' });
-      const after = await (await status()).json() as Record<string, unknown>;
-      expect(after).toMatchObject({ held: true, runs: 1, open_runs: 1, open_since: '2026-12-05', open_latest: '2026-12-05T11:00:00.000Z' });
+      expect(await (await status()).json()).toMatchObject({ runs: 1, open_runs: 1, open_since: '2026-12-05' });
+      const replaced = await set();
+      expect(replaced).toMatch(/^[0-9a-f]{16}$/);
+      expect(replaced).not.toBe(first);
+      // A second run opens, then ends: the set changes and comes back to the one run's.
+      run('more', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      const two = await set();
+      expect(two).not.toBe(replaced);
+      db().prepare("UPDATE containment_erasures SET released_at = '2026-12-05T13:00:00.000Z' WHERE id = 'more'").run();
+      expect(await set()).toBe(replaced);
+      // Ids that only differ in how they split are different sets.
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      run('bc', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      const split1 = await set();
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('ab', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      run('c', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      expect(await set()).not.toBe(split1);
+      // The same runs marked in another order are the same set.
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      const zFirst = await set();
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      expect(await set()).toBe(zFirst);
     });
 
     it('a read that fails answers 503, never zeros', async () => {
