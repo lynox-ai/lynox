@@ -1084,8 +1084,8 @@ describe('what a stop can reach — one case per effect class', () => {
   });
 
   it('a SAVED WORKFLOW run no event started may carry an earlier step\'s output into a captured call', async () => {
-    // The same steps the webhook drain refuses for a run an event started (webhook-drain.test.ts,
-    // "{{s1.result}}" in a captured call's input): there an event's text can steer that output.
+    // The same kind of reference the check refuses for a run an event started ("{{s1.result}}" in a
+    // captured call's input, webhook-verifiers.test.ts): there an event's text can steer that output.
     // Started by a schedule or by hand, the steps are the owner's own and the check lets them run.
     const h = makeClassHarness({ effect: 'run_workflow', pauseAt: 'workflow', record: { pipeline_id: 'wf-1' } });
     await h.running;
