@@ -1529,7 +1529,7 @@ describe('spawn_agent tool', () => {
       expect(done).toMatchObject({ ok: true, refused: true });
     });
 
-    it('marks a child refused whose calls were refused with no way out, and passes that on', async () => {
+    it('marks a child refused whose calls were refused with no way out', async () => {
       const done = await runChild([{ contained: 'contained_call', wayOut: false }]);
       expect(done).toMatchObject({ ok: true, refused: true });
     });

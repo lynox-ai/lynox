@@ -7148,7 +7148,7 @@ export class Agent implements IAgent {
         const connection = callSlot.connection;
         // The call is in the ledger above; a throw from delivering its event must not reach the
         // `catch` below and record it a second time as an error (`_emitSettledResult`).
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(held !== undefined ? { isError: true, contained: held.reason, ...(held.noWayOut === true ? { wayOut: false as const } : {}) } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(held !== undefined ? { isError: true, contained: held.reason } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
       }
       // What the model reads of this result, now that nothing more is cut from it and nothing
       // between here and the return can throw it away: a handler that records what it showed
