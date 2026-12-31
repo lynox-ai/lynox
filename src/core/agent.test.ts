@@ -9089,7 +9089,7 @@ describe('a child agent under its parent\'s review', () => {
 });
 
 // A locked turn (a mandate's) gets a tool's locked definition and guidance, and the prompt with
-// its key-collecting parts swapped (U-185). Chosen per request: the agent an owner's run built
+// its owner-only parts swapped. Chosen per request: the agent an owner's run built
 // is reused by a mandate's run and back, and each turn gets its own texts.
 describe('a locked turn\'s request', () => {
   const MANDATE = { kind: 'mandate' as const, email: 'setup@example.org', mandateId: 'TEST-MANDATE-1' };
