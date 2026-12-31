@@ -14199,8 +14199,10 @@ export class LynoxHTTPApi {
         }
         // The owner keeps a stamp (`stampAfterWrite`), so a save of theirs is refused for these three
         // reasons only; any other is not answered with a cause that would not be the case. A contained
-        // chat's save meets them too: `type` and `unreadable` hold for it as written, and `no_isolation`
-        // says what is the case for a chat (it never held a stamped report there).
+        // chat's save meets them too. `type` holds for it as written; `no_isolation` says what is the
+        // case for a chat (it never held a stamped report there). `unreadable` names the right cause,
+        // but its advice to save again without an id is the owner's: a chat's save sends no id, so
+        // for it the advice does not help.
         if (err instanceof StampedWriteRefused && err.refusal === 'unreadable') {
           errorResponse(res, 409, 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.', 'artifact_stamp_unreadable');
           return;
