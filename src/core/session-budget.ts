@@ -508,6 +508,20 @@ export function persistentBudgetHeadroom(): number | null {
 }
 
 /**
+ * Which of the period caps the recorded spend has reached now: the day's and the month's. Neither
+ * when no cap is set, or when there is no spend to hold them against (the refusal for unknown
+ * spend names no period, so nothing here waits for one).
+ */
+export function periodCapsReached(): { readonly daily: boolean; readonly monthly: boolean } {
+  const spend = computeRecordedSpend();
+  if (!spend) return { daily: false, monthly: false };
+  return {
+    daily: _dailyCapUSD < Infinity && spend.todayCost >= _dailyCapUSD,
+    monthly: _monthlyCapUSD < Infinity && spend.monthCost >= _monthlyCapUSD,
+  };
+}
+
+/**
  * The caps to wait for before a run of `needUSD` can have its full room again: every cap
  * whose room after recorded spend is below `needUSD` (both when both are). Empty when
  * waiting does not give that room back: no cap is short on spend (runs still in flight took

@@ -1066,6 +1066,31 @@ describe('the webhook drain', () => {
     expect(engine.escalateToUser).not.toHaveBeenCalled();
   });
 
+  it('a stop at the same limit is told again once the owner started the event by hand, and not without that start', async () => {
+    runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'r-limit', error: LIMIT_STOP_ERRORS.run, limitStop: LIMIT_AFTER_1 } as never);
+    const t = sharedTrigger();
+    const first = deliver(t);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const stops = (): number => notify.mock.calls.filter((c) => (c[0] as { title: string }).title === '\u26A0 Tickets stopped at the limit after step 1').length;
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    expect(stops()).toBe(1);
+    // Back to waiting with no start by hand: the same stop in a row is not told again.
+    expect(ledger.requeueFailed(first, t)).toBe(true);
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    expect(stops()).toBe(1);
+    // As the route does after the owner's start: the run that start makes is told.
+    expect(ledger.requeueFailed(first, t)).toBe(true);
+    loop.startedByHand(t);
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    expect(stops()).toBe(2);
+  });
+
   it('says an event\'s stop in German, with and without its step', () => {
     expect(WORKER_NOTICES.de.eventReason(eventLimitStopped(3))).toBe('Ein Lauf zu einem Ereignis hat nach Schritt 3 an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.');
     expect(WORKER_NOTICES.de.eventReason(EVENT_LIMIT_STOPPED)).toBe('Ein Lauf zu einem Ereignis hat nach einigen Schritten an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.');

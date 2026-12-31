@@ -1,4 +1,5 @@
-import { t, tf } from '../i18n.svelte.js';
+import { getLocale, t, tf, type Locale } from '../i18n.svelte.js';
+import { clockTime } from './cron-human.js';
 
 // A webhook trigger as the trigger page shows it (`GET /api/triggers`, field `webhook`, the owner's
 // only). The engine sends no address, token or subscription id, so none of them can reach the page.
@@ -34,6 +35,49 @@ export interface WebhookEvent {
 	runs_again?: boolean;
 	/** Whether its reason names a workflow change to make before it is started again. */
 	after_change?: boolean;
+	/** The period cap that holds back a start by hand of an event a spending limit ended, while it is reached. */
+	held_by?: 'daily' | 'monthly';
+	/** When that period ends (UTC midnight, or the 1st at UTC midnight), as ISO. */
+	held_until?: string;
+	/** Where it can come sooner: the owner raises the cap in the settings, writes to support (the plan sets it), or neither. */
+	held_way?: 'settings' | 'support' | 'none';
+}
+
+const two = (n: number): string => String(n).padStart(2, '0');
+
+/**
+ * When a held event can be started by hand again, in the reader's zone: for the day's cap the time,
+ * with the date when that moment is not on the reader's today (UTC midnight falls on tomorrow east
+ * of UTC); for the month's cap the date, with the time unless it is the reader's midnight.
+ */
+export function heldUntilText(cap: 'daily' | 'monthly', iso: string, locale: Locale, now: Date = new Date()): string {
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return t('tasks.date_unknown');
+	const time = clockTime(`${two(d.getHours())}:${two(d.getMinutes())}`, locale);
+	const tag = locale === 'de' ? 'de-CH' : 'en-US';
+	if (cap === 'daily') {
+		const today = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+		return today ? time : `${d.toLocaleDateString(tag, { day: '2-digit', month: '2-digit' })}, ${time}`;
+	}
+	const date = d.toLocaleDateString(tag, { day: '2-digit', month: '2-digit', year: 'numeric' });
+	return d.getHours() === 0 && d.getMinutes() === 0 ? date : `${date}, ${time}`;
+}
+
+/**
+ * What a held event says in place of its button: when it can be started by hand again and why,
+ * then the way to sooner: under Settings → Limits where the owner's own cap holds, through support
+ * where the plan sets it, none where the owner set it through the environment. Empty for an event
+ * that is not held.
+ */
+export function heldLines(ev: WebhookEvent, now: Date = new Date()): string[] {
+	if ((ev.held_by !== 'daily' && ev.held_by !== 'monthly') || typeof ev.held_until !== 'string') return [];
+	const when = heldUntilText(ev.held_by, ev.held_until, getLocale(), now);
+	const lines = [ev.held_by === 'daily'
+		? tf('triggers.webhook.events.retry_blocked_day', { time: when })
+		: tf('triggers.webhook.events.retry_blocked_month', { date: when })];
+	if (ev.held_way === 'settings') lines.push(t('triggers.webhook.events.retry_blocked_sooner'));
+	else if (ev.held_way === 'support') lines.push(t('triggers.webhook.events.retry_blocked_support'));
+	return lines;
 }
 
 const TOPIC_KEYS: Readonly<Record<string, string>> = {

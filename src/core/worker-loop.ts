@@ -1422,6 +1422,16 @@ export class WorkerLoop {
   }
 
   /**
+   * The owner started one of the trigger's events again by hand: what was told of its stops and
+   * refusals is forgotten, so the run that start makes is told however it ends. Without it a run
+   * that stops at the same limit as the stop the owner saw (the limit per run, on the same day)
+   * would end with no word to the person who just started it.
+   */
+  startedByHand(triggerId: string): void {
+    this.#notRunTold.delete(triggerId);
+  }
+
+  /**
    * A workflow run a spending limit stopped before a step (`LimitStop`, a clean stop: no step failed
    * for anything else): the limit per run, or the daily or monthly budget. With no step done nothing
    * of it ran, so it is a run that did not start (`#recordNotRun`), as a cap's refusal before the
@@ -1436,7 +1446,8 @@ export class WorkerLoop {
    * Told with priority normal, once per stop of the same limit in a row and per period (the day for
    * the daily budget and the limit per run, the month for the monthly one), for a schedule and a
    * webhook's events alike: the told key is the one a not-run refusal keeps (`#notRunTold`), and a
-   * run that ends otherwise clears it (`#recordRun`). A run with lines to report is told each time.
+   * run that ends otherwise clears it (`#recordRun`), as does a start by hand (`startedByHand`). A
+   * run with lines to report is told each time.
    */
   #recordLimitStop(task: TriggerRecord, stop: LimitStop, runAs: RequestPrincipal, byEvent: boolean, runId: string | undefined, report: LimitStopReport): void {
     const slot = this.#runSlotOf(task.id);
