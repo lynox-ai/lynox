@@ -1652,6 +1652,18 @@ describe('httpRequestTool', () => {
             expect(asked === 1 || (sent === 0 && /writes to a connected account|changes in the bexio account/.test(out))).toBe(true);
           });
 
+          it('a search\'s address is not noted as a page an answer may link to; a GET there is', async () => {
+            await withProfile('bexio', 'https://api.bexio.com/2.0');
+            mockDnsPublic();
+            vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => createMockResponse({ status: 200, body: '[]' })));
+            const noteRead = vi.fn();
+            const agent = { ...(makeAgent({ promptUser: vi.fn().mockResolvedValue('allow') }) as object), allowedTargets: { noteRead } } as never;
+            await visible(search('/2.0/contact/search') as never, agent);
+            expect(noteRead).not.toHaveBeenCalled();
+            await visible({ url: 'https://api.bexio.com/2.0/contact/search', method: 'GET' } as never, agent);
+            expect(noteRead).toHaveBeenCalledTimes(1);
+          });
+
           it('control: a GET on a search path is the read it was before, unasked', async () => {
             const { asked, sent } = await run({ url: 'https://api.bexio.com/2.0/contact/search', method: 'GET' });
             expect(asked).toBe(0);

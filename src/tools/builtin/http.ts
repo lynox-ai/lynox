@@ -26,6 +26,7 @@ import type { ToolContext } from '../../core/tool-context.js';
 import { resolveGuardedAckHosts } from '../../core/tool-context.js';
 import { isFeatureEnabled } from '../../core/features.js';
 import { repairStrayCloseTag } from './model-json-body.js';
+import { PLAIN_QUERY_PAIR, STORE_READ_HEADERS, UNSHOWN_HEADER_VALUES, headerShowing, presetReadPost } from '../../core/preset-read-post.js';
 import { fetchPinned, flattenHeaders, redirectHopHeaders, isCrossOriginHop, assertHostPolicy, refuseRedirectToStore } from '../../core/network-guard.js';
 import type { EgressCall, HostPolicyContext } from '../../core/network-guard.js';
 import { contractGrants } from '../permission-guard.js';
@@ -371,34 +372,6 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** The most of a connected write's path and query the question shows as sent. */
 const MAX_SHOWN_TARGET = 160;
-/** A query pair a connected write may carry, and the question shows: `key=value`, nothing to decode. */
-const PLAIN_QUERY_PAIR = /^[A-Za-z0-9_]{1,40}(=[A-Za-z0-9_]{0,40})?$/;
-/**
- * The headers a write to a connected account may set, and the values each may have. A fixed
- * list and not a media-type pattern: a subtype or a charset is free text, and free text is room
- * for a value the question does not show. The write question of any other write leaves the same
- * values out (`headerShowing`).
- */
-const UNSHOWN_HEADER_VALUES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  // JSON only: a form body is shown decoded (`name=%41` and `name=A` look the same in the
-  // question and differ on the wire), and the providers connected so far speak JSON.
-  ['content-type', new Set(['application/json', 'application/json; charset=utf-8'])],
-  ['accept', new Set(['application/json', '*/*'])],
-]);
-
-/** Headers the transport sets itself from the body, whatever the request wrote (`headersWithLength`). */
-const TRANSPORT_SET_HEADERS: ReadonlySet<string> = new Set(['content-length', 'transfer-encoding']);
-
-/**
- * What the write question does with a header the request sends. Left out: the header the engine
- * attached the profile's credential in (`slot`), it is the profile's; and a header the transport
- * replaces. Keyed but not shown: `content-type`/`accept` with a value from the list, trimmed of
- * ASCII spaces only (a no-break space is sent as written, so it is no listed value).
- */
-function headerShowing(name: string, value: string, slot: string | undefined): HeaderShowing {
-  if (name === slot || TRANSPORT_SET_HEADERS.has(name)) return 'omit';
-  return UNSHOWN_HEADER_VALUES.get(name)?.has(value.replace(/^[ \t]+|[ \t]+$/g, '').toLowerCase().replace(/[ \t]*;[ \t]*/g, '; ')) ? 'key' : 'show';
-}
 
 /**
  * The refusal of a write whose headers the question cannot show, with the way out that fits. In a
@@ -3461,8 +3434,6 @@ function httpOutwardWrite(input: HttpRequestInput): string | null {
   return named.length > 1 ? named.join('+') : method;
 }
 
-/** The headers a store read may set itself: its media type and what it accepts. */
-const STORE_READ_HEADERS = new Set(['content-type', 'accept']);
 
 /**
  * Whether a request is a read of a Shopify store through its Admin GraphQL API: a `POST`, since
@@ -3502,44 +3473,6 @@ export function shopifyGraphqlRead(input: HttpRequestInput): boolean {
   }
 }
 
-/**
- * Whether a request is a provider's search sent as a `POST` (`OAuthPreset.readPosts`): it changes
- * nothing, so it is a read, for the owner and a person with access alike. Every condition must
- * hold, and anything that throws is no read:
- *  - https on one of the provider's API hosts exactly, no port, no credentials, no fragment;
- *  - the path is one the provider lists, exactly as `normalizeWritePath` gives it: no escape, no
- *    other letter case, no other segment;
- *  - the query, if any, is plain `key=value` pairs, as a connected account's write allows;
- *  - the method is `POST` as written, and no override names another (header, query, body);
- *  - the body is a JSON text sent as written, with `content-type` `application/json` and at most
- *    `accept` beside it, from the values a connected account's write may set unshown.
- * The path alone makes nothing a read: a GET or HEAD there is what it is anyway.
- */
-export function presetReadPost(input: HttpRequestInput): boolean {
-  try {
-    if (input.method !== 'POST' || typeof input.body !== 'string') return false;
-    const url = new URL(input.url);
-    if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || url.password !== '' || url.hash !== '') return false;
-    const preset = OAUTH_PRESETS.ids().map((id) => OAUTH_PRESETS.get(id)).find((p) => p?.readPosts !== undefined && p.apiHosts.includes(url.hostname));
-    if (preset === undefined || url.pathname.includes('%')) return false;
-    const { path, ambiguous } = normalizeWritePath(url.pathname);
-    if (ambiguous || path !== url.pathname || !(preset.readPosts ?? []).includes(path)) return false;
-    if (!url.search.slice(1).split('&').every((pair) => pair === '' || PLAIN_QUERY_PAIR.test(pair))) return false;
-    const headers = input.headers ?? {};
-    const names = Object.keys(headers).map((name) => name.trim().toLowerCase());
-    if (new Set(names).size !== names.length || !names.includes('content-type')) return false;
-    for (const [name, value] of Object.entries(headers)) {
-      if (headerShowing(name.trim().toLowerCase(), value, undefined) !== 'key' || !STORE_READ_HEADERS.has(name.trim().toLowerCase())) return false;
-    }
-    if (repairStrayCloseTag(input.body, headers) !== null) return false;
-    JSON.parse(input.body);
-    const named = writeMethodsNamed('POST', headers, input.url, input.body);
-    if (effectiveWriteMethod('POST', headers, input.url, input.body) !== 'POST' || named.length !== 1 || named[0] !== 'POST') return false;
-    return !bodyOverrideUnread('POST', headers, input.url, input.body);
-  } catch {
-    return false;
-  }
-}
 
 /** An Admin API version as Shopify names one in a path: a release month or `unstable`. */
 const SHOPIFY_PATH_VERSION = /^(?:[0-9]{4}-[0-9]{2}|unstable)$/;
@@ -4714,7 +4647,8 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // (`AllowedTargets`). A write, a redirect hop on the way and an error answer open nothing.
       // An address that carries a vault value (a `secret:` ref resolved into its query) is never
       // noted: the set is stored, streamed and served, and would hold the value in the clear.
-      if (response.ok && httpOutwardWrite(input) === null && !mayHoldVaultValue(agent, finalRequestUrl)) agent.allowedTargets?.noteRead(finalRequestUrl);
+      // A provider's search sent as a POST (`readPost`) reads, but its address is no page to open.
+      if (response.ok && httpOutwardWrite(input) === null && !readPost && !mayHoldVaultValue(agent, finalRequestUrl)) agent.allowedTargets?.noteRead(finalRequestUrl);
       // After a write turned into a GET on another origin, the answer is that GET's, not the write's.
       answeredStatus = writeFollowedAsRead === undefined ? status : `${status} to the GET it was redirected to on ${urlForNote(finalRequestUrl)}`;
       // Attributed to the final URL after redirects; when that host has no cost but an earlier hop
