@@ -184,7 +184,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     runs: 1,
     open_runs: 1,
     open_since: '2026-01-01',
-    open_set: 'e2d36675dc1af86e',
+    open_set: '0000000000000abc',
     left_count: 1,
     left_code: 'unrecognised',
   } satisfies StoreErasureFilesStatus,

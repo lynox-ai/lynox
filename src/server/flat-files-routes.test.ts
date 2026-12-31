@@ -354,7 +354,10 @@ describe('the routes over the profile files from before engine.db (real engine)'
       setImport('done');
       db().prepare("UPDATE api_flat_import SET left_count = 1, left_code = 'unrecognised' WHERE id = 1").run();
       const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'contract', 'fixtures', 'store-erasure-files-status.json'), 'utf8')) as unknown;
-      expect(await (await status()).json()).toEqual(fixture);
+      // The fixture carries an obviously fake digest (contract S4); the real one for run 'g' is pinned here.
+      const body = await (await status()).json() as Record<string, unknown>;
+      expect(body['open_set']).toBe('e2d36675dc1af86e');
+      expect({ ...body, open_set: '0000000000000abc' }).toEqual(fixture);
     });
 
     it('a recorded code outside the vocabulary is answered as error', async () => {
