@@ -29,6 +29,7 @@ let switchOn = true;
 let createAnswer: { status: number; body: unknown } = { status: 201, body: { id: 'w-new' } };
 let events: Record<string, unknown>[] = [];
 let notKept: Record<string, unknown> | null = null;
+let eventsStatus = 200;
 let runAnswer: { status: number; body: unknown } = { status: 200, body: { state: 'received' } };
 const calls: Array<{ method: string; url: string; body?: unknown }> = [];
 const before = getLocale();
@@ -51,7 +52,7 @@ beforeEach(() => {
 		if (u.includes('/workflows/library')) return json(200, { workflows: [{ id: 'wf-1', name: 'Produkte prüfen' }] });
 		if (u.endsWith('/api-profiles')) return json(200, { profiles: [{ id: 'plain', name: 'CRM', built_in_provider: null }, { id: 'shop-a', name: 'Shop A', built_in_provider: 'Shopify' }, { id: 'g', name: 'Google', built_in_provider: 'Google' }] });
 		if (u.endsWith('/triggers/webhook') && method === 'POST') return json(createAnswer.status, createAnswer.body);
-		if (u.endsWith('/events') && method === 'GET') return json(200, { events, waiting: 0, not_kept: notKept });
+		if (u.endsWith('/events') && method === 'GET') return eventsStatus === 200 ? json(200, { events, waiting: 0, not_kept: notKept }) : json(eventsStatus, { error: 'unavailable' });
 		if (u.endsWith('/run') && method === 'POST') return json(runAnswer.status, runAnswer.body);
 		return json(200, {});
 	}));
@@ -69,6 +70,7 @@ afterEach(() => {
 	viewer = 'owner';
 	switchOn = true;
 	notKept = null;
+	eventsStatus = 200;
 	createAnswer = { status: 201, body: { id: 'w-new' } };
 	events = [];
 	runAnswer = { status: 200, body: { state: 'received' } };
@@ -347,6 +349,22 @@ describe('a webhook trigger\'s row', () => {
 		q('[data-webhook-events-toggle]')!.click();
 		await settle();
 		expect(q('[data-webhook-events-empty]')?.textContent).toBe('Keine fehlgeschlagenen oder nicht ausgeführten Ereignisse in den letzten 30 Tagen.');
+		expect(q('[data-webhook-not-kept]')).toBeNull();
+	});
+
+	it('drops the line of deliveries not kept when the list could not be read again', async () => {
+		rows = [{ ...WEBHOOK_ROW, webhook: view({ waiting: 500, failed: 0 }) }];
+		notKept = { count: 12, last_at: '2026-12-31T09:30:00.000Z', limit: 500 };
+		await render();
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		expect(q('[data-webhook-not-kept]')).not.toBeNull();
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		eventsStatus = 503;
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		expect(q('[data-webhook-events-error]')).not.toBeNull();
 		expect(q('[data-webhook-not-kept]')).toBeNull();
 	});
 
