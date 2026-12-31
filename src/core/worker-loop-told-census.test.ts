@@ -122,7 +122,22 @@ describe('what a run\'s end tells a person with access who may not read its chat
       ['const get = () => this;', 1],
       ['return this;', 1],
       ['log(this);', 1],
+      // Code in a string keeps `this` and names nothing the tree reads: every eval and Function is stray.
+      ['eval(\'this["record" + "AndNotify"](task, task.title, false)\');', 1],
+      ['(0, eval)(code);', 1],
+      ['const run = eval; run(code);', 1],
+      ['new Function(\'loop\', code)(other);', 1],
+      ['Function(code)();', 1],
+      // A key not written out on a prototype reaches the member on any receiver.
+      ['C.prototype[name].call(other, task, task.title, false);', 1],
     ] as const) expect(strays(body), body).toHaveLength(n);
+    // In a static method, `this` is the class: its prototype by a key not written out is stray too.
+    expect(strays('', 'class C { static m(o: C) { this.prototype[name].call(o, task, task.title, false); } }')).toHaveLength(1);
+    // A decorator on the member's declaration can call it with arguments no counted call carries.
+    expect(strays('', 'class C { @wrap recordAndNotify(t: unknown) { return t; } }')).toHaveLength(1);
+    // Control: a property named eval, a prototype read by a written key, and an undecorated
+    // declaration are no stray.
+    expect(strays('', 'class C { recordAndNotify(t: unknown) { return t; } m() { log(other.eval, { eval: 1 }, C.prototype.m, C.prototype[\'m\'], Err.prototype); } }')).toEqual([]);
     // A field that holds `this` is stray too, as is `this` in a nested function: strict on purpose.
     expect(strays('', 'class C { self = this; m() { this.self[name](task, task.title, false); } }')).toHaveLength(1);
     expect(strays('function f() { return this; }')).toHaveLength(1);
