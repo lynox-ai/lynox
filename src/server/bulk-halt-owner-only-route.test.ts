@@ -1,7 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import ts from 'typescript';
-import { enclosingName, mentions, parseSource, printed } from '../../tests/helpers/source-calls.js';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -161,10 +159,10 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
     }
   });
 
-  // What the limit rests on: the two causes follow from the target. An unchecked write form is
-  // one only a provider has, so a local run never halts on it; a changed table is raised only where
-  // a local table is read or written. Should either change, the run's history and a mandate's push,
-  // which word the two causes apart, would say more than the target does: this fails first.
+  // What the limit rests on: the two causes follow from the target. An unchecked write form is one
+  // only a provider has, so a local run never halts on it; a changed table is a local table's (its
+  // halts: bulk-target-collection-changed.test.ts). Should either change, the run's history and a
+  // mandate's push, which word the two causes apart, would say more than the target does.
   it('halts on an unchecked write form only on a provider\'s run, never on a local one', async () => {
     const ledger = new BulkLedger(db(), null);
     for (const targetSystem of ['workspace', 'data_store'] as const) {
@@ -175,29 +173,14 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
       }).id;
       expect(ledger.writeFormUnconfirmed(id), targetSystem).toBe(false);
     }
-  });
-
-  it('raises a changed table only where a local table is read or written', () => {
-    const sites: string[] = [];
-    const root = join(import.meta.dirname, '..');
-    const files = (readdirSync(root, { recursive: true }) as string[])
-      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'));
-    // The census reads the source: one that finds none would pass for the wrong reason.
-    expect(files.length).toBeGreaterThan(100);
-    for (const file of files) {
-      const text = readFileSync(join(root, file), 'utf8');
-      if (!text.includes('targetCollectionChanged')) continue;
-      const sf = parseSource(text, file);
-      for (const node of mentions(sf, 'targetCollectionChanged')) {
-        const at = node.parent;
-        // Raised: handed to a call (`halt(…)`, `ledger.halt(…)`) or to `new BulkWriterHalt(…)`.
-        const raised = ts.isPropertyAccessExpression(at) && at.name === node && printed(at.expression, sf) === 'BULK_HALT_REASONS'
-          && (ts.isCallExpression(at.parent) || ts.isNewExpression(at.parent));
-        if (raised) sites.push(`${file} ${enclosingName(node) ?? '?'}`);
-      }
-    }
-    // A new site: check that it is a local table's, then name it here.
-    expect(sites.sort()).toEqual(['core/bulk-apply.ts bulkWriterFor', 'core/bulk-apply.ts dataStoreWriter', 'core/bulk-judge.ts runBulkJudge']);
+    // Control: a provider's run, not approved yet, does count its write form as unchecked.
+    const key = 'https://shop-a.example/products/9';
+    const ext = ledger.recordExternalPlan({
+      createdBy: await newChat(), principal: OWNER_PRINCIPAL, ownerWatching: true,
+      host: 'shop-a.example', targets: [{ key, after: { title: 'z' } }], contract: mintBulkContract('shop-a.example', [key]),
+    });
+    if (!ext.ok) throw new Error(ext.reason);
+    expect(ledger.writeFormUnconfirmed(ext.status.id)).toBe(true);
   });
 
   it('gives a model one line for both owner-only causes, so the line names neither', () => {
