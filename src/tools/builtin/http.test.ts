@@ -2172,7 +2172,7 @@ describe('httpRequestTool', () => {
           expect(promptUser).toHaveBeenCalledTimes(1);
           const asked = flattenPrompt(promptUser.mock.calls[0]![0] as PromptText);
           expect(asked).toContain('This sends or issues something and is asked every time.');
-          expect(asked).toContain('sends by mail to: "kunde@example.ch"');
+          expect(asked).toContain('bexio mails it to: "kunde@example.ch"');
         });
 
         it('sending an invoice without an address in the body is refused, and nothing is asked or sent', async () => {
@@ -2634,6 +2634,10 @@ describe('httpRequestTool', () => {
       ['two addresses', '{"recipient_email":"kunde@example.ch, andere@example.org"}'],
     ])('throws for %s', (_label, body) => {
       expect(() => send('https://api.bexio.com/2.0/kb_offer/8/send', body)).toThrow(UnknownSendTargetError);
+    });
+
+    it('a send with a query is unreadable, so the address cannot come from there', () => {
+      expect(() => send('https://api.bexio.com/2.0/kb_offer/8/send?recipient_email=andere@example.org')).toThrow(UnknownSendTargetError);
     });
 
     it('a send on a percent-encoded path needs its address too', () => {

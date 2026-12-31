@@ -136,6 +136,8 @@ async function currencyCode(read: PresetRead, path: string): Promise<string> {
 }
 
 const DOCUMENTS = { kb_invoice: 'invoice', kb_offer: 'quote' } as const;
+/** What a refused send names, by the resource of its path. */
+const DOCUMENT_OF_SEND: Readonly<Record<string, string>> = DOCUMENTS;
 const SUM_LABEL = "quantity × unit price less each position's discount, as entered; bexio applies its tax settings and rounding";
 
 function parsedBody(body: string | undefined): Record<string, unknown> | undefined {
@@ -169,15 +171,17 @@ export function bexioWriteSends(url: URL): boolean {
 /**
  * The address a bexio send mails its document to: the one address in the body's
  * `recipient_email`, as a mail target. The question and the origin check both take it from here,
- * so the two cannot name different addresses. Throws when it cannot be read: a body that is no
- * JSON object, the field missing or named more than once (in any letter case, at any depth: a
- * server may keep the first of two, or match a key without regard to case), a value that is no
- * string, or that is not exactly one plain address. bexio would then mail an address nobody was shown.
+ * so the two cannot name different addresses. Throws when it cannot be read: a URL with a query
+ * (a server may take the field from there), a body that is no JSON object, the field missing or
+ * named more than once (in any letter case, at any depth: a server may keep the first of two, or
+ * match a key without regard to case), a value that is no string, that names a stored secret
+ * (resolved only after the check, so what goes out is not what was checked), or that is not
+ * exactly one plain address. bexio would then mail an address nobody was shown.
  */
-export function bexioSendRecipient(body: string | undefined): SendTarget {
+export function bexioSendRecipient(url: URL, body: string | undefined): SendTarget {
   const unread = (): never => { throw new UnknownSendTargetError('mail address'); };
   const fields = parsedBody(body);
-  if (fields === undefined || body === undefined) return unread();
+  if (url.search !== '' || fields === undefined || body === undefined) return unread();
   let named = 0;
   for (const token of body.matchAll(JSON_STRING)) {
     const colon = /\s*:/y;
@@ -188,7 +192,7 @@ export function bexioSendRecipient(body: string | undefined): SendTarget {
   const value = fields[RECIPIENT_FIELD];
   // A list separator would name a second address; a control or format character (a bidi override,
   // a zero-width space) would show the question another address than the one bexio mails.
-  if (named !== 1 || typeof value !== 'string' || /[,;\p{Cc}\p{Cf}]/u.test(value)) return unread();
+  if (named !== 1 || typeof value !== 'string' || /[,;\p{Cc}\p{Cf}]/u.test(value) || /secret:/i.test(value)) return unread();
   return normalizeMailTarget(value) ?? unread();
 }
 
@@ -204,7 +208,18 @@ const bexio: PresetWriteContext = {
       throw new WriteContextRefused('the path is percent-encoded or its routing is ambiguous. Write it plainly');
     }
     const segments = path.split('/').filter((s) => s !== '');
-    if (segments[0] !== '2.0' || segments[1] === undefined) return null;
+    // A send mails the document to the address in its body, not to the document's contact: the
+    // question names that address, read as the origin check reads it (`bexioSendRecipient`), on
+    // every path the check counts as a send.
+    let mailsTo: string | undefined;
+    if (segments.at(-1) === 'send') {
+      try {
+        mailsTo = `bexio mails it to: ${JSON.stringify(bexioSendRecipient(url, body).value)}`;
+      } catch {
+        throw new WriteContextRefused(`the send names no single address in "${RECIPIENT_FIELD}". Name the one address to send the ${DOCUMENT_OF_SEND[segments[1] ?? ''] ?? 'document'} to`);
+      }
+    }
+    if (segments[0] !== '2.0' || segments[1] === undefined) return mailsTo ?? null;
     const resource = segments[1];
     const fields = parsedBody(body);
     if (resource === 'kb_invoice' || resource === 'kb_offer') {
@@ -229,16 +244,6 @@ const bexio: PresetWriteContext = {
       // total depends on, the recipient, the positions or the tax mode among them: the question
       // shows the document "as it is now", and what the write sets where lynox can name it.
       const edit = segments.length === 3 && method.toUpperCase() !== 'DELETE';
-      // A send mails the document to the address in its body, not to the document's contact: the
-      // question names that address, read as the origin check reads it (`bexioSendRecipient`).
-      let mailsTo: string | undefined;
-      if (segments.at(-1) === 'send') {
-        try {
-          mailsTo = bexioSendRecipient(body).value;
-        } catch {
-          throw new WriteContextRefused(`the send names no single address in "${RECIPIENT_FIELD}". Name the one address to send the ${kind} to`);
-        }
-      }
       if (edit && fields === undefined && body !== undefined && body.trim() !== '') {
         throw new WriteContextRefused(`an edit of the ${kind} whose body is not a JSON object`);
       }
@@ -254,7 +259,7 @@ const bexio: PresetWriteContext = {
       const open = resource === 'kb_invoice' ? `, open ${code} ${amount(document['total_remaining_payments'], 'open amount')}` : '';
       const now = `bexio ${kind} ${text(document['document_nr'], 'document number')}${edit ? ' as it is now' : ''} · ` +
         `recipient: ${text(document['contact_address'], 'recipient')} · total ${code} ${amount(document['total'], 'total')}${open}`;
-      if (mailsTo !== undefined) return `${now} · sends by mail to: ${JSON.stringify(mailsTo)}`;
+      if (mailsTo !== undefined) return `${now} · ${mailsTo}`;
       if (!edit) return now;
       const changes = [
         ...(newContactPath === undefined ? [] : [`recipient: ${await contactName(read, newContactPath)} (contact ${String(fields?.['contact_id'])})`]),
@@ -267,9 +272,10 @@ const bexio: PresetWriteContext = {
     }
     if (fields !== undefined && 'contact_id' in fields) {
       const contactPath = readPath('/2.0/contact/', fields['contact_id']);
-      return `bexio contact ${String(fields['contact_id'])}: ${await contactName(read, contactPath)}`;
+      const contact = `bexio contact ${String(fields['contact_id'])}: ${await contactName(read, contactPath)}`;
+      return mailsTo === undefined ? contact : `${contact} · ${mailsTo}`;
     }
-    return null;
+    return mailsTo ?? null;
   },
 };
 

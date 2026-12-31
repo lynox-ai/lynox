@@ -3476,7 +3476,7 @@ function mailedTargets(input: HttpRequestInput): SendTarget[] {
   const bexioHosts = (OAUTH_PRESETS.get('bexio')?.apiHosts ?? []).map((h) => normalizeHostName(h));
   if (host === null || !bexioHosts.includes(host) || !bexioWriteSends(url)) return [];
   const body = typeof input.body === 'string' ? (repairStrayCloseTag(input.body, input.headers ?? {})?.body ?? input.body) : undefined;
-  return [bexioSendRecipient(body)];
+  return [bexioSendRecipient(url, body)];
 }
 
 /** The headers a store read may set itself: its media type and what it accepts. */

@@ -299,7 +299,7 @@ describe('a bexio send mails the address in its body, and the question names tha
     ['a reminder', '/2.0/kb_invoice/7/kb_reminder/3/send', 'bexio invoice "RE-00042" · recipient: "Muster AG, Musterstrasse 15, 8640 Rapperswil" · total CHF 19.15, open CHF 4.15'],
   ])('%s: the question ends with the address it is mailed to, as the origin check reads it', async (_label, path, now) => {
     const { read } = account();
-    expect(await bexio.describe('POST', at(path), JSON.stringify(SEND), read)).toBe(`${now} · sends by mail to: "kunde@example.ch"`);
+    expect(await bexio.describe('POST', at(path), JSON.stringify(SEND), read)).toBe(`${now} · bexio mails it to: "kunde@example.ch"`);
   });
 
   it('a send without a readable address is refused before anything is read', async () => {
@@ -310,7 +310,28 @@ describe('a bexio send mails the address in its body, and the question names tha
   });
 
   it('reads the one address the body names', () => {
-    expect(bexioSendRecipient(JSON.stringify(SEND))).toEqual({ kind: 'mail', value: 'kunde@example.ch' });
+    expect(bexioSendRecipient(at('/2.0/kb_offer/8/send'), JSON.stringify(SEND))).toEqual({ kind: 'mail', value: 'kunde@example.ch' });
+  });
+
+  it('a send on another path names the address on its own, and reads nothing', async () => {
+    const { read, reads } = account();
+    expect(await bexio.describe('POST', at('/3.0/anything/9/send'), JSON.stringify(SEND), read)).toBe('bexio mails it to: "kunde@example.ch"');
+    expect(reads).toEqual([]);
+  });
+
+  it('a send on another resource of version 2.0 names the address, beside the contact it names', async () => {
+    const { read } = account();
+    expect(await bexio.describe('POST', at('/2.0/other/9/send'), JSON.stringify(SEND), read)).toBe('bexio mails it to: "kunde@example.ch"');
+    expect(await bexio.describe('POST', at('/2.0/other/9/send'), JSON.stringify({ ...SEND, contact_id: 17 }), read))
+      .toBe('bexio contact 17: "Muster AG" · bexio mails it to: "kunde@example.ch"');
+  });
+
+  it.each([
+    ['the field', '?recipient_email=andere@example.org'],
+    ['the field in other letters', '?Recipient_Email=andere@example.org'],
+    ['any other key', '?x=1'],
+  ])('throws for a query that names %s: a server may take the address from there', (_label, query) => {
+    expect(() => bexioSendRecipient(at(`/2.0/kb_offer/8/send${query}`), JSON.stringify(SEND))).toThrow(UnknownSendTargetError);
   });
 
   it.each([
@@ -323,6 +344,10 @@ describe('a bexio send mails the address in its body, and the question names tha
     ['two addresses separated by a comma', '{"recipient_email":"kunde@example.ch, andere@example.org"}'],
     ['two addresses separated by a semicolon', '{"recipient_email":"kunde@example.ch;andere@example.org"}'],
     ['something that is no address', '{"recipient_email":"kunde"}'],
+    ['a comma in the part before the @', '{"recipient_email":"a,b@example.ch"}'],
+    ['a semicolon in the part before the @', '{"recipient_email":"a;b@example.ch"}'],
+    ['a stored secret, resolved only after the check', '{"recipient_email":"secret:KEY@example.ch"}'],
+    ['a stored secret in other letters', '{"recipient_email":"x.SECRET:key@example.ch"}'],
     ['an address with a bidi override', '{"recipient_email":"kunde\\u202e@example.ch"}'],
     ['an address with a zero-width space', '{"recipient_email":"kun\\u200bde@example.ch"}'],
     ['an address with a line break', '{"recipient_email":"kunde@example.ch\\n"}'],
@@ -331,7 +356,7 @@ describe('a bexio send mails the address in its body, and the question names tha
     ['the field named twice, once escaped', '{"recipient_email":"kunde@example.ch","recipient\\u005femail":"andere@example.org"}'],
     ['the field named once more further down', '{"recipient_email":"kunde@example.ch","copy":{"recipient_email":"andere@example.org"}}'],
   ])('throws for %s, so the call is refused unasked', (_label, body) => {
-    expect(() => bexioSendRecipient(body)).toThrow(UnknownSendTargetError);
+    expect(() => bexioSendRecipient(at('/2.0/kb_offer/8/send'), body)).toThrow(UnknownSendTargetError);
   });
 
   it.each([
