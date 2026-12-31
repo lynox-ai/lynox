@@ -12,7 +12,8 @@
  *    Retry-After, its body unread. Reading has a deadline, so a sender that trickles gives its
  *    reservation back.
  * 3. The verifier checks the raw bytes. Nothing is stored before it passes.
- * 4. The verified delivery is recorded in `inbound_events`; recording is the 200.
+ * 4. The verified delivery is recorded in `inbound_events`; recording is the 200. Over the
+ *    trigger's cap of waiting events it is only counted (`webhook_overflow`), and still answered 200.
  *
  * Every refusal answers the same status and body, whether the token is unknown, the trigger is
  * switched off, the body is too large or the signature is wrong. Equal timing is not promised:
@@ -91,7 +92,7 @@ const EVIDENCE_MAX_CHARS = 256;
 
 /** The reason a verified delivery from another shop is recorded with. */
 export const SHOP_MISMATCH_REASON = 'The delivery names another shop than the trigger\'s connection.';
-/** How many events a trigger holds waiting to run before a new one is dropped. */
+/** How many events a trigger holds waiting to run before a new one is only counted, not kept. */
 export const MAX_WAITING_EVENTS = 500;
 export const QUEUE_FULL_REASON = `The trigger already had ${String(MAX_WAITING_EVENTS)} events waiting to run, so this one was not kept.`;
 

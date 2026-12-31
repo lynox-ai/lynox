@@ -1,7 +1,7 @@
 /**
  * The ledger of verified inbound webhook deliveries (`inbound_events`, engine.db v47).
  *
- * Recording is what the receiver's 200 means: the insert either adds a row (a new event) or
+ * Under the trigger's cap of waiting events, recording is what the receiver's 200 means: the insert either adds a row (a new event) or
  * meets the unique `dedup_key` (a delivery whose signed content is already here, which starts
  * nothing). The key is unique per instance, not per trigger, because one provider secret
  * verifies at every trigger of that provider: a body recorded at one trigger is a duplicate at

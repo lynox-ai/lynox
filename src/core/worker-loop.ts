@@ -2788,7 +2788,8 @@ export class WorkerLoop {
    * feature switch; then it does not read the table.
    *
    * Per trigger, in this order (the due loop's order):
-   *   1. Its dropped events are reported to the owner, each once.
+   *   1. Its dropped events, and the count of deliveries not kept over its cap, are reported to the
+   *      owner, each once.
    *   2. A run of it in this process → nothing more now.
    *   3. Checked live before anything is reserved: a trigger `findAcceptingWebhook` no longer
    *      returns, or that is gone, has all its waiting events dropped; otherwise its oldest
