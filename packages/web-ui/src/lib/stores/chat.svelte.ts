@@ -28,6 +28,7 @@ import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody,
 import { setContext, clearContext } from './context-panel.svelte.js';
 import { loadThreads, getRunStatus } from './threads.svelte.js';
 import { addToast } from './toast.svelte.js';
+import { blockedToastText } from './blocked-toast.js';
 import { privateToggleFailure, privateToggleNoAnswer, privateToggleOutcomeUnknown } from './private-toggle.js';
 import { containedPrefill } from './contained-way-out.js';
 import { closedCodeOf, closedDraftAllowed, closedSentenceKey, draftOfAnswer, isConsentCard, type ClosedCode } from './closed-question.js';
@@ -1596,6 +1597,8 @@ async function readErrorBody(res: Response): Promise<string> {
 /** The bounded body of each error answer, read once: the checks on one answer (the review codes,
  *  the restart code, the error text) share it instead of each waiting out a body of their own. */
 const errorBodies = new WeakMap<Response, Promise<string>>();
+/** The reason of a `run_blocked` warning, held until the run's `done` says where it shows. */
+const blockedToastDetail = new WeakMap<ChatMessage, string>();
 function errorBodyOf(res: Response): Promise<string> {
 	let body = errorBodies.get(res);
 	if (!body) {
@@ -3860,9 +3863,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			} else if (code === 'run_blocked') {
 				// A run the engine fail-closed before the LLM (stale managed-credit
 				// status, budget reached). 'info' not 'error' — it's transient and
-				// recoverable; the inline done.result render carries the full reason.
-				const detail = String(data['detail'] ?? '').slice(0, 200);
-				addToast(detail ? `${t('chat.run_blocked')}: ${detail}` : t('chat.run_blocked'), 'info', 8000);
+				// recoverable. Raised at `done`, which says whether the chat's note carries the
+				// reason: then the toast only points there.
+				blockedToastDetail.set(msg, String(data['detail'] ?? ''));
 			}
 			break;
 		}
@@ -3905,6 +3908,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// so the `!msg.content` guard prevents a duplicate render.
 			const streamedText = msg.blocks?.some(b => b.type === 'text' && b.text) ?? false;
 			const result = typeof data['result'] === 'string' ? data['result'] : '';
+			let blockNoteShown = false;
 			if (!msg.content && !streamedText && result.trim() && msg.note?.code !== 'hold_exhausted') {
 				msg.content = result;
 				// The engine says when the result is its own sentence, not the model's (`notice`):
@@ -3913,7 +3917,16 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				msg.blocks = [notice === undefined
 					? { type: 'text', text: result }
 					: noticeBlock(notice, result, parseBudgetNoteRef(data['budget']))];
-				if (notice === 'run_blocked') learnBudgetAudience();
+				if (notice === 'run_blocked') {
+					learnBudgetAudience();
+					blockNoteShown = true;
+				}
+			}
+			// The toast of a blocked run: a pointer to the note when the note says why, else the reason.
+			const blockedDetail = blockedToastDetail.get(msg);
+			if (blockedDetail !== undefined) {
+				blockedToastDetail.delete(msg);
+				addToast(blockedToastText(blockedDetail, blockNoteShown), 'info', 8000);
 			}
 			// Budget threshold check — usage dashboard Phase 4. Dynamic import
 			// keeps the alerts code out of the initial chat-store bundle for
