@@ -41,12 +41,36 @@
 		 *  with a line saying so. A document is then a placeholder (`loading`, `reload`) or code
 		 *  (`code`, `history`), never framed. */
 		framesHeld?: 'loading' | 'reload' | 'code' | 'history' | false;
+		/** The chat this renders in, named when a card opened large or a diagram is saved from it: the
+		 *  engine stamps the save from a chat that read a store as that chat's, so it stays apart and
+		 *  shows its documents as code in the gallery. Left out where the text is not a chat's. */
+		sourceThreadId?: string | null;
 		/** Which links and images may stay (`checkLinks`). Required: model text passes the set of its
 		 *  conversation, empty when there is none; only a mail body in the Inbox passes `foreign`. */
 		links: LinkPolicy;
 	}
 
-	let { content, streaming = false, containedChat = false, stamped = false, framesHeld = false, links }: Props = $props();
+	let { content, streaming = false, containedChat = false, stamped = false, framesHeld = false, sourceThreadId = null, links }: Props = $props();
+
+	/** The chat a save from this view comes from, as the save request names it (`sourceThreadId`). */
+	function sourceOf(): { source_thread_id?: string } {
+		return sourceThreadId ? { source_thread_id: sourceThreadId } : {};
+	}
+
+	/** Whether a save from this view is held: text that may hold data read through a store
+	 *  connection (a stamped report, a contained chat, a held answer such as a run's in the history)
+	 *  with no chat to stamp the save as that chat's. The engine cannot tell where such a save comes
+	 *  from and would keep it clean, so nothing is saved and the toast says why; for a data card
+	 *  (`container` with a file) it adds that the card copies its data. */
+	function saveHeld(container?: HTMLElement): boolean {
+		if (sourceThreadId) return false;
+		if (stamped || containedChat || framesHeld !== false) {
+			const dataCard = container?.dataset['raw'] !== undefined;
+			addToast(t('artifacts.save_held_unstamped') + (dataCard ? ` ${t('artifacts.save_held_copy_data')}` : ''), 'error');
+			return true;
+		}
+		return false;
+	}
 
 	let highlightedHtml = $state('');
 
@@ -407,9 +431,10 @@
 		if (hit.kind === 'mermaid-save') {
 			const encoded = hit.button.dataset['content'] ?? '';
 			const mermaidCode = decodeURIComponent(escape(atob(encoded)));
+			if (saveHeld()) return;
 			const title = prompt('Titel für dieses Diagramm:', 'Diagramm') ?? 'Diagramm';
 			// The save never rejects; both outcomes are said, the placeholder refusal with its reason.
-			void trySaveArtifact({ title, content: mermaidCode, type: 'mermaid' }).then(result => {
+			void trySaveArtifact({ title, content: mermaidCode, type: 'mermaid', ...sourceOf() }).then(result => {
 				if (result.artifact) addToast(t('artifacts.saved'), 'success');
 				else addToast(saveFailureText(result, t('common.save_failed')), 'error');
 			});
@@ -452,6 +477,7 @@
 	async function handleOpenBig(container: HTMLElement) {
 		const existingId = container.dataset['artifactId'];
 		if (existingId) { await goto(`/app/artifacts?id=${encodeURIComponent(existingId)}`); return; }
+		if (saveHeld(container)) return;
 		const title = container.dataset['title'] ?? 'Artifact';
 		const type = (container.dataset['artifactType'] ?? 'html') as
 			'html' | 'svg' | 'markdown' | 'mermaid' | 'csv' | 'tsv' | 'json' | 'text';
@@ -459,7 +485,7 @@
 			? decodeDataMd(container)
 			: decodeB64(container.dataset['raw'] ?? container.dataset['html'] ?? '');
 		if (!content) { addToast('Open failed', 'error'); return; }
-		const result = await trySaveArtifact({ title, content, type });
+		const result = await trySaveArtifact({ title, content, type, ...sourceOf() });
 		// The placeholder refusal is said as such; every other failure keeps the general text.
 		if (!result.artifact) { addToast(saveFailureText(result, 'Open failed'), 'error'); return; }
 		await goto(`/app/artifacts?id=${encodeURIComponent(result.artifact.id)}`);

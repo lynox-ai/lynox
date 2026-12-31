@@ -3429,7 +3429,7 @@
 										aria-label={t('chat.ai_generated_aria')}
 									>{t('chat.ai_generated_badge')}</span>
 								{/if}
-								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
+								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} sourceThreadId={currentSessionId} />
 						{/if}
 						{/each}
 						<!-- One footer per logical reply, not per text-block. A single
@@ -3466,12 +3466,12 @@
 									<!-- Artifact card (the only non-prose text group here) the
 									     pre-blocks path used to drop. Prose (=== msg.content)
 									     renders once below, so it's skipped here. -->
-									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
+									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} sourceThreadId={currentSessionId} />
 								{/if}
 							{/each}
 							{#if msg.content}
 								{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
-								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
+								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} sourceThreadId={currentSessionId} />
 								{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 							{/if}
 						{/if}

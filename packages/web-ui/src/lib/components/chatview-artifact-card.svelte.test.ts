@@ -24,10 +24,12 @@ vi.mock('$app/navigation', () => ({
 // The real renderer does not parse in this project's transform; the card is a ```artifact fence
 // handed to it as content, which is all these tests read.
 vi.mock('./MarkdownRenderer.svelte', () => ({
-	default: (anchor: Comment, props: { content: string }) => {
+	default: (anchor: Comment, props: { content: string; sourceThreadId?: string | null }) => {
 		const el = document.createElement('div');
 		el.className = 'md-probe';
 		el.textContent = props.content;
+		// The chat a save from the renderer names (a card opened large, a diagram saved).
+		el.dataset['source'] = String(props.sourceThreadId ?? '');
 		anchor.before(el);
 	},
 }));
@@ -107,6 +109,34 @@ describe('ChatView draws an artifact_save card only for a save whose result arri
 		const cards = await renderSave({ result: 'Saved artifact "Pitch" (id: ab12cd34, v1).' });
 		expect(cards).toHaveLength(1);
 		expect(cards[0]).toContain('```artifact');
+	});
+
+	it('hands the renderer the chat it shows, so a save from a card names it', async () => {
+		const cards = await renderSave({ result: 'Saved artifact "Pitch" (id: ab12cd34, v1).' });
+		expect(cards).toHaveLength(1);
+		const probes = [...target.querySelectorAll<HTMLElement>('.md-probe')].filter((el) => (el.textContent ?? '').includes(DOC));
+		expect(probes.map((el) => el.dataset['source'])).toEqual(['t1']);
+	});
+
+	it('hands the renderer the chat it shows for an answer reopened without blocks, too', async () => {
+		const ANSWER = 'A diagram reopened from the thread.';
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+			const url = String(input);
+			if (url.endsWith('/sessions')) return json({ sessionId: 't9' });
+			if (url.endsWith('/threads/t9')) return json({ thread: null });
+			if (url.endsWith('/threads/t9/messages')) return json({ messages: [{ role: 'user', content: 'draw it' }, { role: 'assistant', content: ANSWER }] });
+			if (url.endsWith('/runs/active')) return json({ runs: [] });
+			if (url.endsWith('/artifacts')) return json({ artifacts: [] });
+			return json({});
+		}));
+		await store.resumeThread('t9');
+		await settle();
+		const { default: ChatView } = await import('./ChatView.svelte');
+		component = svelte.mount(ChatView, { target });
+		svelte.flushSync();
+		await settle();
+		const probes = [...target.querySelectorAll<HTMLElement>('.md-probe')].filter((el) => el.textContent === ANSWER);
+		expect(probes.map((el) => el.dataset['source'])).toEqual(['t9']);
 	});
 
 	it('draws no card when the result never arrived and the end of the run swept the call to done', async () => {
