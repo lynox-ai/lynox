@@ -6158,9 +6158,14 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     };
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm, ...grantForm }); } catch { /* the refusal stands */ }
+      // Only where the refusal is for the host alone: one for the data the address carries, a carried
+      // value or a failed lookup is not lifted by releasing the connection.
+      const plainRefusal = !saving && !carried && data === null && !lookupFailed;
+      const saved = plainRefusal ? this._savedButNotKnown(asRead, shownTargets) : false;
+      const releasable = saved === 'allowable' || saved === 'releasable' ? { releasable: true as const } : {};
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm, ...grantForm, ...releasable }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : data !== null ? (dataInHeaders ? originHeaderDataUnattended(shown) : originDataUnattended(shown)) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets), this._guardedNamed(noun, saving, foreign)));
+      return refuse(carried ? originCarriedUnattended(shown) : data !== null ? (dataInHeaders ? originHeaderDataUnattended(shown) : originDataUnattended(shown)) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, saved, this._guardedNamed(noun, saving, foreign)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.

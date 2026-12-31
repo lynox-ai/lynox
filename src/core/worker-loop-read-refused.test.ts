@@ -41,6 +41,8 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const PAST = '2026-01-01T09:00:00.000Z';
 const HOST = 'source.example.net';
 const page = (...values: string[]): OriginRefusal => ({ targets: { values, unreadable: false }, noun: 'page', origin: { kind: 'readContent' } });
+/** A page on a saved API connection the owner can release, as the agent marks it in the owner's run. */
+const saved = (...values: string[]): OriginRefusal => ({ ...page(...values), releasable: true });
 const mail: OriginRefusal = { targets: { values: ['x@other.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
 const refusedRun = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   ok: true, status: 'failed', runId: 'run-1', error: STEP_READ_REFUSED_ERROR,
@@ -133,9 +135,9 @@ describe('a scheduled workflow whose step was refused a page', () => {
     expect(row['next_run_at']).not.toBe(PAST);
     const chat = t.chat();
     const n = WORKER_NOTICES[lang];
-    for (const part of n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true, release: true }).split('\n\n')) expect(chat).toContain(part);
-    // The owner's own run of the owner's workflow names the release of a saved connection.
-    expect(chat).toContain(lang === 'de' ? '„Lesen ohne Rückfrage erlauben“ freigeben' : '“Allow reading without asking”. Later runs');
+    for (const part of n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true }).split('\n\n')) expect(chat).toContain(part);
+    // A web page: no release of a saved connection, as none applies.
+    expect(chat).not.toMatch(/Allow reading without asking|Lesen ohne Rückfrage erlauben|or lynox may read it|oder lynox sie lesen darf/);
     expect(chat).toContain(n.workflowReadRefusedReply('').slice(0, 40));
     expect(chat).not.toContain(n.workflowReply('').slice(0, 25));
     expect(t.pushed).toHaveLength(1);
@@ -217,7 +219,7 @@ describe('what the report promises', () => {
   };
   it.each(['en', 'de'] as const)('no question for a workflow another person made: it runs for them in the chat too (%s)', async (lang) => {
     const t = boot({ byMandate: true, lang });
-    await t.run(refusedRun());
+    await t.run(refusedRun({ originRefusals: [saved(HOST)] }));
     const body = (JSON.parse(t.chat()) as Array<{ content_json: string }>).map((m) => m.content_json).join('\n');
     expect(body).toContain(NOT_ASKED[lang]);
     expect(t.pushed[0]!.body).toBe(lang === 'de'
@@ -236,7 +238,7 @@ describe('what the report promises', () => {
   // and a release would let their runs read without asking too.
   it('names no release of a saved connection in a run a person with access started by hand', async () => {
     const t = boot();
-    await t.byMember(refusedRun());
+    await t.byMember(refusedRun({ originRefusals: [saved(HOST)] }));
     expect(t.row()['last_run_status']).toBe('failed');
     expect(t.chat()).toContain('A step did not read a page.');
     expect(t.chat()).not.toMatch(/Allow reading without asking|or lynox may read it/);
@@ -244,13 +246,34 @@ describe('what the report promises', () => {
 
   it('CONTROL: names it when the owner starts the same run by hand', async () => {
     const t = boot();
-    await t.byHand(refusedRun());
+    await t.byHand(refusedRun({ originRefusals: [saved(HOST)] }));
     expect(t.chat()).toContain('“Allow reading without asking”. Later runs');
+  });
+
+  // Only where every refused page is a saved connection the owner can release does the notice name it.
+  it.each(['en', 'de'] as const)('names the release of one saved connection where the page was on it (%s)', async (lang) => {
+    const t = boot({ lang });
+    await t.run(refusedRun({ originRefusals: [saved(HOST)] }));
+    for (const part of WORKER_NOTICES[lang].workflowReadRefused({ only: true, scheduled: true, chatAsks: true, release: 'one' }).split('\n\n')) expect(t.chat()).toContain(part);
+    expect(t.chat()).toContain(lang === 'de' ? 'Der Schritt liest über eine gespeicherte API-Verbindung' : 'The step reads through a saved API connection you set up.');
+  });
+
+  it('names the release in the plural where the pages were on two saved connections', async () => {
+    const t = boot();
+    await t.run(refusedRun({ originRefusals: [saved(HOST), saved('api.other.example')] }));
+    expect(t.chat()).toContain('The step reads through saved API connections you set up. You can release them');
+  });
+
+  it('names no release where one refused page is on a saved connection and another is a web page', async () => {
+    const t = boot();
+    await t.run(refusedRun({ originRefusals: [saved(HOST), page('news.other.example')] }));
+    expect(t.chat()).toContain('A step did not read a page.');
+    expect(t.chat()).not.toMatch(/Allow reading without asking|or lynox may read it/);
   });
 
   it('CONTROL: a question in the chat for the owner\'s workflow on another person\'s schedule', async () => {
     const t = boot({ mandate: true });
-    await t.run(refusedRun());
+    await t.run(refusedRun({ originRefusals: [saved(HOST)] }));
     expect(t.chat()).toContain(IN_CHAT);
     // But no release of a saved connection: it would let that person's scheduled runs read without asking.
     expect(t.chat()).not.toMatch(/Allow reading without asking|or lynox may read it/);

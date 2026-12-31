@@ -122,7 +122,7 @@ export function failureAccount(run: FailedRun, notices: WorkerNotices, positionO
  *  writes to read, and the ids the reply needs (`ref`). */
 export function failedRunBody(
   notices: WorkerNotices,
-  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined; refused?: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: boolean } | undefined; held?: { readonly only: boolean; readonly limitStopped?: true } | undefined },
+  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined; refused?: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: 'one' | 'many' } | undefined; held?: { readonly only: boolean; readonly limitStopped?: true } | undefined },
 ): string {
   const failure = failureAccount(at.run, notices, at.positionOf);
   // A held overwrite is the cause where no page was refused (`overwrite_held`); where it is all the run
