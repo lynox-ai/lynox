@@ -13,6 +13,7 @@ function answer(message: unknown): void {
 	else process.exit(0);
 }
 
+// run-group-starter: this is the reader's own short-lived process, with no run group in it.
 process.once('disconnect', () => { process.exit(0); });
 
 process.once('message', (raw: unknown) => {

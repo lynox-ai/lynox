@@ -238,6 +238,7 @@ async function takeReaderSlot(): Promise<void> {
 	if (slotWaiters.length >= DOCUMENT_READER.maxWaiters) throw new DocumentBusyError();
 	await new Promise<void>((resolve, reject) => {
 		const take = (): void => { clearTimeout(timer); resolve(); };
+		// run-group-starter: cleared when the place comes free, and it ends within slotWaitMs either way.
 		const timer = setTimeout(() => {
 			const at = slotWaiters.indexOf(take);
 			if (at >= 0) slotWaiters.splice(at, 1);
@@ -327,6 +328,7 @@ function readInChild(format: ExtractableFormat, buf: Buffer): Promise<DocumentEx
 			if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
 			settle();
 		};
+		// run-group-starter: the timer, the poll and the child's listeners below all end in finish(), with this read.
 		const timer = setTimeout(() => { finish(() => { reject(limit()); }); }, DOCUMENT_READER.timeoutMs);
 		const poll = process.platform === 'linux'
 			? setInterval(() => {
@@ -334,17 +336,20 @@ function readInChild(format: ExtractableFormat, buf: Buffer): Promise<DocumentEx
 				if (rss !== null && rss > DOCUMENT_READER.rssMaxBytes) finish(() => { reject(limit()); });
 			}, DOCUMENT_READER.rssPollMs)
 			: undefined;
+		// run-group-starter: a once-listener on this read's own child, which is killed in finish().
 		child.once('message', (raw: unknown) => {
 			const result = resultOf(raw, format);
 			finish(() => { if (result instanceof DocumentExtractError) reject(result); else resolve(result); });
 		});
 		// 'close', not 'exit': it comes after the IPC channel has delivered every message, where 'exit'
 		// can come while the end of a long answer is still in it.
+		// run-group-starter: a once-listener on this read's own child.
 		child.once('close', (_code, signal) => {
 			// A heap past its limit aborts the child (V8 calls abort(): SIGABRT); other early ends are unreadable files.
 			const overHeap = signal === 'SIGABRT';
 			finish(() => { reject(overHeap ? limit() : new DocumentExtractError(format, 'the document reader ended without an answer')); });
 		});
+		// run-group-starter: a once-listener on this read's own child.
 		child.once('error', () => {
 			finish(() => { reject(new DocumentExtractError(format, 'the document reader could not start')); });
 		});
