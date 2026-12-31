@@ -67,10 +67,10 @@ describe('the routes over the profile files from before engine.db (real engine)'
   };
   const importState = (): string | undefined => (db().prepare('SELECT state FROM api_flat_import WHERE id = 1').get() as { state: string } | undefined)?.state;
   /** A store erasure row in the state given. */
-  const run = (id: string, o: { state: 'running' | 'failed'; failedStep?: string | null; markedAt: string; filesPending?: boolean; released?: boolean }): void => {
+  const run = (id: string, o: { state: 'running' | 'failed'; failedStep?: string | null; markedAt: string; filesPending?: boolean; released?: boolean; conn?: string }): void => {
     db().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, sinks_json, deadline)
       VALUES (?, 'api', ?, 'owner_remove', 'vault_purged', 6, ?, ?, ?, ?, ?, '2027-01-30T00:00:00.000Z')`).run(
-      id, `conn-${id}`, o.state, o.failedStep ?? null, o.markedAt, o.released === true ? '2026-12-20T00:00:00.000Z' : null,
+      id, o.conn ?? `conn-${id}`, o.state, o.failedStep ?? null, o.markedAt, o.released === true ? '2026-12-20T00:00:00.000Z' : null,
       o.filesPending === true ? JSON.stringify({ 'flat-files': { state: 'pending', count: 1, code: 'unrecognised' } }) : '{}',
     );
   };
@@ -231,7 +231,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const res = await status();
       expect(res.status).toBe(200);
       const text = await res.text();
-      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', left_count: 0, left_code: null });
+      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', open_set: '4e7988b29bbe4fd3', left_count: 0, left_code: null });
       expect(text).not.toMatch(/conn-|r1|r2|r3|127\.0\.0\.1|localhost/);
     });
 
@@ -245,10 +245,50 @@ describe('the routes over the profile files from before engine.db (real engine)'
 
     it('only a run failed at the vault: not held, one open, from its day; a released run is not open', async () => {
       run('v', { state: 'failed', failedStep: 'vault', markedAt: '2026-12-05T12:00:00.000Z' });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', open_set: '0777dafc1646c543', left_count: 0, left_code: null });
       db().prepare('DELETE FROM containment_erasures').run();
       run('done', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T12:00:00.000Z', released: true });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, open_set: null, left_count: 0, left_code: null });
+    });
+
+    it('open_set stays for the same open runs and changes when a run is replaced on the same day, opens or ends', async () => {
+      const set = async (): Promise<unknown> => ((await (await status()).json()) as Record<string, unknown>)['open_set'];
+      run('old', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T09:00:00.000Z' });
+      const first = await set();
+      expect(first).toMatch(/^[0-9a-f]{16}$/);
+      expect(await set()).toBe(first);
+      // Replaced on the same day: count and day stay, the set does not.
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('new', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T11:00:00.000Z' });
+      expect(await (await status()).json()).toMatchObject({ runs: 1, open_runs: 1, open_since: '2026-12-05' });
+      const replaced = await set();
+      expect(replaced).toMatch(/^[0-9a-f]{16}$/);
+      expect(replaced).not.toBe(first);
+      // A second run opens, then ends: the set changes and comes back to the one run's.
+      run('more', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      const two = await set();
+      expect(two).not.toBe(replaced);
+      db().prepare("UPDATE containment_erasures SET released_at = '2026-12-05T13:00:00.000Z' WHERE id = 'more'").run();
+      expect(await set()).toBe(replaced);
+      // Ids that only differ in how they split are different sets.
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      run('bc', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      const split1 = await set();
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('ab', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      run('c', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
+      expect(await set()).not.toBe(split1);
+      // The same runs marked in another order are the same set, digested in id order: the
+      // connections sort the other way, so neither insertion order nor an index over them decides.
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-a' });
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-z' });
+      expect(await set()).toBe('06e18e12a487625d');
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-z' });
+      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-a' });
+      expect(await set()).toBe('06e18e12a487625d');
     });
 
     it('a read that fails answers 503, never zeros', async () => {
@@ -314,7 +354,10 @@ describe('the routes over the profile files from before engine.db (real engine)'
       setImport('done');
       db().prepare("UPDATE api_flat_import SET left_count = 1, left_code = 'unrecognised' WHERE id = 1").run();
       const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'contract', 'fixtures', 'store-erasure-files-status.json'), 'utf8')) as unknown;
-      expect(await (await status()).json()).toEqual(fixture);
+      // The fixture carries an obviously fake digest (contract S4); the real one for run 'g' is pinned here.
+      const body = await (await status()).json() as Record<string, unknown>;
+      expect(body['open_set']).toBe('e2d36675dc1af86e');
+      expect({ ...body, open_set: '0000000000000abc' }).toEqual(fixture);
     });
 
     it('a recorded code outside the vocabulary is answered as error', async () => {
@@ -332,7 +375,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const contract = readFileSync(join(import.meta.dirname, '..', 'contract', 'http.ts'), 'utf8');
       const iface = /export interface StoreErasureFilesStatus \{([\s\S]*?)\n\}/.exec(contract)![1]!;
       const fields = [...iface.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]!);
-      expect(fields.length).toBe(7);
+      expect(fields.length).toBe(8);
       for (const f of fields) expect(keys).not.toContain(f);
       expect(keys.filter((k) => /erasure|flat|apis|left_/i.test(k))).toEqual([]);
     });

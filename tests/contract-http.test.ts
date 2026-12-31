@@ -59,9 +59,9 @@ const OBVIOUSLY_FAKE: RegExp[] = [
   /^\d{4}-01-01$/,                   // UTC days, the first of a year
   /^(?:ok|hosted|managed|managed_pro|managed_max|balanced|deep|fast|stripe-billing|openai|balance|none|unfunded|mandate|on|env|malformed|fallback|turn_in_progress|turn_already_ran|turn_unknown|turn_stopped|unrecognised|0|1)$/, // contract literals (vocab + shapes + http)
 ];
-// A 40-hex SHA is fake iff it is blatantly low-entropy: ≤4 distinct chars.
+// A 40-hex SHA, or a 16-hex digest, is fake iff it is blatantly low-entropy: ≤4 distinct chars.
 function isObviouslyFakeSha(s: string): boolean {
-  return /^[0-9a-f]{40}$/.test(s) && new Set(s).size <= 4;
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{16})$/.test(s) && new Set(s).size <= 4;
 }
 
 function stringLeaves(value: unknown, path: string, out: Array<{ path: string; value: string }>): void {
