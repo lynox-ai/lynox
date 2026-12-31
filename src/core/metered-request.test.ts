@@ -5,7 +5,7 @@ import type { SessionCounters } from '../types/index.js';
 import { fireBeforeRunGate, reportMeteredCost, debitInRunHelperCost } from './metered-request.js';
 import { openRunGroup } from './run-group.js';
 import { RunAdmissionRefusedError, SINGLE_CALL_WORST_CASE_CENTS } from './run-admission.js';
-import { configurePersistentBudget, resetPersistentBudget } from './session-budget.js';
+import { budgetRefusal, checkPersistentBudget, configurePersistentBudget, resetPersistentBudget } from './session-budget.js';
 
 function makeCounters(): SessionCounters {
   return {
@@ -132,6 +132,34 @@ describe('fireBeforeRunGate — the instance\'s spending caps', () => {
     const passed = await fireBeforeRunGate(null, 'fast');
     expect(passed.blockedReason).toBeNull();
     expect(passed.capReached).toBeNull();
+  });
+
+  it('says a reached cap in the language the caller names, and changes nothing else', async () => {
+    configurePersistentBudget({ costProvider: spentToday(5), dailyCapUSD: 5, monthlyCapUSD: 500 });
+    const check = checkPersistentBudget();
+    const de = await fireBeforeRunGate(null, 'fast', { language: 'de' });
+    expect(de.blockedReason).toBe('Tagesbudget von $5.00 erreicht, heute $5.00.');
+    expect(de.blockedReason).toBe(budgetRefusal(check, 'de'));
+    expect(de.capReached).toBe('daily');
+    expect(de.refusedWithinBalance).toBe(false);
+    const en = await fireBeforeRunGate(null, 'fast', { language: 'en' });
+    expect(en.blockedReason).toBe('Daily budget of $5.00 reached, today $5.00.');
+    expect(en.blockedReason).toBe(budgetRefusal(check, 'en'));
+    // The check's own reason, which the server log keeps, stays English.
+    expect(check.reason).toBe('Daily budget of $5.00 reached, today $5.00.');
+  });
+
+  it('says a cap it cannot check in the caller\'s language, with nothing from the log but the fixed sentence', async () => {
+    // A cap set and no recorded spend to hold it against: the history did not open.
+    configurePersistentBudget({ dailyCapUSD: 5 });
+    const check = checkPersistentBudget();
+    expect(check.cap).toBe('unknown');
+    const de = await fireBeforeRunGate(null, 'fast', { language: 'de' });
+    expect(de.blockedReason).toBe(budgetRefusal(check, 'de'));
+    expect(de.blockedReason).toContain('Die Verlaufsdatenbank (history.db) hat sich beim Start nicht geöffnet');
+    expect(de.capReached).toBe('unknown');
+    const en = await fireBeforeRunGate(null, 'fast', { language: 'en' });
+    expect(en.blockedReason).toBe(check.reason);
   });
 
   it('under the caps the hooks still decide, and a hook block is not the cap', async () => {
