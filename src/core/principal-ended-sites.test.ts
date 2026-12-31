@@ -276,6 +276,9 @@ const NOT_A_GRANT: Readonly<Record<string, string>> = {
   'src/core/bulk-ledger.ts · deadReads · triggers.isLive': 'whether a preview trigger still fires',
   'src/core/workspace-rel.ts · workspaceBase · isLive': 'whether a workspace anchor is still open',
   'src/core/workspace-rel.ts · sidecarBase · isLive': 'whether a workspace anchor is still open',
+  // Whether engine.db holds a connection id, so a pre-engine.db profile file is a copy: the cleanup
+  // deletes on it, and no access is granted or refused from it.
+  'src/core/flat-file-cleanup.ts · isLive · store?.isLive': 'whether engine.db holds a connection id, to judge a leftover profile file a copy: no decision on access',
   // These three each let one call through, by function and call text: a second `ends.endRow` call in
   // the same function fails as `twice`, another receiver or `endOf` as unnamed. A grant decision there
   // (`#gatePause` sits right before `if (ended)`) asks through a gate, never here.

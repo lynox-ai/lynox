@@ -32,7 +32,12 @@ vi.mock('node:fs', async (importOriginal) => {
     seams.writeFile?.(String(args[0]));
     return real.writeFileSync(...args);
   }) as typeof real.writeFileSync;
-  return { ...real, default: { ...real, readdirSync, readFileSync, writeFileSync }, readdirSync, readFileSync, writeFileSync };
+  // A profile file is read through `openSync` (`readFlatEntry`): the read seam refuses its open.
+  const openSync = ((...args: Parameters<typeof real.openSync>) => {
+    seams.readFile?.(String(args[0]));
+    return real.openSync(...args);
+  }) as typeof real.openSync;
+  return { ...real, default: { ...real, readdirSync, readFileSync, writeFileSync, openSync }, readdirSync, readFileSync, writeFileSync, openSync };
 });
 
 vi.mock('node:dns/promises', () => ({
@@ -119,14 +124,22 @@ const mark = (dir: string, name: string): void => writeFileSync(join(dir, name),
 
 /** The state the boot maps for this start, as `_initPersistence` asks for it. */
 const mapState = (dir: string): FlatImportStart | null => mapFlatImportState(lynoxDir, dir, engine);
-/** A start on the open engine.db: map the state, import, load from connections, then wire the store. */
+/**
+ * A start on the open engine.db: map the state, import, load from connections, wire the store, then
+ * the cleanup pass over the profile directory, as the engine's boot does.
+ */
 const start = (dir: string): ApiStore => {
+  const state = mapState(dir);
   const store = new ApiStore();
-  store.importFromDirectoryIfNeeded(dir, cs, mapState(dir));
+  store.importFromDirectoryIfNeeded(dir, cs, state);
   store.loadFromConnections(cs);
   store.setConnectionStore(cs);
+  store.configureFlatFilePass({ apisDir: dir, dataDir: lynoxDir, startState: state, engine: { path: engine.path, openedIno: engine.openedIno } });
+  store.flatFilesPass();
   return store;
 };
+/** The entries the last cleanup pass left, each as `[name, reason]`. */
+const leftover = (store: ApiStore): Array<[string, string]> => (store.flatFilesLeft()?.entries ?? []).map((e) => [JSON.parse(e.name) as string, e.reason]);
 const rowIds = (): string[] => cs.getByKind('api').map((r) => r.id).sort();
 const removedIds = (): string[] => (engine.getDb().prepare('SELECT id FROM api_removed_ids ORDER BY id').all() as Array<{ id: string }>).map((r) => r.id);
 const recorded = (): FlatImportState | null => cs.flatImportState();
@@ -151,7 +164,7 @@ const del = (store: ApiStore, id: string): Promise<string> =>
   } as never) as Promise<string>;
 
 describe('a removed connection does not come back from a profile file', () => {
-  it('with apis/ refusing every write, a start after the last profile was removed brings no row back, and the file stays', () => {
+  it('with apis/ refusing every write, a start after the last profile was removed brings no row back; the boot\'s cleanup removed the imported file', () => {
     const dir = apisDir();
     put(dir, open('x'));
     seams.writeFile = (path) => { if (path.startsWith(dir)) throw eacces(path); };
@@ -159,12 +172,13 @@ describe('a removed connection does not come back from a profile file', () => {
     const first = start(dir);
     expect(rowIds()).toEqual(['x']);
     expect(recorded()).toBe('done');
+    // The cleanup after the import: `x.json` is a copy of the stored `x`.
+    expect(existsSync(join(dir, 'x.json'))).toBe(false);
     expect(first.remove('x', dir, { record: 'closing' })).toBe(true);
     expect(rowIds()).toEqual([]);
 
     start(dir);
     expect(rowIds()).toEqual([]);
-    expect(existsSync(join(dir, 'x.json'))).toBe(true);
   });
 
   it('a pending marker planted in apis/ after the import was recorded done reopens nothing: the removed profile stays removed', () => {
@@ -175,15 +189,16 @@ describe('a removed connection does not come back from a profile file', () => {
     expect(recorded()).toBe('done');
     expect(first.remove('x', dir, { record: 'closing' })).toBe(true);
     rmSync(join(dir, SENTINEL), { force: true });
-    mark(dir, PENDING);
+    mark(apisDir(), PENDING);
 
     start(dir);
     expect(rowIds()).toEqual([]);
     expect(recorded()).toBe('done');
-    expect(existsSync(join(dir, 'x.json'))).toBe(true);
+    // The planted marker holds what the builds wrote, beside a state row: the cleanup removes it.
+    expect(existsSync(join(dir, PENDING))).toBe(false);
   });
 
-  it('a removal whose removed id cannot be kept removes nothing; once removed, the file that becomes readable holding the id is not imported and stays on disk', () => {
+  it('a removal whose removed id cannot be kept removes nothing; once removed, the file that becomes readable holding the id is not imported, and the boot\'s cleanup deletes it', () => {
     const dir = apisDir();
     // A file the import cannot read, holding the profile `x`.
     put(dir, open('x'), 'legacy.json');
@@ -206,11 +221,14 @@ describe('a removed connection does not come back from a profile file', () => {
     expect(again.remove('x', dir, { record: 'closing' })).toBe(true);
     expect(removedIds()).toEqual(['x']);
 
+    // Kept while it could not be read: no evidence, no deletion.
+    expect(existsSync(join(dir, 'legacy.json'))).toBe(true);
     seams.readFile = null;
     start(dir);
     expect(rowIds()).toEqual([]);
     expect(recorded()).toBe('done');
-    expect(existsSync(join(dir, 'legacy.json'))).toBe(true);
+    // After the boot's pass no file holds the removed id.
+    expect(existsSync(join(dir, 'legacy.json'))).toBe(false);
   });
 
   it('removing an existing row keeps its id in every state of the import and with none recorded, and no later start empties the kept ids', () => {
@@ -240,7 +258,7 @@ describe('a removed connection does not come back from a profile file', () => {
 });
 
 describe('the state is mapped once, from what the data directory holds', () => {
-  it('a recreated engine.db with the import marked ran and files left maps lost, stays lost at a normal start, lists the files as not imported, imports none, and refuses no unrelated save', () => {
+  it('a recreated engine.db with the import marked ran and files left maps lost, stays lost at a normal start, lists the files with why they stay, imports none, and refuses no unrelated save', () => {
     const dir = apisDir();
     put(dir, open('a'));
     put(dir, open('b'));
@@ -251,10 +269,7 @@ describe('the state is mapped once, from what the data directory holds', () => {
     const store = start(dir);
     expect(recorded()).toBe('lost');
     expect(rowIds()).toEqual([]);
-    expect(store.importNotImported()).toEqual([
-      { file: 'a.json', reason: 'not_imported', deleteId: null },
-      { file: 'b.json', reason: 'not_imported', deleteId: null },
-    ]);
+    expect(leftover(store)).toEqual([['a.json', 'unknown_id'], ['b.json', 'unknown_id']]);
     expect(store.importWaitsOn()).toEqual([]);
     expect(store.unreadableHolds('Z_KEY')).toBe(false);
     expect(store.saveRefusal(bearer('z', 'Z_KEY'))).toBeNull();
@@ -267,8 +282,9 @@ describe('the state is mapped once, from what the data directory holds', () => {
     const next = start(dir);
     expect(recorded()).toBe('lost');
     expect(rowIds()).toEqual(['z']);
-    expect(next.importNotImported().map((w) => w.file)).toEqual(['a.json', 'b.json']);
-    expect(readdirSync(dir).sort()).toEqual([SENTINEL, 'a.json', 'b.json']);
+    expect(leftover(next)).toEqual([['a.json', 'unknown_id'], ['b.json', 'unknown_id']]);
+    // The marker held what the builds wrote, beside a state row: the cleanup removed it.
+    expect(readdirSync(dir).sort()).toEqual(['a.json', 'b.json']);
   });
 
   it('a start in lost whose apis/ holds no profile file and no marker records done', () => {
@@ -394,7 +410,8 @@ describe('the state is mapped once, from what the data directory holds', () => {
     const store = start(dir);
     expect(recorded()).toBeNull();
     expect(rowIds()).toEqual(['r']);
-    expect(store.importNotImported()).toEqual([]);
+    expect(store.flatFilesLeft()).toBeNull();
+    expect(existsSync(join(dir, 'a.json'))).toBe(true);
 
     seams.readdir = null;
     expect(mapState(dir)).toBe('open');
@@ -422,7 +439,7 @@ describe('a set-aside engine.db beside a database that holds rows again', () => 
     return store;
   };
 
-  it('with an API row and no marker the import is lost: the file without a row is listed as not imported, the one with a row is not', () => {
+  it('with an API row and no marker the import is lost: the file without a row is listed with why it stays, the one with a row is deleted', () => {
     const dir = apisDir();
     put(dir, open('a'));
     put(dir, open('b'));
@@ -431,7 +448,8 @@ describe('a set-aside engine.db beside a database that holds rows again', () => 
     saved('a', dir);
     const store = start(dir);
     expect(recorded()).toBe('lost');
-    expect(store.importNotImported().map((w) => w.file)).toEqual(['b.json']);
+    expect(leftover(store)).toEqual([['b.json', 'unknown_id']]);
+    expect(existsSync(join(dir, 'a.json'))).toBe(false);
     expect(rowIds()).toEqual(['a']);
   });
 
@@ -450,16 +468,18 @@ describe('a set-aside engine.db beside a database that holds rows again', () => 
     expect(recorded()).toBe('done');
   });
 
-  it('with only a removal record and the marker of an import that ran, the import is lost, and the file of the removed connection is not listed', () => {
+  it('with only a removal record and the marker of an import that ran, the import is lost; the cleanup deletes the removed connection\'s file and the marker, and the empty apis/ ends lost', () => {
     const dir = apisDir();
     put(dir, open('a'));
     mark(dir, SENTINEL);
     setAside();
     openDb();
     expect(saved('a', dir).remove('a', dir, { record: 'closing' })).toBe(true);
+    expect(mapState(dir)).toBe('lost');
     const store = start(dir);
-    expect(recorded()).toBe('lost');
-    expect(store.importNotImported()).toEqual([]);
+    expect(store.flatFilesLeft()).toBeNull();
+    expect(existsSync(dir)).toBe(false);
+    expect(recorded()).toBe('done');
   });
 
   it('without an API row or a removal record the import is lost', () => {
@@ -513,7 +533,8 @@ describe('a start that cannot tell where the import stands', () => {
     const store = start(dir);
     expect(store.importWaitsOn()).toEqual([{ file: null, reason: 'undetermined', deleteId: null }]);
     expect(store.importWaitsOn().filter(isFileWait)).toEqual([]);
-    expect(store.importNotImported()).toEqual([]);
+    // Nothing is deleted while the start cannot tell where the import stands.
+    expect(existsSync(join(dir, 'b.json'))).toBe(true);
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(true);
     expect(rowIds()).toEqual([]);
 
@@ -534,7 +555,7 @@ describe('a start that cannot tell where the import stands', () => {
     const store = start(dir);
     expect(recorded()).toBeNull();
     expect(store.importWaitsOn()).toEqual([]);
-    expect(store.importNotImported()).toEqual([]);
+    expect(store.flatFilesLeft()).toBeNull();
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(false);
     expect(resolveGuardAllows({ profilesKnown: true, apiStore: store, ends: null, fromEnvironment: () => false }, 'OWNER_OWN_KEY')).toBe(true);
     expect(store.get('keyed')).toBeDefined();
@@ -829,7 +850,7 @@ describe('a start that cannot tell where the import stands', () => {
     expect(emptied.listNames()).toEqual([]);
   });
 
-  it('a recorded lost stays lost on a start that cannot look: nothing is held, its files are listed once apis/ can be read, and the log says why they are not', () => {
+  it('a recorded lost stays lost on a start that cannot look: nothing is held or deleted, its files are listed with why they stay, and a start that cannot list apis/ records the code', () => {
     const dir = apisDir();
     put(dir, open('a'));
     openDb();
@@ -838,15 +859,15 @@ describe('a start that cannot tell where the import stands', () => {
     const locked = start(dir);
     expect(locked.importWaitsOn()).toEqual([]);
     expect(locked.unreadableHolds('ANY_NAME_AT_ALL')).toBe(false);
-    expect(locked.importNotImported().map((w) => w.file)).toEqual(['a.json']);
+    expect(leftover(locked)).toEqual([['a.json', 'unknown_id']]);
+    expect(cs.flatLeft()).toEqual({ count: 1, code: 'restore_lock' });
     rmSync(join(lynoxDir, RESTORE_LOCK_FILE));
     seams.readdir = (path) => { if (path === dir) throw eacces(path); };
-    const written = vi.mocked(process.stderr.write).mock.calls;
-    written.length = 0;
-    expect(start(dir).importNotImported()).toEqual([]);
-    expect(written.map(([s]) => String(s))).toEqual(['[lynox:api-store] The API profile files that were not imported are not listed on this start: the API profile directory (apis/) could not be listed (EACCES)\n']);
+    expect(start(dir).flatFilesLeft()).toBeNull();
+    expect(cs.flatLeft()).toEqual({ count: 0, code: 'EACCES' });
     seams.readdir = null;
     expect(recorded()).toBe('lost');
+    expect(existsSync(join(dir, 'a.json'))).toBe(true);
   });
 
   it('a recorded lost whose change to done cannot be written stays lost for the start', () => {
@@ -860,28 +881,32 @@ describe('a start that cannot tell where the import stands', () => {
   });
 });
 
-describe('the files of a lost import that are listed', () => {
-  it('a file named after a stored connection or a removed id is left out, a connection set up since included; nothing is read from the files', () => {
+describe('the files of a lost import', () => {
+  it('a copy of a stored or a removed connection is deleted by its content, whatever its name; the rest is listed with why it stays, and a connection set up since makes its file a copy', () => {
     const dir = apisDir();
-    for (const id of ['live', 'removed', 'missing', 'later']) writeFileSync(join(dir, `${id}.json`), '{');
+    put(dir, open('live'), 'missing.json');
+    put(dir, open('removed'), 'live.json');
+    put(dir, open('missing'), 'removed.json');
+    put(dir, open('later'));
+    writeFileSync(join(dir, 'broken.json'), '{');
     openDb();
     const seed = new ApiStore();
     seed.setConnectionStore(cs);
     for (const id of ['live', 'removed']) expect(seed.save(open(id), dir).ok).toBe(true);
     expect(seed.remove('removed', dir, { record: 'closing' })).toBe(true);
     cs.setFlatImportState('lost', new Date());
-    const read: string[] = [];
-    seams.readFile = (path) => { if (path.startsWith(dir)) read.push(path); };
     const store = start(dir);
-    expect(store.importNotImported().map((w) => w.file)).toEqual(['later.json', 'missing.json']);
+    expect(leftover(store)).toEqual([['broken.json', 'not_json'], ['later.json', 'unknown_id'], ['removed.json', 'unknown_id']]);
     expect(store.save(open('later'), dir).ok).toBe(true);
-    expect(store.importNotImported().map((w) => w.file)).toEqual(['missing.json']);
-    expect(read).toEqual([]);
+    store.flatFilesPass();
+    expect(leftover(store)).toEqual([['broken.json', 'not_json'], ['removed.json', 'unknown_id']]);
+    expect(readdirSync(dir).sort()).toEqual(['broken.json', 'removed.json']);
+    expect(recorded()).toBe('lost');
   });
 });
 
 describe('after a full data erasure', () => {
-  it('a profile file left in apis/ is not imported at the next start, that of a connection removed earlier included', () => {
+  it('a profile file left in apis/ is not imported at the next start, that of a connection removed earlier included, and is kept: no row and no removed id names it any more', () => {
     const dir = apisDir();
     put(dir, open('a'));
     put(dir, open('b'));
@@ -891,12 +916,15 @@ describe('after a full data erasure', () => {
     expect(rowIds()).toEqual([]);
     expect(removedIds()).toEqual([]);
     closeDb();
+    // The boot's cleanup removed both copies; the files come back, as a copy kept elsewhere would.
+    put(apisDir(), open('a'));
+    put(apisDir(), open('b'));
 
     openDb();
     const next = start(dir);
     expect(recorded()).toBe('done');
     expect(rowIds()).toEqual([]);
-    expect(next.importNotImported()).toEqual([]);
+    expect(leftover(next)).toEqual([['a.json', 'unknown_id'], ['b.json', 'unknown_id']]);
     expect(next.importWaitsOn()).toEqual([]);
     expect(next.save(open('fresh'), dir).ok).toBe(true);
   });
@@ -918,9 +946,10 @@ describe('after a full data erasure', () => {
     rmSync(join(lynoxDir, 'engine.db'), { force: true });
     openDb();
     cs.setFlatImportState('open', new Date());
-    put(dir, open('waiting'));
+    put(apisDir(), open('waiting'));
     start(dir);
-    expect(rowIds()).toEqual(['restored', 'waiting']);
+    // `restored.json` went with the cleanup after its import.
+    expect(rowIds()).toEqual(['waiting']);
   });
 });
 

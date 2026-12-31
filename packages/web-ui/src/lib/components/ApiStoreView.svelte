@@ -109,30 +109,42 @@
 			&& !viewLinks(revocationView(p.oauth_grant, notices.get(p.id), now));
 	}
 
-	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`), or, with the
-	// reason `not_imported`, one it will not take in (`ApiStore.importNotImported`).
-	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id' | 'not_imported'; deleteId: string | null; }
+	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`).
+	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id'; deleteId: string | null; }
 	const WAIT_REASON: Record<ImportWait['reason'], string> = {
 		unread: 'apis.import_waiting_unread',
 		malformed: 'apis.import_waiting_malformed',
 		not_a_profile: 'apis.import_waiting_not_a_profile',
 		invalid_id: 'apis.import_waiting_invalid_id',
-		not_imported: 'apis.import_not_imported',
 	};
+	// What the engine's cleanup left in the profile directory (`ApiStore.flatFilesLeft`), owner only:
+	// how many entries, the code it recorded, the entries by name (each as JSON text: a name can hold
+	// anything) with why each stays, and whether the import still waits.
+	interface FlatLeftEntry { name: string; reason: string; }
+	interface FlatFilesLeft { count: number; code: string | null; entries: FlatLeftEntry[]; importOpen: boolean; }
+	const FLAT_REASONS = new Set(['unreadable', 'not_json', 'not_a_profile', 'invalid_id', 'unknown_id', 'not_a_file', 'too_large', 'hardlink', 'changed', 'marker_unexpected', 'restore_lock', 'engine_replaced', 'no_store', 'state_unknown', 'delete_failed']);
+	/** The entry's name as the engine sent it (JSON text), or the text itself when it is no JSON string. */
+	function flatName(e: FlatLeftEntry): string {
+		try {
+			const n: unknown = JSON.parse(e.name);
+			return typeof n === 'string' ? n : e.name;
+		} catch {
+			return e.name;
+		}
+	}
 
 	let profiles = $state<ApiProfile[]>([]);
 	let importWaiting = $state<ImportWait[]>([]);
 	// The engine could not check at its start whether files wait at all; sent to the owner only.
 	let importUndetermined = $state(false);
+	let flatFilesLeft = $state<FlatFilesLeft | null>(null);
+	let discarding = $state(false);
 	// What the owner can do about it, by the way out the instance has; nothing until that is known.
 	const undeterminedWayOut = $derived({ loading: null, failed: 'apis.import_undetermined_failed', managed: 'apis.import_undetermined_managed', self: 'apis.import_undetermined_self' }[managedWayOut()]);
-	// Apart from the files the import waits on: nothing in lynox removes these yet, so no line
-	// offers a delete.
-	const importLost = $derived(importWaiting.filter((w) => w.reason === 'not_imported'));
-	const importWaitingOn = $derived(importWaiting.filter((w) => w.reason !== 'not_imported'));
+	const importWaitingOn = $derived(importWaiting);
 	// One of the notices above the list stands for the owner: connections may be stored that are not
 	// in the list, so an empty one does not mean none was set up.
-	const ownerImportNotice = $derived(isOwnerSession() && (importUndetermined || importWaiting.length > 0));
+	const ownerImportNotice = $derived(isOwnerSession() && (importUndetermined || importWaiting.length > 0 || flatFilesLeft !== null));
 	let loading = $state(true);
 	let expanded = $state<string | null>(null);
 	let deleting = $state<string | null>(null);
@@ -178,10 +190,42 @@
 	async function readProfiles(): Promise<void> {
 		const res = await fetch(`${getApiBase()}/api-profiles`);
 		ensureOk(res);
-		const data = (await res.json()) as { profiles: ApiProfile[]; importWaiting?: ImportWait[]; importUndetermined?: boolean };
+		const data = (await res.json()) as { profiles: ApiProfile[]; importWaiting?: ImportWait[]; importUndetermined?: boolean; flatFilesLeft?: FlatFilesLeft };
 		profiles = data.profiles;
 		importWaiting = data.importWaiting ?? [];
 		importUndetermined = data.importUndetermined === true;
+		const flat = data.flatFilesLeft;
+		flatFilesLeft = flat !== undefined && flat !== null && typeof flat.count === 'number' && flat.count > 0 && Array.isArray(flat.entries) ? flat : null;
+	}
+
+	// The owner's discard of what is left in the profile directory: every entry goes, without lynox
+	// reading it, once the directory holds the number of entries shown here. While the import still
+	// waits, that includes profile files not imported yet, and the question says so.
+	async function discardFlatFiles() {
+		const flat = flatFilesLeft;
+		if (flat === null) return;
+		const ask = tf('apis.flat_discard_confirm', { count: String(flat.count) }) + (flat.importOpen ? ` ${t('apis.flat_discard_confirm_open')}` : '');
+		if (!confirm(ask)) return;
+		discarding = true;
+		error = '';
+		try {
+			const res = await fetch(`${getApiBase()}/apis/flat-files/discard`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ count: flat.count }),
+			});
+			if (!res.ok) {
+				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+				error = t(body?.code === 'count_changed' ? 'apis.flat_discard_count_changed'
+					: body?.code === 'restore_lock' ? 'apis.flat_discard_restore_lock'
+					: body?.code === 'not_a_file' ? 'apis.flat_discard_not_a_file'
+					: body?.code === 'session_required' ? 'apis.flat_discard_session' : 'apis.flat_discard_failed');
+			}
+			await readProfiles().catch(() => undefined);
+		} catch {
+			error = t('apis.flat_discard_failed');
+		}
+		discarding = false;
 	}
 
 	async function loadProfiles() {
@@ -371,15 +415,29 @@
 		</div>
 	{/if}
 
-	<!-- Files the import will not take in: the owner's to know; no line offers a delete. -->
-	{#if importLost.length > 0 && isOwnerSession()}
-		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-lost">
-			<p>{t('apis.import_lost')}</p>
+	<!-- What the cleanup left in the profile directory: the owner's to look at and to discard. -->
+	{#if flatFilesLeft !== null && isOwnerSession()}
+		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-2" role="status" data-testid="api-import-flat-left">
+			<!-- The folder itself is no folder: its own head, without the discard (the discard refuses it). -->
+			{#if flatFilesLeft.code === 'not_a_file'}
+				<p>{t('apis.flat_left_not_a_file')}</p>
+			{:else}
+				<p>{flatFilesLeft.count === 1 ? t('apis.flat_left_one') : tf('apis.flat_left', { count: String(flatFilesLeft.count) })}</p>
+				<!-- A listed entry names a connection lynox does not store, and no import still waits to take it in. -->
+				{#if !flatFilesLeft.importOpen && flatFilesLeft.entries.some((e) => e.reason === 'unknown_id')}<p data-testid="api-flat-missing-hint">{t('apis.flat_left_missing_hint')}</p>{/if}
+			{/if}
+			<!-- An entry kept for the lock reads "because of the lock above": the sentence stands whenever one is listed. -->
+			{#if flatFilesLeft.code === 'restore_lock' || flatFilesLeft.entries.some((e) => e.reason === 'restore_lock')}<p data-testid="api-flat-lock">{t('apis.flat_left_restore_lock')}</p>{/if}
+			{#if flatFilesLeft.code === 'too_many'}<p>{t('apis.flat_left_too_many')}</p>{/if}
 			<ul class="list-disc pl-5 space-y-1">
-				{#each importLost as w (w.file)}
-					<li><span class="font-mono">{w.file}</span> {t(WAIT_REASON[w.reason])}</li>
+				{#each flatFilesLeft.entries as e, i (i)}
+					<li><span class="font-mono break-all">{flatName(e)}</span> {t(FLAT_REASONS.has(e.reason) ? `apis.flat_reason_${e.reason}` : 'apis.flat_reason_unreadable')}</li>
 				{/each}
 			</ul>
+			{#if flatFilesLeft.count > flatFilesLeft.entries.length}<p>{tf('apis.flat_left_more', { count: String(flatFilesLeft.count - flatFilesLeft.entries.length) })}</p>{/if}
+			{#if flatFilesLeft.code !== 'not_a_file'}
+				<button type="button" class="rounded-[var(--radius-sm)] border border-warning/40 px-3 py-1 text-sm hover:bg-warning/15 disabled:opacity-50" disabled={discarding} onclick={discardFlatFiles} data-testid="api-flat-discard">{t('apis.flat_discard')}</button>
+			{/if}
 		</div>
 	{/if}
 

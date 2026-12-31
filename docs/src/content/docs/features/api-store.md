@@ -66,7 +66,7 @@ The agent will:
 1. Fetch the docs page (`api_setup` action=bootstrap)
 2. Extract endpoints, auth requirements, rate limits, response shape
 3. Ask you for any credentials it needs (via `ask_secret`, stored in the encrypted vault)
-4. Store the profile at `~/.lynox/apis/brevo.json`
+4. Store the profile among the connections in `~/.lynox/engine.db`
 
 From then on, any `http_request` call to that hostname is routed through the profile — rate-limit-checked, response-shaped, auth-attached.
 
@@ -82,10 +82,8 @@ The agent still has the `api_setup` tool — it just won't have the curated sugg
 
 ## Inspecting and editing profiles
 
-Profiles are plain JSON files at `~/.lynox/apis/`. You can:
+Profiles are stored among the connections in `~/.lynox/engine.db`. Settings → API connections lists them; to read or change one, use the agent: *"show me the Brevo profile"* / *"add a note that the Brevo /contacts endpoint is 5x slower than the docs claim"*. The agent can also edit `guidelines` / `avoid` / `notes` to add organization-specific knowledge ("never call this endpoint between 9-10am UTC — it's their batch window"), or delete a profile.
 
-- Read them directly to see what the agent learned
-- Edit `guidelines` / `avoid` / `notes` to add organization-specific knowledge ("never call this endpoint between 9-10am UTC — it's their batch window")
-- Delete a file to remove the API from the agent's context
+### Profile files from older versions
 
-Or use the agent: *"show me the Brevo profile"* / *"add a note that the Brevo /contacts endpoint is 5x slower than the docs claim"*.
+Versions before the move to engine.db kept each profile as a JSON file in `~/.lynox/apis/`. lynox imports those files once. After that it deletes a file there on its own only when its content is a copy of a connection that is stored or was removed, checked file by file at that moment; a link, a file with a second name, a file that changes while lynox checks it, and anything it cannot read stay. The folder goes once it is empty. What stays is listed on the API connections page with the reason, and the owner can discard it there.

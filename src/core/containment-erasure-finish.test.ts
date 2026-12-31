@@ -6,9 +6,20 @@
  * triggers, audit rows) and a real history.db.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+
+/** A rename the file system refuses, at one exact path: the cleanup's rename into its quarantine name. */
+const fsFault = vi.hoisted(() => ({ renameFrom: null as string | null }));
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  const renameSync = ((...args: Parameters<typeof real.renameSync>) => {
+    if (fsFault.renameFrom !== null && String(args[0]) === fsFault.renameFrom) throw Object.assign(new Error('EACCES: permission denied, rename'), { code: 'EACCES' });
+    real.renameSync(...args);
+  }) as typeof real.renameSync;
+  return { ...real, default: { ...real, renameSync }, renameSync };
+});
 import { EngineDb } from './engine-db.js';
 import { ApiStore, type ApiProfile } from './api-store.js';
 import { ConnectionStore } from './connection-store.js';
@@ -22,7 +33,7 @@ import { ContainedSinkRegistry, type ContainedSink } from './contained-sinks.js'
 import { eraseThreads, registerThreadContentSinks, threadErasureIds } from './thread-erasure.js';
 import { STORE_ERASURE_SINKS, bulkTriggerIds, registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { TriggerStore } from './trigger-store.js';
-import { ContainmentErasure, E6_MAX_ATTEMPTS, setContainmentErasureForTests, type ErasureApiStore } from './containment-erasure.js';
+import { ContainmentErasure, E6_MAX_ATTEMPTS, FLAT_FILES, setContainmentErasureForTests, storeErasureFilesStatus, sweepFlatFiles, type ErasureApiStore } from './containment-erasure.js';
 import type { SecretStoreLike } from '../types/index.js';
 
 const NO_LIVE_RUNS: ScrubRunStopper = { activeIn: () => [], abortThreads: () => [], isActive: () => false };
@@ -161,6 +172,8 @@ beforeEach(() => {
   containment = new Containment(engine.getDb(), mirror, () => NO_LIVE_RUNS);
   store = new ApiStore();
   store.setConnectionStore(new ConnectionStore(engine));
+  // The cleanup's directory, absent here: the erasure's files step finds it empty.
+  store.configureFlatFilePass({ apisDir: join(dir, 'apis'), dataDir: dir, startState: 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
   expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint(X_TOKEN) }]))).toMatchObject({ ok: true });
   expect(store.save(storeProfile(Y, 'other'))).toMatchObject({ ok: true });
   vault = new Map([[xAccess, X_TOKEN], ['S_CID', 'cid'], ['S_CSECRET', 'csecret']]);
@@ -456,5 +469,168 @@ describe('a user\'s delete of one chat runs none of these sinks', () => {
     expect(count('SELECT COUNT(*) AS n FROM audit_log WHERE run_id = ?', x.run)).toBe(1);
     expect(count("SELECT COUNT(*) AS n FROM audit_log WHERE run_id = 'bulk-x'")).toBe(1);
     expect(forgotten).toEqual([]);
+  });
+});
+
+/**
+ * The `files` step: the profile files from before engine.db may hold the erased connection's
+ * profile, so the run is not done while the profile directory holds an entry; it goes on by itself
+ * once the directory is empty.
+ */
+describe('a store connection\'s erasure and the profile files from before engine.db', () => {
+  const apis = (): string => join(dir, 'apis');
+  /** The store's cleanup pass, wired as the boot wires it, with the import recorded done. */
+  const wirePass = (): void => {
+    new ConnectionStore(engine).setFlatImportState('done', new Date());
+    store.configureFlatFilePass({ apisDir: apis(), dataDir: dir, startState: 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
+  };
+  /** A file in apis/ holding a profile with the id `id`. */
+  const plant = (id: string, file = `${id}.json`): string => {
+    mkdirSync(apis(), { recursive: true });
+    const path = join(apis(), file);
+    writeFileSync(path, JSON.stringify({ ...storeProfile(id, 'acme'), id }));
+    return path;
+  };
+  const sink = (id: string): { state: string; count: number; code?: string | null } | undefined =>
+    (JSON.parse((engine.getDb().prepare('SELECT sinks_json FROM containment_erasures WHERE id = ?').get(id) as { sinks_json: string }).sinks_json) as Record<string, { state: string; count: number; code?: string | null }>)[FLAT_FILES];
+  /** One erasure sweep's first part, as the engine runs it. */
+  const sweep = (e: ContainmentErasure): void => { sweepFlatFiles(store, e); };
+  const settle = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  // Claims that the connection's data is gone, in either language.
+  const CLAIMS = /\b(erased|deleted|wiped|purged|destroyed|gelöscht|entfernt|vernichtet|getilgt)\b/i;
+
+  afterEach(() => {
+    fsFault.renameFrom = null;
+  });
+
+  it('a file of the removed id that cannot be deleted holds the run: pending at files with the count and the code, failed at files after the last attempt; once it can go, one sweep deletes it and the run is done', async () => {
+    wirePass();
+    containedWork('t-x', X, 'bulk-x');
+    const path = plant(X, 'old.json');
+    // The file system refuses the rename: the pass cannot delete.
+    fsFault.renameFrom = path;
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'vault_purged' });
+    expect(sink(id)).toEqual({ state: 'pending', count: 1, code: 'EACCES' });
+    expect(openMarks()).toBe(1);
+    for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
+    expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'files' });
+
+    fsFault.renameFrom = null;
+    sweep(e);
+    await settle();
+    expect(existsSync(path)).toBe(false);
+    expect(row(id)).toMatchObject({ state: 'done', failed_step: null });
+    expect(row(id).released_at).not.toBeNull();
+    expect(sink(id)).toEqual({ state: 'done', count: 0, code: null });
+  });
+
+  it('a store never told its profile directory holds the run at files: no evidence the directory is empty', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    const bare = new ApiStore();
+    bare.setConnectionStore(new ConnectionStore(engine));
+    // The run's store, with the cleanup pass of a store that was never configured.
+    const unconfigured = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === 'flatFilesPass') return () => bare.flatFilesPass();
+        const v: unknown = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const id = await begin(erasureWith(undefined, () => unconfigured));
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'vault_purged' });
+    expect(sink(id)).toEqual({ state: 'pending', count: 0, code: 'no_store' });
+  });
+
+  it('a file of an unknown id holds the run until the owner discards it; then the run goes on', async () => {
+    wirePass();
+    containedWork('t-x', X, 'bulk-x');
+    plant('someone-else');
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ state: 'running' });
+    expect(sink(id)).toEqual({ state: 'pending', count: 1, code: 'unrecognised' });
+    for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
+    expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'files' });
+    sweep(e);
+    await settle();
+    expect(row(id).state).toBe('failed');
+
+    expect(store.discardFlatFiles(1)).toEqual({ kind: 'done', removed: 1 });
+    sweep(e);
+    await settle();
+    expect(row(id)).toMatchObject({ state: 'done' });
+  });
+
+  it('once the directory is empty, only the run failed at files goes on; one failed at another step stays failed', async () => {
+    wirePass();
+    containedWork('t-x', X, 'bulk-x');
+    plant('someone-else');
+    const e = erasureWith();
+    const id = await begin(e);
+    for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
+    expect(row(id).failed_step).toBe('files');
+    // A second run, failed at the vault.
+    const db = engine.getDb();
+    db.exec(`CREATE TEMP TABLE other_run AS SELECT * FROM containment_erasures WHERE id = '${id}'`);
+    db.exec("UPDATE other_run SET id = 'other', connection_id = 'gone', failed_step = 'vault', sinks_json = '{}'");
+    db.exec('INSERT INTO containment_erasures SELECT * FROM other_run; DROP TABLE other_run');
+    rmSync(apis(), { recursive: true, force: true });
+    sweep(e);
+    await settle();
+    expect(row(id).state).toBe('done');
+    expect(row('other')).toMatchObject({ state: 'failed', failed_step: 'vault' });
+  });
+
+  it('a pass that meets an error without a file-system code ends the attempt pending at files with a code, and after the last attempt failed at files; the sweep resumes it once the directory is empty', async () => {
+    wirePass();
+    containedWork('t-x', X, 'bulk-x');
+    plant(Y, 'copy.json');
+    const live = vi.spyOn(ConnectionStore.prototype, 'isApiLive').mockImplementation(() => { throw new Error('read failed'); });
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'vault_purged' });
+    expect(sink(id)).toEqual({ state: 'pending', count: 0, code: 'error' });
+    for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
+    expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'files' });
+    live.mockRestore();
+    rmSync(apis(), { recursive: true, force: true });
+    sweep(e);
+    await settle();
+    expect(row(id).state).toBe('done');
+  });
+
+  it('while the files hold the run, no text the owner or the agent reads claims the data is erased, and the run does not read done', async () => {
+    wirePass();
+    containedWork('t-x', X, 'bulk-x');
+    plant('someone-else');
+    const e = erasureWith();
+    const id = await begin(e);
+    const view = e.view(id)!;
+    expect(view.state).not.toBe('done');
+    expect(view.filesStepText).not.toBeNull();
+    for (const provisioned of [true, false]) {
+      const { storeErasureFilesText } = await import('./containment-erasure.js');
+      expect(storeErasureFilesText(1, provisioned)).not.toMatch(CLAIMS);
+    }
+    expect(view.filesStepText).not.toMatch(CLAIMS);
+    const { flatFilesLeftNotice, flatLeftLine } = await import('./api-store.js');
+    const left = store.flatFilesLeft()!;
+    expect(flatFilesLeftNotice(left)).not.toMatch(CLAIMS);
+    for (const entry of left.entries) expect(flatLeftLine(entry)).not.toMatch(CLAIMS);
+    expect(JSON.stringify(view)).not.toMatch(CLAIMS);
+    expect(readdirSync(apis())).toEqual(['someone-else.json']);
+  });
+
+  it('the status for the control plane counts the run held at files, from its mark day, and the run still open', async () => {
+    wirePass();
+    containedWork('t-x', X, 'bulk-x');
+    plant('someone-else');
+    const id = await begin(erasureWith());
+    const status = storeErasureFilesStatus(engine.getDb());
+    expect(status).toMatchObject({ held: true, runs: 1, open_runs: 1, left_count: 1, left_code: 'unrecognised' });
+    expect(status.since).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(row(id).state).toBe('running');
   });
 });

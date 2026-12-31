@@ -137,6 +137,8 @@ beforeEach(() => {
   containment = new Containment(engine.getDb(), mirror, () => NO_RUNS);
   store = new ApiStore();
   store.setConnectionStore(new ConnectionStore(engine));
+  // The cleanup's directory, absent here: the erasure's files step finds it empty.
+  store.configureFlatFilePass({ apisDir: join(dir, 'apis'), dataDir: dir, startState: 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
   expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint('at-acme-1') }]))).toMatchObject({ ok: true });
   expect(store.save(storeProfile(Y, 'other'))).toMatchObject({ ok: true });
   vault = new Map([[xAccess, 'at-acme-1'], ['S_CID', 'cid'], ['S_CSECRET', 'csecret']]);

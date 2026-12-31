@@ -29,6 +29,7 @@ import type {
   AuthLoginSuccessBody,
   OAuthClaimResponse,
   ChatRunConflictBody,
+  StoreErasureFilesStatus,
 } from '../http.js';
 import type { ModelProfile } from '../shapes.js';
 
@@ -177,6 +178,15 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
       mandate_expires_at: '2100-01-01T00:00:00.000Z',
     },
   } satisfies AuthLoginSuccessBody,
+  'store-erasure-files-status.json': {
+    held: true,
+    since: '2026-01-01',
+    runs: 1,
+    open_runs: 1,
+    open_since: '2026-01-01',
+    left_count: 1,
+    left_code: 'unrecognised',
+  } satisfies StoreErasureFilesStatus,
   'oauth-claim-response.json': {
     access_token: 'TEST-ACCESS-TOKEN',
     refresh_token: 'TEST-REFRESH-TOK',

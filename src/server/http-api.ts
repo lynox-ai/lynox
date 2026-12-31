@@ -166,6 +166,7 @@ import type {
   OAuthClaimResponse,
   OAuthDeclineCode,
   MandateRevocationResponse,
+  StoreErasureFilesStatus,
 } from '../contract/http.js';
 import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
@@ -15663,6 +15664,27 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, out);
     });
 
+    // Whether erasures of store connections wait on profile files from before engine.db, for the
+    // control plane (`StoreErasureFilesStatus`): counts, days and the last pass's code, read in one
+    // transaction; no connection, erasure, host, shop or file. 503 when it cannot be read, never a
+    // body of zeros. On a self-hosted instance an admin route like any other.
+    this.addCpAdminRoute('GET /api/admin/store-erasure/files', async (_req, res) => {
+      const db = engine.getEngineDb();
+      if (db === null) { errorResponse(res, 503, 'The engine database is not available.', 'engine_db_unavailable'); return; }
+      const { storeErasureFilesStatus } = await import('../core/containment-erasure.js');
+      const { flatLeftRowStale } = await import('../core/flat-file-cleanup.js');
+      // The last pass could not record what it left: the row holds an older result.
+      if (flatLeftRowStale()) { errorResponse(res, 503, 'The last result of the profile file cleanup could not be recorded.', 'store_erasure_unreadable'); return; }
+      let out: StoreErasureFilesStatus;
+      try {
+        out = storeErasureFilesStatus(db.getDb());
+      } catch {
+        errorResponse(res, 503, 'The state of the store erasures could not be read.', 'store_erasure_unreadable');
+        return;
+      }
+      jsonResponse(res, 200, out);
+    });
+
     // End every owner session of this instance, from the control plane (owner-sessions.ts): the
     // operator's way when the owner asks for it or a cookie left the owner's hands. Same auth as the
     // mandate revocation above, and the same end as the owner's route. The instance secret stays, so
@@ -17674,14 +17696,45 @@ export class LynoxHTTPApi {
             ...(end === null ? {} : { store_access_ends: { host: end.host, ended: end.ended, ...(end.until === null ? {} : { at: new Date(end.until).toISOString() }) } }),
           };
         }),
-        // The files the import waits on, then those it will not take in (`not_imported`). The
-        // owner's alone: a file name can name a shop or a customer of a connection that is not in
-        // the list above, and only the owner can repair or delete the file.
+        // The files the import waits on, and what the last cleanup pass left in the profile
+        // directory, each entry with why it stays (`flatFilesLeft`). The owner's alone: a file name
+        // can name a shop or a customer of a connection that is not in the list above, and only the
+        // owner can repair, delete or discard the files.
         // Whether this start could not check for such files at all, for the owner's page to say so.
         ...(reader.kind === 'owner' && store.importWaitsOn().some((w) => !isFileWait(w)) ? { importUndetermined: true } : {}),
-        importWaiting: reader.kind === 'owner' ? [...store.importWaitsOn().filter(isFileWait), ...store.importNotImported()] : [],
+        importWaiting: reader.kind === 'owner' ? store.importWaitsOn().filter(isFileWait) : [],
+        ...(reader.kind === 'owner' && store.flatFilesLeft() !== null ? { flatFilesLeft: store.flatFilesLeft() } : {}),
       });
     }, READS);
+
+    // The owner's discard of what the cleanup left in the profile directory (`ApiStore.discardFlatFiles`):
+    // every entry goes, without reading what it holds, once the directory holds the number the owner
+    // was shown (`count`). The web app's action only: on an instance lynox runs, a bearer is the
+    // control plane's whichever it is, so only the owner's session cookie passes there. Owner-only,
+    // as the owner's view of the files is.
+    this.addStatic('user', 'POST /api/apis/flat-files/discard', async (req, res, _params, body) => {
+      if (isProvisionedInstance() && !this._ownerWatches(req)) {
+        noStoreJson(res, 403, { error: 'On a managed instance the leftover profile files are discarded from the web app, signed in as the owner.', code: 'session_required' });
+        return;
+      }
+      const store = engine.getApiStore();
+      if (!requireService(res, store, 'API store')) return;
+      const count = (body as Record<string, unknown> | null)?.['count'];
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+        errorResponse(res, 400, '"count" is required: the number of entries you were shown.', 'invalid_count');
+        return;
+      }
+      const { RESTORE_LOCK_FILE } = await import('../core/restore-lock.js');
+      const done = store.discardFlatFiles(count);
+      switch (done.kind) {
+        case 'done': noStoreJson(res, 200, { removed: done.removed }); return;
+        case 'mismatch': noStoreJson(res, 409, { error: `The API profile directory now holds ${String(done.count)} entries, not ${String(count)}. Nothing was removed. Reload the page to see them.`, code: 'count_changed', count: done.count, names: done.names }); return;
+        case 'restore_lock': noStoreJson(res, 409, { error: `A restore or a migration import may hold the data directory. Nothing was removed. Try again once it is done. If none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`, code: 'restore_lock' }); return;
+        case 'not_a_file': noStoreJson(res, 409, { error: 'The API profile directory (apis/) is no directory. Nothing was removed.', code: 'not_a_file' }); return;
+        case 'failed': noStoreJson(res, 500, { error: `An entry could not be removed (${done.code}). The page lists what is left.`, code: 'discard_failed' }); return;
+        case 'unavailable': errorResponse(res, 503, 'This instance has no API profile directory to look at.', 'unavailable'); return;
+      }
+    }, ownerOnly('discard the leftover profile files'));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/api-profiles/:id', async (req, res, params) => {
       const store = engine.getApiStore();
