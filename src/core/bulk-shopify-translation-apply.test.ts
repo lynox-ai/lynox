@@ -233,6 +233,21 @@ describe('a translation run in the ledger', () => {
     expect(out.summary).not.toContain(BULK_NOTICES.en.priceRuleChanged(true));
   });
 
+  it('does not say nothing was written when a send went out whose answer is unclear, though nothing counts as applied', async () => {
+    const id = approved();
+    translateAll(id, 'Titre 20 CHF', 'Titel 20 CHF');
+    engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+    // A write went out for the first target and its answer was lost: sent, not applied.
+    const first = (engineDb.getDb().prepare('SELECT MIN(seq) AS seq FROM bulk_targets WHERE run_id = ?').get(id) as { seq: number }).seq;
+    engineDb.getDb().prepare('UPDATE bulk_targets SET write_sent = 1 WHERE run_id = ? AND seq = ?').run(id, first);
+    const out = await runBulkEffect(id, 'bulk_apply', {
+      ledger, trailFor: () => null, writerFor: vi.fn(() => null),
+      shopifyGrantOf: () => ({ asked_scope: ALL, granted_scope: ALL, consent_version: SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0] }),
+    });
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.priceRuleChanged, applied: 0 });
+    expect(out.summary).toContain(BULK_NOTICES.en.priceRuleChanged(false));
+  });
+
   it('grants no removal to a run that is not an undo: a translation is only removed by taking a write back', () => {
     const id = approved();
     engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ?').run(engineDb.enc(JSON.stringify({ tr_title: null })), id);

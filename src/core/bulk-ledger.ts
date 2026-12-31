@@ -4297,8 +4297,10 @@ export class BulkLedger {
    * only, removed where the after-state leaves no translation (the source wrote a text that had
    * none). A run that is not an undo never removes: its target is left out. A target whose key is
    * no translation target grants nothing for the run; one whose text or digest does not fit is left
-   * out, so its write is refused before it is sent and the apply halts (`contract`), or, where only
-   * the price rule refuses its text, with that rule as the cause (`priceRuleChanged`).
+   * out, so its write is refused before it is sent and the apply halts (`contract`), or, where the
+   * price rule refuses the text of a target still to send, with that rule as the cause for the whole
+   * run (`priceRuleChanged`): the price is the translation checks' last refusal, and for a
+   * description it is asked before the markup check below.
    */
   private shopifyTranslationApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; priceRuleChanged: boolean } | null {
     const rows = this.engineDb.getDb().prepare(
