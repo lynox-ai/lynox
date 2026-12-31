@@ -616,6 +616,43 @@ describe('spawn_agent tool', () => {
     }
   });
 
+  it('a child on the parent\'s own model gets the parent\'s contained-chat floor; one on another model or a profile gets none', async () => {
+    const { reloadConfig } = await import('../../core/config.js');
+    const { Agent: MockAgent } = await import('../../core/agent.js');
+    const floor = { kind: 'raise', model: 'claude-sonnet-4-6' } as const;
+    const asked: string[] = [];
+    const parent = makeAgent({
+      containedFloorForChild: (m: string) => { asked.push(m); return m === 'claude-haiku-4-5-20251001' ? floor : undefined; },
+    } as Partial<IAgent>);
+    vi.mocked(MockAgent).mockClear();
+    await spawnAgentTool.handler({ agents: [{ name: 'fast-child', task: 'Analyze', model: 'fast' }] }, parent);
+    const cfg = vi.mocked(MockAgent).mock.calls[0]![0] as unknown as Record<string, unknown>;
+    expect(cfg['model']).toBe('claude-haiku-4-5-20251001');
+    expect(cfg['containedFloor']).toEqual(floor);
+
+    vi.mocked(MockAgent).mockClear();
+    await spawnAgentTool.handler({ agents: [{ name: 'mid-child', task: 'Analyze', model: 'balanced' }] }, parent);
+    const other = vi.mocked(MockAgent).mock.calls[0]![0] as unknown as Record<string, unknown>;
+    expect(other['containedFloor']).toBeUndefined();
+
+    vi.stubEnv('LYNOX_MODEL_PROFILES_JSON', JSON.stringify({
+      pinned: { provider: 'openai', api_base_url: 'https://api.mistral.ai/v1', api_key: 'k', model_id: 'ministral-14b-2512' },
+    }));
+    reloadConfig();
+    try {
+      vi.mocked(MockAgent).mockClear();
+      asked.length = 0;
+      await spawnAgentTool.handler({ agents: [{ name: 'pinned', task: 'Analyze', profile: 'pinned' }] }, parent);
+      const pinned = vi.mocked(MockAgent).mock.calls[0]![0] as unknown as Record<string, unknown>;
+      expect(pinned['modelPinnedByProfile']).toBe(true);
+      expect(pinned['containedFloor']).toBeUndefined();
+      expect(asked).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfig();
+    }
+  });
+
   it('a child WITHOUT a profile under a profiled parent inherits the parent\'s whole pair, not the tier model', async () => {
     // The child inherits the parent's client config (endpoint, key, openaiModelId);
     // with the tier's model id on top, a profiled worker's spawn sent a tier model

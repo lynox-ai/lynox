@@ -22,6 +22,8 @@ let threadReads = 0;
 let sessionGone: boolean;
 let reopenOk: boolean;
 let calls: string[];
+/** The tier a session opens on. */
+let openedModel = 'balanced';
 
 /** A page that reloads with chat `t1` open, as this browser kept it. */
 async function reload(): Promise<void> {
@@ -41,6 +43,7 @@ beforeEach(() => {
 	sessionGone = false;
 	reopenOk = true;
 	calls = [];
+	openedModel = 'balanced';
 	threadHold = null;
 	bodyHold = null;
 	threadReads = 0;
@@ -60,7 +63,7 @@ beforeEach(() => {
 		if (url.endsWith('/sessions') && init?.method === 'POST') {
 			if (!reopenOk) return json({ error: 'x' }, 500);
 			sessionGone = false;
-			return json({ sessionId: 't1', model: 'balanced' }, 201);
+			return json({ sessionId: 't1', model: openedModel }, 201);
 		}
 		if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
@@ -182,5 +185,63 @@ describe('changing the model of a chat whose server session is gone', () => {
 		store.newChat();
 		expect(await picked).toEqual({ ok: true, model: 'fast' });
 		expect(store.getSessionTier()).toBeNull();
+	});
+});
+
+describe('the tier a contained chat on Fast shows', () => {
+	it('is the tier the engine raises it to (floor_tier), while the pick stays Fast', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getSessionTier()).toBe('fast');
+		expect(store.getDisplayTier()).toBe('balanced');
+	});
+
+	it('is the pick where the chat is not contained, or the engine stops it instead of raising it', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: false, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getDisplayTier()).toBe('fast');
+		store.newChat();
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getDisplayTier()).toBe('fast');
+	});
+
+	it('is read too when the chat is opened from the list (resumeThread), not only after a reload', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true, floor_tier: 'balanced' };
+		openedModel = 'fast';
+		await reload();
+		store.newChat();
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getSessionTier()).toBe('fast');
+		expect(store.getDisplayTier()).toBe('balanced');
+	});
+
+	it('is the pick off Fast', async () => {
+		thread = { id: 't1', model_tier: 'deep', run_tier: 'deep', contained: true, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getDisplayTier()).toBe('deep');
+	});
+
+	it('is the pick again once a containment that could not be checked is taken back', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true, contained_unknown: 'provisioned', floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getThreadContained()).toBe(true);
+		expect(store.getDisplayTier()).toBe('balanced');
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: false };
+		await store.reconcileThread();
+		await settle();
+		expect(store.getThreadContained()).toBe(false);
+		expect(store.getDisplayTier()).toBe('fast');
 	});
 });

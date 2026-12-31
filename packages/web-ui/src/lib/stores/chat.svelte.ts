@@ -786,6 +786,9 @@ let changesetLoading = $state(false);
 let skipExtraction = $state(false);
 /** The open chat read data through a store connection (`contained` on the thread). */
 let threadContained = $state(false);
+/** The tier this contained chat runs on when Fast is chosen (`floor_tier` of the thread), or null:
+ *  not contained, or the instance stops such a chat instead of raising it. */
+let threadFloorTier = $state<string | null>(null);
 /** The link targets answers in this thread may show as links (`allowedTargets` of its messages,
  *  then every `allowed_target` event of a run). Empty for a new chat and a thread from before. */
 let allowedTargets: ReadonlySet<string> = new Set();
@@ -5093,6 +5096,11 @@ export function getSessionModel() {
 export function getSessionTier() {
 	return sessionTier;
 }
+/** The tier the chat runs on, for its model row: {@link getSessionTier}, except that a contained
+ *  chat on Fast shows the tier the engine raises it to (`contained-tier-floor.ts`). */
+export function getDisplayTier() {
+	return threadContained && sessionTier === 'fast' && threadFloorTier !== null ? threadFloorTier : sessionTier;
+}
 export function getContextWindow() {
 	return contextWindow;
 }
@@ -5191,7 +5199,7 @@ async function refreshThreadContained(opts: { afterRun?: boolean; answer?: ChatM
 	if (threadContained && threadContainedUnknown === null && !answerOwed) return;
 	const res = await fetch(`${getApiBase()}/threads/${encodeURIComponent(sid)}`).catch(() => null);
 	if (!res?.ok || sessionId !== sid) return;
-	const data = (await res.json().catch(() => null)) as { thread?: { contained?: boolean; contained_unknown?: unknown } | null } | null;
+	const data = (await res.json().catch(() => null)) as { thread?: { contained?: boolean; contained_unknown?: unknown; floor_tier?: unknown } | null } | null;
 	// Checked again after the body: the user may have switched chats while it arrived.
 	if (sessionId !== sid || !data?.thread) return;
 	if (data.thread.contained !== true) {
@@ -5205,6 +5213,7 @@ async function refreshThreadContained(opts: { afterRun?: boolean; answer?: ChatM
 	}
 	threadContained = true;
 	threadContainedUnknown = readContainedUnknown(data.thread.contained_unknown);
+	threadFloorTier = data.thread.floor_tier === 'balanced' ? 'balanced' : null;
 	// A run of this chat already going began with the chat contained, as it is now known.
 	if (threadContainedUnknown === null && isStreaming) containedAtRunStart = true;
 	// A record that could not be read says nothing about this run: no line under its answer.
@@ -5349,6 +5358,7 @@ export function newChat() {
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	threadFloorTier = null;
 	allowedTargets = new Set();
 	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
@@ -5842,6 +5852,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	threadFloorTier = null;
 	allowedTargets = new Set();
 	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
@@ -5941,11 +5952,12 @@ export async function resumeThread(threadId: string): Promise<void> {
 		if (threadRes.ok) {
 			// thread is null for an old/missing thread (server now returns 200 +
 			// threadMissing instead of 404) — guard before reading.
-			const threadData = (await threadRes.json()) as { thread: { skip_extraction: number; contained?: boolean; contained_unknown?: unknown } | null };
+			const threadData = (await threadRes.json()) as { thread: { skip_extraction: number; contained?: boolean; contained_unknown?: unknown; floor_tier?: unknown } | null };
 			if (threadData.thread) {
 				skipExtraction = !!threadData.thread.skip_extraction;
 				threadContained = threadData.thread.contained === true;
 				threadContainedUnknown = threadContained ? readContainedUnknown(threadData.thread.contained_unknown) : null;
+				threadFloorTier = threadContained && threadData.thread.floor_tier === 'balanced' ? 'balanced' : null;
 			}
 		}
 

@@ -8,7 +8,7 @@ export class CostGuard {
   private readonly maxBudgetUSD: number;
   private readonly warnAtUSD: number;
   private readonly maxIterations: number;
-  private readonly pricePerM: { input: number; output: number; cacheWrite: number; cacheRead: number };
+  private pricePerM: { input: number; output: number; cacheWrite: number; cacheRead: number };
   private inputTokens = 0;
   private outputTokens = 0;
   private cacheWriteTokens = 0;
@@ -52,6 +52,21 @@ export class CostGuard {
     this.warnAtUSD = config.warnAtUSD ?? this.maxBudgetUSD * 0.8;
     this.maxIterations = config.maxIterations ?? 200;
     this.pricePerM = getPricing(model);
+  }
+
+  /**
+   * Price from here on at another model's rates: the agent moved to a contained chat's floor model
+   * (`Agent._applyContainedFloor`). Only ever upward, so tokens already counted on the cheaper
+   * model are priced at the dearer one: the guard errs toward stopping early, never late.
+   */
+  repriceTo(model: string): void {
+    const next = getPricing(model);
+    this.pricePerM = {
+      input: Math.max(this.pricePerM.input, next.input),
+      output: Math.max(this.pricePerM.output, next.output),
+      cacheWrite: Math.max(this.pricePerM.cacheWrite, next.cacheWrite),
+      cacheRead: Math.max(this.pricePerM.cacheRead, next.cacheRead),
+    };
   }
 
   /** Record a turn's usage. Returns true if budget is exceeded. */

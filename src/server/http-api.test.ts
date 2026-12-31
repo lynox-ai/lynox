@@ -12259,6 +12259,40 @@ describe('LynoxHTTPApi', () => {
         expect(await runTier('deep', block('deep', 'fast'))).toEqual({ status: 200, stored: 'deep', run: undefined });
       });
 
+      async function floorTier(contained: boolean, userConfig: Record<string, unknown>, exchange = true): Promise<string | undefined> {
+        const e = engineRef();
+        const origConfig = e.config; const origUc = e.getUserConfig; const origCtx = e.getToolContext;
+        const savedEnv = process.env['LYNOX_SHOPIFY_EXCHANGE'];
+        if (exchange) process.env['LYNOX_SHOPIFY_EXCHANGE'] = '1'; else delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
+        e.config = { model: 'balanced' };
+        const ids = new Set<string>(contained ? [TID] : []);
+        e.getToolContext = (): unknown => ({ tools: [], containment: {
+          isContained: () => contained,
+          containedThreadIds: () => ids,
+          threadStates: () => ({ contained: ids, unknown: new Set<string>() }),
+        } });
+        e.getUserConfig = (): unknown => userConfig;
+        try {
+          let body: { thread: { floor_tier?: string } } | undefined;
+          await withThreadStore({ getThread: (id: string) => (id === TID ? { id: TID, model_tier: 'fast' } : null) }, async () => {
+            const res = await jsonFetch(`/api/threads/${TID}`);
+            body = await res.json() as typeof body;
+          });
+          return body?.thread.floor_tier;
+        } finally {
+          e.config = origConfig; e.getUserConfig = origUc; e.getToolContext = origCtx;
+          if (savedEnv === undefined) delete process.env['LYNOX_SHOPIFY_EXCHANGE']; else process.env['LYNOX_SHOPIFY_EXCHANGE'] = savedEnv;
+        }
+      }
+
+      it('says the tier a contained chat on Fast runs on, only where the instance raises it (floor_tier)', async () => {
+        expect(await floorTier(true, {})).toBe('balanced');
+        expect(await floorTier(false, {})).toBeUndefined();
+        expect(await floorTier(true, {}, false)).toBeUndefined();
+        // A cap at fast stops the chat instead: nothing to show as raised.
+        expect(await floorTier(true, { max_tier: 'fast' })).toBeUndefined();
+      });
+
       it('is not the live session\'s tier of the moment (a compaction runs on the fast tier)', async () => {
         expect(await runTier('deep', { max_tier: 'deep' }, 'fast')).toEqual({ status: 200, stored: 'deep', run: 'deep' });
         // Not even looked up: a lookup marks the session used and keeps it from being dropped.

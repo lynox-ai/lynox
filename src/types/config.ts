@@ -159,6 +159,11 @@ export interface AgentConfig {
    *  call ended after its `turn_end` then books no estimate on top. Default false: a consumer
    *  that drops `turn_end` (a spawned child's stream) leaves that usage on no line. */
   turnEndUsageCounted?: boolean | undefined;
+  /** What this agent does once its chat is contained, when it is built on the fast tier
+   *  (`contained-tier-floor.ts`). Absent: nothing (another tier, or no store connected). */
+  containedFloor?: import('../core/contained-tier-floor.js').ContainedFloor | undefined;
+  /** Called once when the agent moved to its floor model, before that request is sent. */
+  onContainedFloorRaised?: (() => void) | undefined;
   spawnDepth?:         number | undefined;
   briefing?:           string | undefined;
   /** The `<secrets>` listing of the vault, given with the briefing but only to an owner's turn:

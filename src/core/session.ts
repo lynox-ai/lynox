@@ -31,7 +31,8 @@ import type {
   ToolCallRecorder,
 } from '../types/index.js';
 import { effectiveContextWindow, profileNamed } from '../types/index.js';
-import { resolveRunModel, resolveTierModel, resolveAgentModel, hybridSlotClientConfig, effectiveProviderForRun } from './tier-resolver.js';
+import { resolveRunModel, resolveTierModel, resolveAgentModel, hybridSlotClientConfig, effectiveProviderForRun, type TierProviderSnapshot } from './tier-resolver.js';
+import { CONTAINED_TIER_FLOOR_NOTE, instanceContainedFloor, threadHasNote, type ContainedFloor } from './contained-tier-floor.js';
 import { getActiveProvider, clientForTierSnapshot } from './llm-client.js';
 import { resolveProviderApiKey } from './llm/provider-keys.js';
 import { Agent, RunAbortedError, ToolLoopBreakError, ContinuationLoopError, ThinkingOnlyLoopError, ToolCallImitationError, raceRunAbort } from './agent.js';
@@ -613,6 +614,17 @@ export class Session {
    * library's default; the engine's own places name theirs (principal-sites.test.ts).
    */
   private _principal: RequestPrincipal = OWNER_PRINCIPAL;
+  /**
+   * True while a run swaps in its own tier (`RunOptions.modelTier`: the compaction summarizer,
+   * internal and without tools). Such an agent gets no contained-chat floor: it shows the person
+   * nothing, and stopping it would stop the chat's compaction.
+   */
+  private _runTierOverride = false;
+  /** Whether this thread already carries the contained-chat floor line (`CONTAINED_TIER_FLOOR_NOTE`). */
+  private _floorNoteSeen = false;
+  /** `this.usage` at the moment the run's agent moved to its contained-chat floor model, so the
+   *  run's tokens before it are priced on the model that served them (`_runCostUsd`). */
+  private _floorUsageMark: AccumulatedUsage | null = null;
   /** The tag this session's current (or last) run writes with (`runAuthorTag`). Null before the
    *  first run: nothing is written as anyone's then. */
   private _runAuthor: string | null = null;
@@ -1597,6 +1609,7 @@ export class Session {
       if (overrideTier !== this._model) {
         restoreModelTierTo = this._model;
         this._model = overrideTier;
+        this._runTierOverride = true;
         try {
           this._recreateAgent();
         } catch (err) {
@@ -1607,6 +1620,7 @@ export class Session {
           // the pre-swap agent (a failed _createAgent never reassigned it), so
           // resetting _model alone keeps state consistent — no second recreate.
           this._model = restoreModelTierTo;
+          this._runTierOverride = false;
           restoreModelTierTo = null;
           throw err;
         }
@@ -1758,6 +1772,7 @@ export class Session {
     this.agent.runLanguage = this._runPageLanguage;
 
     const usageBefore = { ...this.usage };
+    this._floorUsageMark = null;
 
     // Knowledge Graph retrieval
     // Skip for multimodal — KG retrieval operates on text queries only.
@@ -1966,12 +1981,7 @@ export class Session {
       const tokensOut = this.usage.output_tokens - usageBefore.output_tokens;
       const cacheRead = this.usage.cache_read_input_tokens - usageBefore.cache_read_input_tokens;
       const cacheWrite = this.usage.cache_creation_input_tokens - usageBefore.cache_creation_input_tokens;
-      const costUsd = calculateCost(model, {
-        input_tokens: tokensIn,
-        output_tokens: tokensOut,
-        cache_creation_input_tokens: cacheWrite,
-        cache_read_input_tokens: cacheRead,
-      });
+      const costUsd = this._runCostUsd(model, usageBefore);
 
       // In-run helper calls (the follow-up-chip recovery) spend on the pool key without
       // producing tokens in `this.usage`, so the deltas above cannot see them. Aborted helper
@@ -2208,6 +2218,26 @@ export class Session {
         }
       }
 
+      // Once per chat: the line that this chat works on Balanced although Fast is chosen
+      // (`contained-tier-floor.ts`). Looked up in the thread, so a rebuilt agent, a new
+      // session on the same thread or a failed turn does not show it twice or lose it.
+      // Its own block: a failure in the rollup above must not lose the line.
+      if (threadStore && (this.agent as { containedFloorRaised?: unknown } | null)?.containedFloorRaised === true && !this._floorNoteSeen) {
+        try {
+          this._floorNoteSeen = threadHasNote(threadStore, this.sessionId, CONTAINED_TIER_FLOOR_NOTE);
+          if (!this._floorNoteSeen) {
+            const before = threadStore.getMessageCount(this.sessionId);
+            threadStore.appendDisplayNotes(
+              this.sessionId,
+              [{ role: 'assistant', content: buildDisplayNoteContent(CONTAINED_TIER_FLOOR_NOTE) }],
+              threadStore.getNextSeq(this.sessionId),
+            );
+            threadStore.updateThread(this.sessionId, { message_count: before + 1 });
+            this._floorNoteSeen = true;
+          }
+        } catch { /* fire-and-forget, as the notes above; the next run tries again */ }
+      }
+
       // Auto-confirm retrieved memories on success
       if (knowledgeLayer && this._retrievedMemoryIds.length > 0) {
         try {
@@ -2298,12 +2328,7 @@ export class Session {
       const failedTokensOut = this.usage.output_tokens - usageBefore.output_tokens;
       const failedCacheRead = this.usage.cache_read_input_tokens - usageBefore.cache_read_input_tokens;
       const failedCacheWrite = this.usage.cache_creation_input_tokens - usageBefore.cache_creation_input_tokens;
-      const failedCostUsd = calculateCost(model, {
-        input_tokens: failedTokensIn,
-        output_tokens: failedTokensOut,
-        cache_creation_input_tokens: failedCacheWrite,
-        cache_read_input_tokens: failedCacheRead,
-      });
+      const failedCostUsd = this._runCostUsd(model, usageBefore);
 
       if (runHistory && this.currentRunId) {
         // The run's end and its spend, without the error text. A run left `running` with no spend
@@ -2511,6 +2536,7 @@ export class Session {
       // subsequent turn running on `fast` until the next explicit setModel.
       if (restoreModelTierTo !== null) {
         this._model = restoreModelTierTo;
+        this._runTierOverride = false;
         this._recreateAgent();
       }
     }
@@ -3488,6 +3514,44 @@ export class Session {
     return this.briefing;
   }
 
+  /**
+   * What this run spent since `before`, priced on the model that served each part: a run whose
+   * agent moved to its contained-chat floor model (`Agent._applyContainedFloor`) pays its tokens
+   * before the move on the run's model and the rest on the floor model; an agent that moved in an
+   * earlier run pays the whole run on the floor model.
+   */
+  private _runCostUsd(model: string, before: AccumulatedUsage): number {
+    const since = (now: AccumulatedUsage, from: AccumulatedUsage) => ({
+      input_tokens: now.input_tokens - from.input_tokens,
+      output_tokens: now.output_tokens - from.output_tokens,
+      cache_creation_input_tokens: now.cache_creation_input_tokens - from.cache_creation_input_tokens,
+      cache_read_input_tokens: now.cache_read_input_tokens - from.cache_read_input_tokens,
+    });
+    // A partial agent double (several suites, the pipeline path) has neither field.
+    const agent = this.agent as { containedFloorRaised?: unknown; model?: unknown } | null;
+    const raised = agent?.containedFloorRaised === true && typeof agent.model === 'string' ? agent.model : undefined;
+    if (raised === undefined) return calculateCost(model, since(this.usage, before));
+    const mark = this._floorUsageMark;
+    if (mark === null) return calculateCost(raised, since(this.usage, before));
+    return calculateCost(model, since(mark, before)) + calculateCost(raised, since(this.usage, mark));
+  }
+
+  /**
+   * What the agent built now does once its chat is contained (`contained-tier-floor.ts`): only a
+   * chat agent on the fast tier has a floor. Not one on a named profile (it pins its own model),
+   * and not the compaction summarizer's tier swap (`_runTierOverride`).
+   */
+  private _containedFloor(agentSnap: TierProviderSnapshot, baseProvider: LLMProvider): ContainedFloor | undefined {
+    if (this._profileOverride || this._runTierOverride) return undefined;
+    return instanceContainedFloor({
+      userConfig: this.engine.getUserConfig(),
+      language: noticeLanguage(this.engine.config.language),
+      tier: this._model,
+      agentSnap,
+      baseProvider,
+    });
+  }
+
   private _createAgent(): void {
     const engine = this.engine;
     const userConfig = engine.getUserConfig();
@@ -3538,8 +3602,10 @@ export class Session {
     // being wrong.
     const streamHandler: EmittingStreamHandler = async (event: EmittedStreamEvent) => {
       if (event.type === 'turn_end') {
-        // Inject actual model so the client can compute correct costs
-        (event as { model?: string }).model = model;
+        // Inject actual model so the client can compute correct costs: the floor model once a
+        // contained chat moved to it (`contained-tier-floor.ts`), the agent's own model otherwise.
+        const running = this.agent as { containedFloorRaised?: unknown; model?: unknown } | null;
+        (event as { model?: string }).model = running?.containedFloorRaised === true && typeof running.model === 'string' ? running.model : model;
         // Inject the effective context window so the CLI footer (+ any client)
         // meters usage against the real per-tier window instead of a hardcoded
         // 200k — managed Mistral 262k, self-host/BYOK declared, user-cap, etc.
@@ -3654,6 +3720,8 @@ export class Session {
       sendOrigin: this._runSendOrigin,
       confirmedReadHosts: this._runConfirmedReadHosts,
       noticeLanguage: noticeLanguage(this.engine.config.language),
+      containedFloor: this._containedFloor(tierSnap, baseProvider),
+      onContainedFloorRaised: () => { this._floorUsageMark = { ...this.usage }; },
       conversationLatch: this._latch(),
       onOriginRefused: (refusal) => { this._originRefusals.push(refusal); },
       // Every agent this session builds is built for the principal of the run in flight, or
