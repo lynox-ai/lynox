@@ -65,6 +65,9 @@ export interface SaveArtifactOpts {
 	type?: ArtifactType;
 	description?: string;
 	id?: string;
+	/** The chat the save comes from: from a chat that read a store, the engine stamps it as that
+	 *  chat's save, or refuses it where it cannot. */
+	source_thread_id?: string;
 }
 
 /** Why the server refused a save, where it named a reason the UI can say in the person's
