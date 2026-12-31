@@ -725,9 +725,26 @@ describe('whether the pause notice tells a webhook event the pause ended', () =>
     expect(pauseNoticeCovers(b.db, t, ev)).toBe(false);
   });
 
+  it('covers it once the notice was claimed after the event ended, whatever became of the plan since', () => {
+    const { b, t, ev } = setup();
+    noticed(b, t, ENDED_S + 1);
+    b.db.prepare("UPDATE triggers SET status = 'completed', paused_at = NULL WHERE id = ?").run(t);
+    restore();
+    restore = setPlanPauseForTests(false);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(true);
+    noticed(b, t, ENDED_S - 1);
+    expect(pauseNoticeCovers(b.db, t, ev), 'control: claimed before the end').toBe(false);
+  });
+
   it('reads only the event of that trigger', () => {
-    const { b, t } = setup();
-    expect(pauseNoticeCovers(b.db, t, 'ev-other')).toBe(false);
+    const { b, t, ev } = setup();
+    const other = plan(b, 'p-other');
+    b.db.prepare(
+      `INSERT INTO inbound_events (id, trigger_id, dedup_key, received_at, state, reason, values_json, headers_json, updated_at)
+       VALUES ('ev-2', ?, 'k-2', ?, 'failed', 'x', NULL, '{}', ?)`,
+    ).run(other, new Date((ENDED_S - 10) * 1000).toISOString(), new Date(ENDED_S * 1000).toISOString());
+    expect(pauseNoticeCovers(b.db, t, ev), 'control: its own event').toBe(true);
+    expect(pauseNoticeCovers(b.db, t, 'ev-2')).toBe(false);
   });
 });
 

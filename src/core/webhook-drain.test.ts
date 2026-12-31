@@ -1492,6 +1492,41 @@ describe('the webhook drain', () => {
     }
   });
 
+  it('tells the owner of an event its paused plan ended when the check of the pause\'s notice fails', async () => {
+    const restore = setPlanPauseForTests(true);
+    try {
+      const t = sharedTrigger();
+      const id = deliver(t);
+      const ends = vi.fn(() => {
+        engineDb.getDb().prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(Date.now(), t);
+        return { endRow: () => null };
+      });
+      (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = ends;
+      await loop.tick();
+      await settled(t, id, 'failed');
+      // The check's query fails: the event is told rather than lost, though the notice would cover it.
+      const db = engineDb.getDb();
+      const prepare = db.prepare.bind(db);
+      const spy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
+        if (sql.includes('JOIN inbound_events e ON e.trigger_id = t.id')) throw new Error('disk I/O error');
+        return prepare(sql);
+      }) as typeof db.prepare);
+      const err = vi.spyOn(process.stderr, 'write');
+      try {
+        await loop.tick();
+        await loop.tick();
+      } finally {
+        spy.mockRestore();
+      }
+      const logged = err.mock.calls.some((c) => String(c[0]).includes('pause notice check failed'));
+      err.mockRestore();
+      expect(pushes('access has ended')).toBe(1);
+      expect(logged).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
   it('runs an event as the owner\'s when the owner took the plan over after the drain read its trigger', async () => {
     const restore = setPlanPauseForTests(true);
     try {

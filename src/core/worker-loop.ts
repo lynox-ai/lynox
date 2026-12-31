@@ -2850,9 +2850,10 @@ export class WorkerLoop {
             // A run a spending limit stopped was told by its own push (`#recordLimitStop`), once per
             // stop of the same kind in a row, as a schedule's.
             if (ended.reason !== null && eventLimitStoppedStep(ended.reason) !== undefined) continue;
-            // A run its paused plan ended is told by the pause's notice when that notice is still to
-            // be sent or was claimed after the run ended; claimed before, with the switch off or the
-            // plan completed, the drain tells it itself, in the pause's own sentence.
+            // A run its paused plan ended is told by the pause's notice when that notice was claimed
+            // after the run ended, or is still to be claimed and will be; otherwise (claimed before,
+            // the switch off, the plan taken over or completed) the drain tells it itself, in the
+            // pause's own sentence.
             const toldByPause = TOLD_BY_PAUSE.has(ended.reason ?? '');
             // The event is already marked reported: a check that throws tells it rather than lose it.
             if (toldByPause && this.#pauseNoticeCovers(engineDb, triggerId, ended.id)) continue;
@@ -2995,12 +2996,6 @@ export class WorkerLoop {
     return shopHost === null || typeof named !== 'string' || named.toLowerCase() !== shopHost;
   }
 
-  /**
-   * One report of an event, outside any run: lynox's own sentence, never an error's text. The owner
-   * reads it under the trigger's title. Beside the owner only the mandate that set the trigger up
-   * hears it (`eventMandate`), under the name the plan has for that person (`#planNameFor`); no
-   * trigger read, or a mark that does not name that person whole, and the owner alone hears it.
-   */
   /** {@link pauseNoticeCovers}, read as not covering when it cannot be read: told twice beats never. */
   #pauseNoticeCovers(engineDb: NonNullable<ReturnType<Engine['getEngineDb']>>, triggerId: string, eventId: string): boolean {
     try {
@@ -3011,6 +3006,12 @@ export class WorkerLoop {
     }
   }
 
+  /**
+   * One report of an event, outside any run: lynox's own sentence, never an error's text. The owner
+   * reads it under the trigger's title. Beside the owner only the mandate that set the trigger up
+   * hears it (`eventMandate`), under the name the plan has for that person (`#planNameFor`); no
+   * trigger read, or a mark that does not name that person whole, and the owner alone hears it.
+   */
   #sayEvent(triggerId: string, title: string, sentence: string, trigger: TriggerRecord | undefined): void {
     process.stderr.write(`[lynox:worker] ${this.#planInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
