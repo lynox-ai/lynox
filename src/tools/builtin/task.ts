@@ -12,7 +12,7 @@ import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isP
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { hasMemberEnd, runEndShownAs } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
-import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, endForMandates, type WorkerNotices } from '../../core/worker-notices.js';
+import { CHAT_DELETED_RESULT, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, endForMandates, type WorkerNotices } from '../../core/worker-notices.js';
 import { BULK_NOTICES } from '../../core/bulk-notices.js';
 import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
@@ -83,11 +83,11 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
   ['limit_stopped', 'STOPPED AT A SPENDING LIMIT (the steps before it finished and kept their results; the others did not run; not a failure)'],
 ]);
 /** The results of a stop lynox made, not the owner: an access that ended, an answer from another
- *  chat it would not take. Read by the whole stored sentence, as {@link engineRunResults} reads it;
+ *  chat it would not take, the chat the run took place in deleted. Read by the whole stored sentence, as {@link engineRunResults} reads it;
  *  a bulk pass whose access ended before its approval is stored in the instance's language, so its
  *  sentence is built here from the same parts, for each language and each stage it can end in. */
 const LYNOX_STOP_RESULTS: ReadonlySet<string> = new Set([
-  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT,
+  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, CHAT_DELETED_RESULT,
   FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, ERASED_PLAN_RESULT,
   ...Object.values(BULK_NOTICES).flatMap((say) => (['preview', 'judge'] as const).map((phase) => say.halted(phase, BULK_HALT_REASONS.mandateEnded))),
 ]);
@@ -391,7 +391,7 @@ export function engineRunResults(): ReadonlySet<string> {
       .map(([, v]) => v)),
     ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.values(FIXED_NOTICE_SENTENCES).flatMap((sentences) => sentences?.(notices) ?? [])),
     ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.values(VALUE_NOTICE_BARE_FORMS).flatMap((sentences) => sentences?.(notices) ?? [])),
-    ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, PLAN_ENDED_RESULT,
+    ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, PLAN_ENDED_RESULT, CHAT_DELETED_RESULT,
     MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WEBHOOK_ASKS_RESULT,
     WAIT_EXPIRED_RESULT, MANDATE_ENDED_RESULT, WATCH_URL_MISSING_RESULT, WATCH_READ_UNRECORDED_RESULT,
     FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,

@@ -2698,6 +2698,21 @@ describe('runManifest — the end of the run that started it', () => {
     expect(state.error).toContain(WORKFLOW_STOPPED_ERROR);
   });
 
+  it('starts no further sub-step of a nested pipeline once the question chat of the run that holds it was deleted', async () => {
+    // The outer run asks its owner (`questionWait`); the nested run asks nothing and reads that
+    // channel as `heldQuestionWait`. Without it the nested run starts its second sub-step.
+    const wait = { unanswered: false, unansweredBecause: undefined as 'expired' | 'not_asked' | 'thread_deleted' | undefined, pausedMs: () => 0 };
+    mockSpawnInline.mockClear();
+    mockSpawnInline.mockImplementationOnce(async () => {
+      wait.unanswered = true; wait.unansweredBecause = 'thread_deleted';
+      return { result: 'r1', tokensIn: 1, tokensOut: 1, durationMs: 1 };
+    });
+    const state = await runManifest(NESTED, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [], questionWait: wait });
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    expect(state.status).toBe('failed');
+    expect(state.error).toContain(WORKFLOW_QUESTION_THREAD_DELETED_ERROR);
+  });
+
   it('ends the nested run with the sentence handed for that end, which its step fails with', async () => {
     const end = new AbortController();
     mockSpawnInline.mockClear();

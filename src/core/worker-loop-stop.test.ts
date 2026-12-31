@@ -30,12 +30,12 @@ import type { Engine } from './engine.js';
 import type { Session } from './session.js';
 import type { DeliverySummary, NotificationRouter } from './notification-router.js';
 import type { TriggerRecord, TriggerEffect, PlannedPipeline } from '../types/index.js';
-import { stopHandleOf, keepsQuestionForNextProcess } from './worker-loop.js';
+import { stopHandleOf, keepsQuestionForNextProcess, CHAT_DELETED_RESULT } from './worker-loop.js';
 import type { ActiveTask } from './worker-loop.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { getPipelineStore } from '../tools/builtin/pipeline.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
-import { noteMemberConnection } from './member-connection-notes.js';
+import { noteMemberConnection, runEndAs } from './member-connection-notes.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 
 /**
@@ -615,6 +615,126 @@ describe('stopping a running background task', () => {
 
     expect(h.loop.stopTask('trg-stop')).toEqual({ kind: 'requested', via: 'wait' });
     await waitUntil('the parked turn to come back despite the throwing abort', () => h.resumed());
+  });
+});
+
+describe('deleting the chat a background task runs in — stopChatRuns', () => {
+  // The harness's run takes place in the chat `thread-stop` (its session id). Asserted is what
+  // the run is RECORDED as and what it pushes, which exist only once the run has settled.
+  it('a computing run in the chat is stopped, recorded with the chat-deleted sentence, and pushes nothing', async () => {
+    const h = makeHarness({ withChannels: true });
+    await h.running;
+    expect(h.loop.isChatRunning('thread-stop')).toBe(true);
+
+    expect(h.loop.stopChatRuns('thread-stop')).toEqual(['trg-stop']);
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+
+    const t = h.history.getTrigger('trg-stop')!;
+    expect(t.last_run_status).toBe('stopped');
+    expect(t.last_run_result).toBe(CHAT_DELETED_RESULT);
+    expect(h.abortCalls(), 'the turn in flight was ended').toBe(1);
+    await waitUntil('the run to leave', () => h.loop.activeTaskCount === 0);
+    expect(h.notifications(), 'the owner deleted the chat: no push').toEqual([]);
+    expect(h.loop.isChatRunning('thread-stop')).toBe(false);
+  });
+
+  it('a run parked on its question in the chat is stopped the same way, and pushes nothing', async () => {
+    const h = makeHarness({ park: true, withChannels: true });
+    await h.parked;
+    const before = h.notifications().length;
+
+    expect(h.loop.stopChatRuns('thread-stop')).toEqual(['trg-stop']);
+    await waitUntil('the parked turn to come back', () => h.resumed());
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+
+    const t = h.history.getTrigger('trg-stop')!;
+    expect(t.last_run_status).toBe('stopped');
+    expect(t.last_run_result).toBe(CHAT_DELETED_RESULT);
+    await waitUntil('the run to leave', () => h.loop.activeTaskCount === 0);
+    expect(h.notifications().slice(before), 'no push for the stop').toEqual([]);
+  });
+
+  it('a run in another chat is not stopped, and goes on to its own end', async () => {
+    const h = makeHarness({ withChannels: true });
+    await h.running;
+
+    expect(h.loop.isChatRunning('thread-other')).toBe(false);
+    expect(h.loop.stopChatRuns('thread-other')).toEqual([]);
+    expect(h.abortCalls()).toBe(0);
+
+    h.finishTurn('the report is done');
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+    expect(h.history.getTrigger('trg-stop')?.last_run_status).toBe('success');
+    expect(h.history.getTrigger('trg-stop')?.last_run_result).not.toBe(CHAT_DELETED_RESULT);
+  });
+
+  it('a run whose stop was requested already is not asked again', async () => {
+    const h = makeHarness();
+    await h.running;
+    expect(h.loop.stopTask('trg-stop')).toEqual({ kind: 'requested', via: 'session' });
+    expect(h.loop.stopChatRuns('thread-stop')).toEqual([]);
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+    // The owner's stop came first: it is recorded as theirs, not as the chat's deletion.
+    expect(h.history.getTrigger('trg-stop')?.last_run_result).not.toBe(CHAT_DELETED_RESULT);
+  });
+
+  it('a run with member lines and a refused send, stopped by the chat\'s delete: the sentence replaces the result, the lines stay, the refused block goes with the result', async () => {
+    // The refused block is part of the result it replaces, and its named line can carry a recipient
+    // from what the run read; the member lines are lynox's own, for the owner.
+    const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';
+    const h = makeHarness({
+      park: true, memberLine: LINE,
+      originRefusals: [{ targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } }],
+    });
+    await h.parked;
+    expect(h.loop.stopChatRuns('thread-stop')).toEqual(['trg-stop']);
+    await waitUntil('the parked turn to come back', () => h.resumed());
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+
+    const t = h.history.getTrigger('trg-stop')!;
+    expect(t.last_run_status).toBe('stopped');
+    expect(t.last_run_result).toBe(CHAT_DELETED_RESULT);
+    expect(t.last_run_member_notes).toEqual([LINE]);
+    expect(t.last_run_refused, 'no refused block without the result it was part of').toBeUndefined();
+    const sentences = { forMandates: 'FIXED SENTENCE', readRefusedReport: 'READ REPORT' };
+    const other: RequestPrincipal = { kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' };
+    // Anyone else reads lynox's sentence for an end with lines, nothing of the run or its refusal.
+    expect(runEndAs(t, other, sentences)).toBe('FIXED SENTENCE');
+    // The owner reads the chat-deleted sentence with the lines under it.
+    const owner = runEndAs(t, OWNER_PRINCIPAL, sentences) ?? '';
+    expect(owner.startsWith(CHAT_DELETED_RESULT)).toBe(true);
+    expect(owner).toContain(LINE);
+    expect(owner).not.toContain('x@evil.example');
+  });
+
+  it('a pickup continuing in the chat is found before its session exists, and stopped once it has one', () => {
+    // A run picking up an answer from the chat carries `continueThreadId` from the decision on.
+    // Before its session exists no abort reaches it: the delete's poll asks again until one does.
+    const h = makeHarness({ dispatch: false });
+    const tasks = (h.loop as unknown as { activeTasks: Map<string, Partial<ActiveTask>> }).activeTasks;
+    const entry: Partial<ActiveTask> = {
+      effect: 'run_agent', continueThreadId: 'thread-pickup',
+      ownerStop: new AbortController(), controller: new AbortController(),
+    };
+    tasks.set('trg-pickup', entry);
+    try {
+      expect(h.loop.isChatRunning('thread-pickup')).toBe(true);
+      expect(h.loop.isChatRunning('thread-other')).toBe(false);
+      expect(h.loop.stopChatRuns('thread-pickup'), 'nothing reads an abort yet').toEqual([]);
+      expect(entry.chatDeleted, 'not marked when not stopped').toBeUndefined();
+      const abort = vi.fn();
+      entry.session = { sessionId: 'thread-pickup', abort } as unknown as Session;
+      expect(h.loop.stopChatRuns('thread-pickup')).toEqual(['trg-pickup']);
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(entry.chatDeleted).toBe(true);
+    } finally {
+      tasks.delete('trg-pickup');
+    }
   });
 });
 

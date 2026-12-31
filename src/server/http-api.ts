@@ -8631,20 +8631,42 @@ export class LynoxHTTPApi {
       // the workflows' step outputs forgotten and the debug capture's files unlinked. Those steps
       // are recorded as owed in the transaction that deletes the chat, and the record keeps the
       // ones that failed: the engine's erasure sweep runs them again (`retryChatCleanups`), since
-      // a second delete finds no chat. The chat's run this server holds a slot for was stopped above
-      // (`reclaimRunSlot`), and a workflow it started ends with it. Any other run in the chat is not
-      // stopped here, unless it waits on a question in it: withdrawing the question ends the wait.
-      // A contained chat keeps its `contained` rows: they hold ids only.
+      // a second delete finds no chat. The chat's slot run was stopped above (`reclaimRunSlot`), and
+      // a workflow it started ends with it. A background task's run in the chat, or a workflow run
+      // asking its question there, is stopped and recorded as stopped by the chat's deletion; a run
+      // of this process picking up an answer from the chat meanwhile goes to a new thread (another
+      // engine process sees the chat deleted only once the delete commits). The delete waits for
+      // those runs, at most ERASURE_WAIT_BOUND_MS (so it can take that long when one does not
+      // stop). What a run still going after that writes outside run history is not marked; run
+      // history blanks what lands under the chat. A question waited on is withdrawn. A contained
+      // chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
       const runHistory = engine.getRunHistory();
       if (!requireService(res, runHistory, 'Run history')) return;
       const { eraseThreads, threadErasureIds, recordChatCleanup, settleChatCleanup } = await import('../core/thread-erasure.js');
-      const erased = await eraseThreads(
-        engine.getContainedSinks(),
-        { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
-        { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
-        { inHistoryTx: recordChatCleanup(id) },
-      );
+      const workerLoop = engine.getWorkerLoop();
+      // Released once the erasure has committed or failed: after the commit the chat reads deleted.
+      const releaseDeleting = workerLoop?.markChatDeleting(id);
+      let erased: Awaited<ReturnType<typeof eraseThreads>>;
+      try {
+        if (workerLoop !== null && workerLoop.isChatRunning(id)) {
+          const { waitUntil, ERASURE_WAIT_BOUND_MS } = await import('../core/containment-erasure.js');
+          // Every poll asks again: a run in a phase that reads no abort yet is asked until it stops.
+          await waitUntil(() => {
+            workerLoop.stopChatRuns(id);
+            return !workerLoop.isChatRunning(id);
+          }, ERASURE_WAIT_BOUND_MS);
+          if (workerLoop.isChatRunning(id)) process.stderr.write(`[lynox:thread-delete] a task run of thread ${id.slice(0, 8)} still going after the wait, deleting anyway\n`);
+        }
+        erased = await eraseThreads(
+          engine.getContainedSinks(),
+          { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
+          { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
+          { inHistoryTx: recordChatCleanup(id) },
+        );
+      } finally {
+        releaseDeleting?.();
+      }
       if (!erased.ok && erased.stage === 'own') {
         process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${erased.failed.join('; ')}\n`);
         jsonResponse(res, 500, {

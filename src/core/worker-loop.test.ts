@@ -2272,6 +2272,57 @@ describe('WorkerLoop', () => {
       expect(prompt, 'and the answer reached the run').toContain('Yes, send it.');
     });
 
+    it.each([[true, undefined], [false, 'thread-parked']] as const)('a pickup while the answer\'s chat is being deleted (marked: %s) goes to a new thread; released, it continues there', async (marked, expected) => {
+      // The delete marks the chat before it looks for its runs (`markChatDeleting`): a pickup
+      // deciding after that does not continue in a chat whose erasure runs. Released (the delete
+      // committed or failed), the mark is gone.
+      configurePersistentBudget({ costProvider: spend(0.22), dailyCapUSD: 15 });
+      const answeredStore = {
+        getAnsweredForTrigger: vi.fn(() => ({
+          id: 'prompt-1', session_id: 'thread-parked', question: 'Send the report?', answer: 'Yes, send it.',
+        })),
+        releaseTrigger: vi.fn(),
+      } as unknown as PromptStore;
+      const session = makeSession('Report sent.');
+      const engine = makeEngine({ taskManager: makeTaskManager([makeTask()]), session, promptStore: answeredStore });
+      const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+      const release = loop.markChatDeleting('thread-parked');
+      if (!marked) release();
+
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      release();
+
+      expect(session.run, 'the answered trigger still ran').toHaveBeenCalled();
+      const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as { sessionId?: string };
+      expect(opts.sessionId).toBe(expected);
+    });
+
+    it('a pickup that continues in the answer\'s chat is found by that chat before its session exists', async () => {
+      // `continueThreadId` is on the run's entry from the decision on: a delete looking for the
+      // chat's runs while the session is still being built finds this one.
+      configurePersistentBudget({ costProvider: spend(0.22), dailyCapUSD: 15 });
+      const answeredStore = {
+        getAnsweredForTrigger: vi.fn(() => ({
+          id: 'prompt-1', session_id: 'thread-parked', question: 'Send the report?', answer: 'Yes, send it.',
+        })),
+        releaseTrigger: vi.fn(),
+      } as unknown as PromptStore;
+      const session = makeSession('Report sent.');
+      const engine = makeEngine({ taskManager: makeTaskManager([makeTask()]), session, promptStore: answeredStore });
+      const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+      const seen: boolean[] = [];
+      vi.mocked(engine.createSession).mockImplementation(() => {
+        seen.push(loop.isChatRunning('thread-parked'), loop.isChatRunning('thread-other'));
+        return session;
+      });
+
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(seen).toEqual([true, false]);
+    });
+
     it.each([[['thread-parked'], true], [[], undefined]] as const)('an answered question whose thread was deleted (%j) starts the new thread with the taint and unknown in its grant set: %s', async (deletedThreads, expected) => {
       // The question was written by an earlier run, after whatever that run read, and the deleted
       // thread's record is gone with it. The task itself was created clean.

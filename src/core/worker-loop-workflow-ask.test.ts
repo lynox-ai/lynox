@@ -13,7 +13,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WorkerLoop } from './worker-loop.js';
+import { WorkerLoop, CHAT_DELETED_RESULT } from './worker-loop.js';
 import { RunHistory } from './run-history.js';
 import { PromptStore, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import { ThreadStore } from './thread-store.js';
@@ -451,6 +451,27 @@ describe('a scheduled workflow that asks its owner', () => {
     expect(h.prompts.getById(q.id)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
     expect(h.escalations()).toBe(0);
     expect(h.threads.getThread(q.session), 'the thread stays deleted').toBeUndefined();
+  });
+
+  it('a delete of the chat it asks in stops the run (stopChatRuns): recorded with the chat-deleted sentence alone, no push', async () => {
+    const h = makeHarness();
+    wf.step = askingStep([]);
+    void h.loop.tick();
+    const q = await openQuestion(h);
+    // The question's chat is the run's id; another chat finds nothing.
+    expect(q.session).toBe(wf.calls[0]!.runId);
+    expect(h.loop.stopChatRuns('another-chat')).toEqual([]);
+    expect(h.loop.isChatRunning(q.session)).toBe(true);
+    const pushedBefore = h.notified.length;
+
+    expect(h.loop.stopChatRuns(q.session)).toEqual(['trg-asks']);
+    await waitUntil('the run to end', () => h.records.length > 0);
+    expect(h.records[0]![1], 'the bare sentence, no run id appended').toBe(CHAT_DELETED_RESULT);
+    expect(h.records[0]![2]).toBe('stopped');
+    expect(h.recordedRunIds).toEqual([wf.calls[0]!.runId]);
+    expect(h.escalations()).toBe(0);
+    expect(h.notified.slice(pushedBefore), 'no push for the stop').toEqual([]);
+    expect(h.loop.isChatRunning(q.session)).toBe(false);
   });
 
   it('a step whose own error reads like the withdrawal is still a failure', async () => {

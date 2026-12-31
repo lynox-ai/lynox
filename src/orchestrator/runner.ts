@@ -230,6 +230,13 @@ export interface RunManifestOptions {
    */
   questionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined;
   /**
+   * The question channel of the run that holds this nested one (`spawnPipeline`), read only by
+   * the check before a step: a question of that run that went unanswered, or was withdrawn with
+   * its deleted chat, starts no further sub-step either. Not `questionWait`: this run asks nothing
+   * and keeps its own wall clock, and the check on a run that asks stays on that field.
+   */
+  heldQuestionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined;
+  /**
    * The chat the run was started from, for private mode: every step agent of the run, nested
    * pipelines included, gets its thread as `originThreadId` and reads its private mode live
    * (see {@link ChatOrigin}). Absent for a run no chat started — scheduled, headless, the Run
@@ -405,10 +412,12 @@ function endedWithCaller(options: RunManifestOptions, state: RunState): boolean 
  * ended on a cause of its own keeps it, as with the stop.
  */
 function questionUnanswered(options: RunManifestOptions, state: RunState): boolean {
-  if (options.questionWait?.unanswered !== true) return false;
+  // A nested run reads the channel of the run that holds it (`heldQuestionWait`).
+  const wait = options.questionWait ?? options.heldQuestionWait;
+  if (wait?.unanswered !== true) return false;
   if (state.status !== 'running') return true;
   state.status = 'failed';
-  const because = options.questionWait.unansweredBecause;
+  const because = wait.unansweredBecause;
   state.error = because === 'not_asked' ? WORKFLOW_QUESTION_NOT_ASKED_ERROR
     : because === 'thread_deleted' ? WORKFLOW_QUESTION_THREAD_DELETED_ERROR
     : WORKFLOW_QUESTION_UNANSWERED_ERROR;
@@ -1320,7 +1329,7 @@ async function executeStep(
     if (options.mockResponses !== undefined || step.runtime === 'mock') {
       r = await spawnMock(step, options.mockResponses ?? new Map());
     } else if (step.runtime === 'pipeline') {
-      r = await spawnPipeline(step, stepContext, config, options.parentTools ?? [], options.depth ?? 0, options.parentPrompt, options.userTimezone, stepCounters, options.parentMemory ?? null, options.autonomy, options.capabilityContract, options.runHistory, options.secretStore, state.runId, options.runTaint, options.parentActiveScopes, options.abortScope, options.isAcceptedParam, options.principal, options.parentToolContext, options.chatOrigin, options.parentChangeset, options.source, { stopSignal: options.stopSignal, endSignal: options.endSignal, endError: options.endError });
+      r = await spawnPipeline(step, stepContext, config, options.parentTools ?? [], options.depth ?? 0, options.parentPrompt, options.userTimezone, stepCounters, options.parentMemory ?? null, options.autonomy, options.capabilityContract, options.runHistory, options.secretStore, state.runId, options.runTaint, options.parentActiveScopes, options.abortScope, options.isAcceptedParam, options.principal, options.parentToolContext, options.chatOrigin, options.parentChangeset, options.source, { stopSignal: options.stopSignal, endSignal: options.endSignal, endError: options.endError, heldQuestionWait: options.questionWait ?? options.heldQuestionWait });
       costUsd = 0; // Cost comes from sub-pipeline steps (tracked individually)
     } else if (step.runtime === 'inline') {
       if (!options.parentTools) {

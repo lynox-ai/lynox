@@ -96,9 +96,14 @@ export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding
 /** What a swept run's result reads as. It is a RESULT, not a status: the status
  *  the sweep writes is `failed`, and this is the line a human sees next to it. */
 export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
+/**
+ * What a run reads as that was stopped because the chat it ran in, or asked its question in, was
+ * deleted (`WorkerLoop.stopChatRuns`). One sentence for a task and a workflow run.
+ */
+export const CHAT_DELETED_RESULT = 'Stopped because the chat this run took place in was deleted.';
 export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
 /** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_LIMIT_STOPPED, EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_LIMIT_STOPPED, EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT, CHAT_DELETED_RESULT]);
 /**
  * lynox's own sentences for how a run ended, on the trigger and on a webhook event. They carry
  * nothing the run read, and other paths compare with them (the drain's push, a plan's takeover,
@@ -106,7 +111,7 @@ export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_LIMIT_STO
  * own words give way to STORE_ERASED_RESULT (`TaskManager.recordTaskRun`, `WorkerLoop#settleEvent`).
  */
 export const LYNOX_END_SENTENCES: ReadonlySet<string> = new Set([
-  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, WAIT_EXPIRED_RESULT,
+  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, CHAT_DELETED_RESULT, WAIT_EXPIRED_RESULT,
   ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, EVENT_STOPPED, EVENT_LIMIT_STOPPED,
 ]);
 /** A run whose question was asked under a delegated access that ended before the answer. */
@@ -967,11 +972,11 @@ export function isOwnEventReason(stored: string): boolean {
 
 /**
  * Whether the owner may start an ended event again by hand: a failed one that kept its values,
- * unless the owner stopped its run, which said it does not run again, or its values cannot be read
- * with this instance's key, so it would only fail again.
+ * unless the owner stopped its run, which said it does not run again, or deleted the chat it ran in,
+ * or its values cannot be read with this instance's key, so it would only fail again.
  */
 export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | null, hasValues: boolean): boolean {
-  return state === 'failed' && hasValues && stored !== EVENT_STOPPED && stored !== EVENT_VALUES_UNREADABLE;
+  return state === 'failed' && hasValues && stored !== EVENT_STOPPED && stored !== CHAT_DELETED_RESULT && stored !== EVENT_VALUES_UNREADABLE;
 }
 
 /**
@@ -1038,6 +1043,7 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_RUN_LIMIT_NOT_STARTED]: 'Die Grenze pro Lauf reichte nicht für den ersten Schritt dieses Workflows, darum hat er nichts getan. lynox holt diesen Lauf nicht nach. Ändern lässt sich die Grenze unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.',
     [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
     [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
+    [CHAT_DELETED_RESULT]: 'Angehalten, weil der Chat, in dem dieser Lauf stattfand, gelöscht wurde.',
     [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
     [PLAN_ENDED_RESULT]: DE_PLAN_ENDED,
     // Stored by the webhook receiver when it does not keep a delivery.

@@ -11,8 +11,8 @@ import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { WebhookDeliveryCounts } from './webhook-alarm.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
-import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_OVERWRITE_HELD, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
-import { EVENT_LIMIT_STOPPED, EVENT_RUN_LIMIT_NOT_STARTED, WORKER_NOTICES, eventLimitStopped, isOwnEventReason } from './worker-notices.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_OVERWRITE_HELD, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun, CHAT_DELETED_RESULT } from './worker-loop.js';
+import { EVENT_LIMIT_STOPPED, EVENT_RUN_LIMIT_NOT_STARTED, WORKER_NOTICES, eventLimitStopped, isOwnEventReason, eventRunsAgain } from './worker-notices.js';
 import { LIMIT_STOP_ERRORS } from '../types/orchestration.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -1505,6 +1505,29 @@ describe('the webhook drain', () => {
     }
   });
 
+  it('a run its plan was paused during ends as the pause even when its chat was deleted too', async () => {
+    // Both marks on one run: the access's end and the pause win, so the plan still pauses.
+    const restore = setPlanPauseForTests(true);
+    try {
+      (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = () => ({ endRow: () => null, isLive: () => true });
+      runUntilStopped();
+      const t = sharedTrigger();
+      const id = deliver(t);
+      await loop.tick();
+      await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+      const entry = (loop as unknown as { activeTasks: Map<string, { chatDeleted?: boolean }> }).activeTasks.get(t);
+      expect(entry).toBeDefined();
+      entry!.chatDeleted = true;
+      engineDb.getDb().prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(Date.now(), t);
+      expect(loop.stopEndedStarters(() => true)).toEqual([t]);
+      await settled(t, id, 'failed');
+      expect(eventOf(t, id).reason).toMatch(/paused until the owner takes it over/);
+      expect(eventOf(t, id).reason).not.toBe(CHAT_DELETED_RESULT);
+    } finally {
+      restore();
+    }
+  });
+
   it('says of a run stopped because an access ended so, and tells the owner once', async () => {
     const restore = setPlanPauseForTests(true);
     try {
@@ -1642,6 +1665,23 @@ describe('the webhook drain', () => {
     await loop.tick();
     await loop.tick();
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('tells nothing of an event whose run was stopped because its chat was deleted, and offers no start by hand', async () => {
+    // The owner deleted the chat (`stopChatRuns`). Its own failure sentence beside it is told,
+    // as the positive control that the drain read both ends.
+    const t = sharedTrigger();
+    const gone = deliver(t);
+    expect(ledger.begin(gone, 'a-gone')).toBe(true);
+    expect(ledger.finish(gone, 'a-gone', { state: 'failed', reason: CHAT_DELETED_RESULT })).toBe(true);
+    const told = deliver(t);
+    expect(ledger.begin(told, 'a-told')).toBe(true);
+    expect(ledger.finish(told, 'a-told', { state: 'failed', reason: EVENT_VALUES_UNREADABLE })).toBe(true);
+    await loop.tick();
+    await loop.tick();
+    expect(pushes(EVENT_VALUES_UNREADABLE)).toBe(1);
+    expect(pushes(CHAT_DELETED_RESULT)).toBe(0);
+    expect(eventRunsAgain('failed', eventOf(t, gone).reason, true)).toBe(false);
   });
 
   it('clears, on its pass, the values of an event that failed longer ago than the window', async () => {

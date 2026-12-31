@@ -184,6 +184,28 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     expect(legacyMarker(seeded.legacy)).toBe(FIRST);
   });
 
+  it('a delete whose erasure fails releases the chat\'s deleting mark', async () => {
+    const { ks } = stores();
+    seedThread('t-mark-release');
+    const loop = (api as unknown as { engine: { getWorkerLoop: () => unknown } }).engine.getWorkerLoop();
+    if (loop === null) throw new Error('fixture: no worker loop');
+    const deleting = loop as { markChatDeleting: (id: string) => () => void };
+    const mark = deleting.markChatDeleting.bind(deleting);
+    const marks: string[] = [];
+    let releases = 0;
+    vi.spyOn(deleting, 'markChatDeleting').mockImplementation((id: string) => {
+      marks.push(id);
+      const release = mark(id);
+      return () => { releases++; release(); };
+    });
+    vi.spyOn(ks, 'markThreadDeleted').mockImplementationOnce(() => { throw new Error('disk I/O error'); });
+
+    expect((await deleteChat('t-mark-release')).status).toBe(500);
+
+    expect(marks).toEqual(['t-mark-release']);
+    expect(releases, 'released on the failure path too').toBe(1);
+  });
+
   it('a failed legacy marking answers 500 and leaves the chat; the retry keeps the durable first stamp', async () => {
     const { ts, ks, kl } = stores();
     const seeded = seedThread('t-legacy-fails');
@@ -292,6 +314,72 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
 
     expect(ps.getById(asked)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
     expect(ps.getById(kept)).toMatchObject({ status: 'pending', closed_reason: null });
+  });
+
+  it('deleting a chat stops a background task running in it and waits for it, so what it learned is marked too', async () => {
+    // A task run whose session is the chat, in the engine's real worker loop. What it writes
+    // lands at its end: shortly after it is stopped, otherwise after 1.5 s. The wait keeps the
+    // write ahead of the marking (without it the write lands unmarked); the flag says the route
+    // stopped the run, as the chat's deletion, rather than waiting out its own end.
+    const { ts, ks, kl } = stores();
+    const chat = randomUUID();
+    ts.createThread(chat, { title: 'a task runs here' });
+    const loop = (api as unknown as { engine: { getWorkerLoop: () => unknown } }).engine.getWorkerLoop();
+    if (loop === null) throw new Error('fixture: no worker loop');
+    const tasks = (loop as { activeTasks: Map<string, unknown> }).activeTasks;
+    // The chat is marked as being deleted while the run is stopped, and released afterwards.
+    const deleting = loop as { markChatDeleting: (id: string) => () => void };
+    const mark = deleting.markChatDeleting.bind(deleting);
+    const marks: string[] = [];
+    let releases = 0;
+    let markedAtStop = -1;
+    const markSpy = vi.spyOn(deleting, 'markChatDeleting').mockImplementation((id: string) => {
+      marks.push(id);
+      const release = mark(id);
+      return () => { releases++; release(); };
+    });
+    let ended!: () => void;
+    const done = new Promise<void>((resolve) => { ended = resolve; });
+    const land = (): void => {
+      if (!tasks.has('trg-in-chat')) return;
+      kl.getDb().createMemory({
+        text: `Walkfalke opens a third site (${chat})`, namespace: 'knowledge',
+        scopeType: 'global', scopeId: '', sourceThreadId: chat, embedding: [0.3, 0.2, 0.1],
+      });
+      ks.write({ text: `Walkfalke opens a third site (${chat})`, sourceChannel: 'agent', sourceUntrusted: false, sourceThreadId: chat });
+      tasks.delete('trg-in-chat');
+      ended();
+    };
+    const ownEnd = setTimeout(land, 1500);
+    const entry: Record<string, unknown> = {
+      effect: 'run_agent',
+      ownerStop: new AbortController(),
+      controller: new AbortController(),
+      session: { sessionId: chat, abort: () => { markedAtStop = marks.length - releases; clearTimeout(ownEnd); setTimeout(land, 20); } },
+    };
+    tasks.set('trg-in-chat', entry);
+    try {
+      expect((await deleteChat(chat)).status).toBe(200);
+      await done;
+    } finally {
+      clearTimeout(ownEnd);
+      tasks.delete('trg-in-chat');
+    }
+
+    const unmarkedLegacy = legacyDb().prepare('SELECT COUNT(*) AS n FROM memories WHERE source_thread_id = ? AND source_thread_deleted_at IS NULL').get(chat) as { n: number };
+    const unmarkedDurable = durableDb().prepare('SELECT COUNT(*) AS n FROM knowledge_entries WHERE source_thread_id = ? AND source_thread_deleted_at IS NULL').get(chat) as { n: number };
+    const all = legacyDb().prepare('SELECT COUNT(*) AS n FROM memories WHERE source_thread_id = ?').get(chat) as { n: number };
+    const allDurable = durableDb().prepare('SELECT COUNT(*) AS n FROM knowledge_entries WHERE source_thread_id = ?').get(chat) as { n: number };
+    // Positive control: the run did write, in both stores.
+    expect(all.n).toBe(1);
+    expect(allDurable.n).toBe(1);
+    expect(unmarkedLegacy.n).toBe(0);
+    expect(unmarkedDurable.n).toBe(0);
+    expect(entry['chatDeleted'], 'stopped as the chat\'s deletion').toBe(true);
+    expect(marks).toEqual([chat]);
+    expect(markedAtStop, 'marked while its runs were stopped').toBe(1);
+    expect(releases, 'released once the delete is done').toBe(1);
+    markSpy.mockRestore();
   });
 
   function runHistory(): RunHistory {

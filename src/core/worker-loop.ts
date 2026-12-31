@@ -21,7 +21,7 @@ import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
+import { CHAT_DELETED_RESULT, isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -293,7 +293,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 }
 
 /** A failed event's reasons that are lynox's own sentences; kept beside the sentences (`worker-notices.ts`). */
-export { OWN_FAILURE_REASONS };
+export { CHAT_DELETED_RESULT, OWN_FAILURE_REASONS };
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
@@ -539,6 +539,8 @@ export interface RunStarterSlot {
   event?: SlotEvent | undefined;
   /** Stopped because a mandate its plan depends on ended, or its plan was paused (`plan-pause.ts`). */
   accessEnded?: boolean | undefined;
+  /** Stopped because the chat it ran in, or asked its question in, was deleted (`stopChatRuns`): recorded so, told to nobody. */
+  chatDeleted?: boolean | undefined;
   /** Recorded as a paused plan's run: the schedule kept, and the tick tells the owner. */
   endedPaused?: boolean | undefined;
   /** The run's effect. A bulk run's end is booked only under its run lease (`#recordRun`). */
@@ -673,6 +675,18 @@ export interface ActiveTask {
   stopMarkFailed?: boolean | undefined;
   /** See {@link RunStarterSlot.accessEnded}. */
   accessEnded?: boolean | undefined;
+  /** See {@link RunStarterSlot.chatDeleted}. */
+  chatDeleted?: boolean | undefined;
+  /**
+   * The chat a run picking up an answer continues in, set when that is decided (`continueIn`),
+   * before its session exists: a delete of that chat finds the run by this (`stopChatRuns`).
+   */
+  continueThreadId?: string | undefined;
+  /**
+   * The chat a `run_workflow` run asks its owner in (`#workflowQuestions`, the run's id): the run
+   * has no session, so a delete of that chat finds the run by this (`stopChatRuns`).
+   */
+  questionThreadId?: string | undefined;
   /** See {@link RunStarterSlot.endedPaused}. */
   endedPaused?: boolean | undefined;
   /** See {@link RunStarterSlot.leaseFenced}. */
@@ -958,6 +972,13 @@ export class WorkerLoop {
   private ticking = false; // prevent overlapping ticks
   private readonly activeTasks = new Map<string, ActiveTask>();
   /**
+   * Chats a delete in this process is erasing right now (`markChatDeleting`): a run of this process
+   * picking up an answer from one goes to a new thread, as for a deleted chat, so nothing it writes
+   * lands under that chat while the erasure runs. Another engine process does not see the mark;
+   * once the delete committed, the thread store's own mark covers every process.
+   */
+  readonly #chatsDeleting = new Map<string, number>();
+  /**
    * Triggers the tick's re-arm made due only because their question was answered: not due on a
    * schedule of their own (a one-shot, or a cron or watch whose next run is still ahead). The next
    * run of each takes its entry (`ActiveTask.dueOnlyByAnswer`). In this process only: after a
@@ -1212,6 +1233,7 @@ export class WorkerLoop {
     if (live !== undefined) live.ended = status;
     // A run stopped because its plan's access ended says so, not "on your instruction"; and when
     // its plan is paused, or a member's end is proven now, it keeps its schedule (`plan-pause.ts`).
+    // Checked first, so a plan whose access ended still pauses when its chat was deleted too.
     if (status === 'stopped' && slot?.accessEnded === true && planPauseOn()) {
       const paused = this.#pauseForStop(id);
       result = paused ? ACCESS_ENDED_PAUSED_RESULT : ACCESS_ENDED_RESULT;
@@ -1224,6 +1246,13 @@ export class WorkerLoop {
         opts = { keepSchedule: true, ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) };
         slot.endedPaused = true;
       }
+    } else if (status === 'stopped' && slot?.chatDeleted === true) {
+      // A run stopped because its chat was deleted says so, not "on your instruction". Not behind
+      // the pause switch: it pauses nothing. The refused lines go with the result they are a block
+      // of, as for an access's end: their named line can carry text from outside. The
+      // member-connection lines stay: they are lynox's own lines for the owner.
+      result = CHAT_DELETED_RESULT;
+      refused = undefined;
     }
     // A webhook run's event takes the end where nothing more specific was set: lynox's own
     // sentence, or the masked error of a run that threw.
@@ -1965,6 +1994,56 @@ export class WorkerLoop {
       if (this.stopTask(taskId).kind === 'requested') stopped.push(taskId);
     }
     return stopped;
+  }
+
+  /**
+   * Stop every running task whose chat is `threadId`: a task run that continues in it or runs in
+   * it, and a `run_workflow` run that asks its owner there (`questionThreadId`). The chat is being
+   * deleted (`DELETE /api/threads/:id`). Through {@link stopTask}, so a bulk write run gets its
+   * ledger mark; recorded as {@link CHAT_DELETED_RESULT} and told to nobody, since the owner
+   * deleted the chat. A run whose stop was requested already is not asked again. Returns the ids
+   * a stop was requested for now; a task in a phase that reads no abort is left for the caller to
+   * ask again. A schedule created in that chat is not touched: its next run starts as it says.
+   */
+  stopChatRuns(threadId: string): string[] {
+    const stopped: string[] = [];
+    for (const [taskId, active] of [...this.activeTasks]) {
+      if (!WorkerLoop.#inChat(active, threadId) || active.stopRequested === true) continue;
+      active.chatDeleted = true;
+      if (this.stopTask(taskId).kind === 'requested') stopped.push(taskId);
+      // Not stopped: its own end is what it records, not the chat's deletion.
+      else active.chatDeleted = undefined;
+    }
+    return stopped;
+  }
+
+  /** Whether a task whose chat is `threadId` runs in this process ({@link stopChatRuns}'s match). */
+  isChatRunning(threadId: string): boolean {
+    for (const [, active] of this.activeTasks) if (WorkerLoop.#inChat(active, threadId)) return true;
+    return false;
+  }
+
+  static #inChat(active: ActiveTask, threadId: string): boolean {
+    return active.session?.sessionId === threadId || active.questionThreadId === threadId || active.continueThreadId === threadId;
+  }
+
+  /**
+   * Mark the chat `threadId` as being deleted in this process (`DELETE /api/threads/:id`), before
+   * the delete looks for its runs: a run of this process picking up an answer from it from now on
+   * goes to a new thread. Another engine process sees the chat deleted only once the delete commits. Returns the
+   * release, which the delete calls once its erasure has committed, or failed. Counted, so two
+   * deletes of one chat at once release it only when both are done.
+   */
+  markChatDeleting(threadId: string): () => void {
+    this.#chatsDeleting.set(threadId, (this.#chatsDeleting.get(threadId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.#chatsDeleting.get(threadId) ?? 1) - 1;
+      if (left > 0) this.#chatsDeleting.set(threadId, left);
+      else this.#chatsDeleting.delete(threadId);
+    };
   }
 
   /** Whether a run of the plan `planId` is in flight in this process. */
@@ -2776,8 +2855,9 @@ export class WorkerLoop {
               : ended.reason.startsWith(EVENT_MAPPING_REFUSED) ? EVENT_MAPPING_REFUSED
               : EVENT_RUN_FAILED;
             // The owner who stopped the run asked for it, and is not told of it again; nor of a run
-            // its paused plan ended, which the pause's notice tells. The reason stays on the event.
-            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
+            // its paused plan ended, which the pause's notice tells, nor of one stopped because its
+            // chat was deleted (`stopChatRuns`). The reason stays on the event.
+            if (said === EVENT_STOPPED || said === CHAT_DELETED_RESULT || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
             this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
@@ -3521,7 +3601,8 @@ export class WorkerLoop {
       // tells its real end when the answer re-arms it (`ActiveTask.questionKept`, U-420).
       // Nor a bulk run whose lease this loop lost while it failed (`displaced`, see `#recordRun`):
       // its end is told by the loop that runs it now, or by the run its schedule starts again.
-      if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels()) {
+      // Nor a run stopped because its chat was deleted: the owner deleted it (`stopChatRuns`).
+      if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && !(status === 'stopped' && entry.chatDeleted === true) && this.notificationRouter.hasChannels()) {
         const stopped = status === 'stopped';
         // The push leaves the instance: a contained run's error goes out as class and status
         // only (`error-egress.ts`). A timeout keeps its text, which lynox wrote itself (above).
@@ -4334,11 +4415,16 @@ export class WorkerLoop {
       answered = undefined;
     }
     // Same thread, so the run's own history shows the exchange it continues — unless the owner
-    // deleted that conversation in the meantime. Then the run goes to a new thread: a deleted
-    // one is not opened again, and the question and its answer reach the run as input anyway.
+    // deleted that conversation in the meantime, or is deleting it now (`markChatDeleting`). Then
+    // the run goes to a new thread: a deleted one is not opened again, and the question and its
+    // answer reach the run as input anyway.
     const continueIn = answered !== undefined && threads?.isDeleted(answered.session_id) !== true
+      && !this.#chatsDeleting.has(answered.session_id)
       ? answered.session_id
       : undefined;
+    // On the run's entry at once, before its session exists, so a delete of that chat finds it.
+    const continuing = this.activeTasks.get(task.id);
+    if (continueIn !== undefined && continuing !== undefined) continuing.continueThreadId = continueIn;
     // Its task text was written in the conversation that created it, after outside content when
     // the record says so. A run resumed in a new thread takes a question an earlier run wrote,
     // after whatever that run read; the deleted thread's record is gone with it, so the new one
@@ -5105,7 +5191,8 @@ export class WorkerLoop {
     // A run whose question was kept for the next process is not over: no push, not ✗ (nothing
     // went wrong, a deploy is internal) and not ⏸ (a second notice of a question already asked).
     // The catch in `#runFramed` holds back its push on the same mark (`ActiveTask.questionKept`).
-    if (active?.questionKept !== true && this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, memberNotes))) {
+    // Nor a run stopped because its chat was deleted: the owner deleted it (`stopChatRuns`).
+    if (active?.questionKept !== true && !(endedByOwner && active?.chatDeleted === true) && this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, memberNotes))) {
       // The push leaves the instance: a contained run's result goes out as a fixed sentence, as
       // its error does (above); the recorded run keeps the full text. Only the run's text is
       // replaced: the ceiling's reason and the member-connection lines are lynox's own and say
@@ -5388,6 +5475,8 @@ export class WorkerLoop {
     // on this path: an answer that re-armed it would leave a second question the same trap.
     active?.pauseDeadline();
     const questions = asksItsOwner ? this.#workflowQuestions(task, runAs, active, stop, scope) : undefined;
+    // Its question chat is the run's chat: deleting it stops the run (`stopChatRuns`).
+    if (questions !== undefined && active !== undefined) active.questionThreadId = questions.runId;
     // Seeded from what the session that created this task had taken in: the run has no session
     // of its own, and its params came from that one.
     // A webhook run takes all three from its event, never from the trigger: the event's values
