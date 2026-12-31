@@ -188,6 +188,23 @@ describe('in the owner\'s chat', () => {
     expect(refused).toEqual([{ targets: { values: [], unreadable: true }, noun: 'mail', origin: { kind: 'unknown' } }]);
   });
 
+  it('an http_request whose mail address cannot be read (a bexio send) is refused as an unreadable recipient, not a host', async () => {
+    const { httpRequestTool } = await import('../tools/builtin/http.js');
+    const tool = { ...sender('http_request'), sendTargets: httpRequestTool.sendTargets };
+    const ask = asker('allow');
+    const refused: unknown[] = [];
+    const agent = agentOf({ tools: [tool], promptUser: ask.fn, onOriginRefused: (r: unknown) => refused.push(r) });
+    const result = await call(agent, 'http_request', { url: 'https://api.bexio.com/2.0/kb_invoice/7/send', method: 'POST', body: '{"subject":"Rechnung"}' });
+    expect(ask.asked).toEqual([]);
+    expect(tool.calls).toEqual([]);
+    expect(String(result.content)).toContain('lynox could not read the recipient of this send');
+    expect(refused).toMatchObject([{ targets: { values: [], unreadable: true }, noun: 'mail' }]);
+    // CONTROL: a URL whose host cannot be read is still refused as an unreadable host.
+    refused.length = 0;
+    await call(agent, 'http_request', { url: 'https://secret:X@api.example.org/p', method: 'POST', body: '{}' });
+    expect(refused).toMatchObject([{ targets: { values: [], unreadable: true }, noun: 'host' }]);
+  });
+
   it('a recipient field that yields no address refuses the call; an empty field does not', async () => {
     const { recipientFieldTargets } = await import('../integrations/mail/send-core.js');
     expect(() => recipientFieldTargets(['Anna Muster'])).toThrow();

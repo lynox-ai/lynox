@@ -17,6 +17,7 @@
 
 import { normalizeWritePath } from './outbound-write.js';
 import { singleLine } from './prompt-value.js';
+import { UnknownSendTargetError, normalizeMailTarget, type SendTarget } from './send-target.js';
 
 /** Reads one path on the write's origin; resolves the JSON object, or throws `WriteContextRefused`. */
 export type PresetRead = (path: string) => Promise<Record<string, unknown>>;
@@ -148,6 +149,49 @@ function parsedBody(body: string | undefined): Record<string, unknown> | undefin
   return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
 }
 
+/** A JSON string token, whole: on text that parses as JSON, matched from the start, these align. */
+const JSON_STRING = /"(?:[^"\\]+|\\.)*"/g;
+
+/** The body field bexio mails a document to, on each of its send paths. */
+const RECIPIENT_FIELD = 'recipient_email';
+
+/**
+ * Whether a write to a bexio API host mails a document: the last segment of its path, routed as a
+ * server may route it, is `send` (a quote, an invoice or a reminder; in any API version and by any
+ * write method). A path whose routing is not known here (percent-encoded, ambiguous) counts.
+ */
+export function bexioWriteSends(url: URL): boolean {
+  if (url.pathname.includes('%')) return true;
+  const { path, ambiguous } = normalizeWritePath(url.pathname);
+  return ambiguous || path.split('/').filter((s) => s !== '').at(-1) === 'send';
+}
+
+/**
+ * The address a bexio send mails its document to: the one address in the body's
+ * `recipient_email`, as a mail target. The question and the origin check both take it from here,
+ * so the two cannot name different addresses. Throws when it cannot be read: a body that is no
+ * JSON object, the field missing or named more than once (in any letter case, at any depth: a
+ * server may keep the first of two, or match a key without regard to case), a value that is no
+ * string, or that is not exactly one plain address. bexio would then mail an address nobody was shown.
+ */
+export function bexioSendRecipient(body: string | undefined): SendTarget {
+  const unread = (): never => { throw new UnknownSendTargetError('mail address'); };
+  const fields = parsedBody(body);
+  if (fields === undefined || body === undefined) return unread();
+  let named = 0;
+  for (const token of body.matchAll(JSON_STRING)) {
+    const colon = /\s*:/y;
+    colon.lastIndex = token.index + token[0].length;
+    if (colon.exec(body) === null) continue;
+    if ((JSON.parse(token[0]) as string).toUpperCase().toLowerCase() === RECIPIENT_FIELD) named += 1;
+  }
+  const value = fields[RECIPIENT_FIELD];
+  // A list separator would name a second address; a control or format character (a bidi override,
+  // a zero-width space) would show the question another address than the one bexio mails.
+  if (named !== 1 || typeof value !== 'string' || /[,;\p{Cc}\p{Cf}]/u.test(value)) return unread();
+  return normalizeMailTarget(value) ?? unread();
+}
+
 const bexio: PresetWriteContext = {
   async describe(method, url, body, read) {
     // Matched on the path as a server may route it: decoded once, case and empty segments
@@ -185,6 +229,16 @@ const bexio: PresetWriteContext = {
       // total depends on, the recipient, the positions or the tax mode among them: the question
       // shows the document "as it is now", and what the write sets where lynox can name it.
       const edit = segments.length === 3 && method.toUpperCase() !== 'DELETE';
+      // A send mails the document to the address in its body, not to the document's contact: the
+      // question names that address, read as the origin check reads it (`bexioSendRecipient`).
+      let mailsTo: string | undefined;
+      if (segments.at(-1) === 'send') {
+        try {
+          mailsTo = bexioSendRecipient(body).value;
+        } catch {
+          throw new WriteContextRefused(`the send names no single address in "${RECIPIENT_FIELD}". Name the one address to send the ${kind} to`);
+        }
+      }
       if (edit && fields === undefined && body !== undefined && body.trim() !== '') {
         throw new WriteContextRefused(`an edit of the ${kind} whose body is not a JSON object`);
       }
@@ -200,6 +254,7 @@ const bexio: PresetWriteContext = {
       const open = resource === 'kb_invoice' ? `, open ${code} ${amount(document['total_remaining_payments'], 'open amount')}` : '';
       const now = `bexio ${kind} ${text(document['document_nr'], 'document number')}${edit ? ' as it is now' : ''} · ` +
         `recipient: ${text(document['contact_address'], 'recipient')} · total ${code} ${amount(document['total'], 'total')}${open}`;
+      if (mailsTo !== undefined) return `${now} · sends by mail to: ${JSON.stringify(mailsTo)}`;
       if (!edit) return now;
       const changes = [
         ...(newContactPath === undefined ? [] : [`recipient: ${await contactName(read, newContactPath)} (contact ${String(fields?.['contact_id'])})`]),

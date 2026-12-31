@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { PRESET_WRITE_CONTEXT, WriteContextRefused, sumOfPositions, type PresetRead } from './preset-write-context.js';
+import { PRESET_WRITE_CONTEXT, WriteContextRefused, bexioSendRecipient, bexioWriteSends, sumOfPositions, type PresetRead } from './preset-write-context.js';
+import { UnknownSendTargetError } from './send-target.js';
 
 /**
  * What the question before a bexio write shows, from readings of the account: the document,
@@ -286,5 +287,67 @@ describe('the sum of positions', () => {
 
   it('refuses a discount above 100 percent', () => {
     expect(() => sumOfPositions([{ type: 'KbPositionCustom', amount: '1', unit_price: '1', discount_in_percent: '150' }])).toThrow(/outside 0 to 100/);
+  });
+});
+
+describe('a bexio send mails the address in its body, and the question names that address', () => {
+  const SEND = { recipient_email: 'Kunde@Example.CH', subject: 'Offerte', message: 'Bitte ansehen: [Network Link]' };
+
+  it.each([
+    ['a quote', '/2.0/kb_offer/8/send', 'bexio quote "AN-00008" · recipient: "Muster AG" · total CHF 250.00'],
+    ['an invoice', '/2.0/kb_invoice/7/send', 'bexio invoice "RE-00042" · recipient: "Muster AG, Musterstrasse 15, 8640 Rapperswil" · total CHF 19.15, open CHF 4.15'],
+    ['a reminder', '/2.0/kb_invoice/7/kb_reminder/3/send', 'bexio invoice "RE-00042" · recipient: "Muster AG, Musterstrasse 15, 8640 Rapperswil" · total CHF 19.15, open CHF 4.15'],
+  ])('%s: the question ends with the address it is mailed to, as the origin check reads it', async (_label, path, now) => {
+    const { read } = account();
+    expect(await bexio.describe('POST', at(path), JSON.stringify(SEND), read)).toBe(`${now} · sends by mail to: "kunde@example.ch"`);
+  });
+
+  it('a send without a readable address is refused before anything is read', async () => {
+    const { read, reads } = account();
+    await expect(bexio.describe('POST', at('/2.0/kb_offer/8/send'), JSON.stringify({ subject: 'x', message: '[Network Link]' }), read))
+      .rejects.toThrow(/names no single address in "recipient_email"/);
+    expect(reads).toEqual([]);
+  });
+
+  it('reads the one address the body names', () => {
+    expect(bexioSendRecipient(JSON.stringify(SEND))).toEqual({ kind: 'mail', value: 'kunde@example.ch' });
+  });
+
+  it.each([
+    ['no body', undefined],
+    ['a body that is no JSON', 'recipient_email=kunde@example.ch'],
+    ['JSON that is no object', '["kunde@example.ch"]'],
+    ['no recipient_email', '{"subject":"x"}'],
+    ['a recipient_email that is no string', '{"recipient_email":["kunde@example.ch"]}'],
+    ['an empty recipient_email', '{"recipient_email":""}'],
+    ['two addresses separated by a comma', '{"recipient_email":"kunde@example.ch, andere@example.org"}'],
+    ['two addresses separated by a semicolon', '{"recipient_email":"kunde@example.ch;andere@example.org"}'],
+    ['something that is no address', '{"recipient_email":"kunde"}'],
+    ['an address with a bidi override', '{"recipient_email":"kunde\\u202e@example.ch"}'],
+    ['an address with a zero-width space', '{"recipient_email":"kun\\u200bde@example.ch"}'],
+    ['an address with a line break', '{"recipient_email":"kunde@example.ch\\n"}'],
+    ['the field named twice', '{"recipient_email":"kunde@example.ch","recipient_email":"andere@example.org"}'],
+    ['the field named twice, once in other letters', '{"recipient_email":"kunde@example.ch","Recipient_Email":"andere@example.org"}'],
+    ['the field named twice, once escaped', '{"recipient_email":"kunde@example.ch","recipient\\u005femail":"andere@example.org"}'],
+    ['the field named once more further down', '{"recipient_email":"kunde@example.ch","copy":{"recipient_email":"andere@example.org"}}'],
+  ])('throws for %s, so the call is refused unasked', (_label, body) => {
+    expect(() => bexioSendRecipient(body)).toThrow(UnknownSendTargetError);
+  });
+
+  it.each([
+    ['/2.0/kb_offer/8/send', true],
+    ['/2.0/KB_INVOICE/7/SEND', true],
+    ['/2.0/kb_invoice/7/kb_reminder/3/send', true],
+    ['/3.0/anything/9/send', true],
+    ['/2.0//kb_offer/8//send/', true],
+    ['/2.0/kb_offer/8/%73end', true],
+    ['/2.0/kb_offer/8/send/..;/accept', true],
+    // Percent-encoding at all counts, whatever it decodes to: bexio's paths never need it.
+    ['/2.0/kb_offer/8/%61ccept', true],
+    ['/2.0/kb_offer/8/accept', false],
+    ['/2.0/kb_offer/8/sender', false],
+    ['/2.0/kb_offer/8', false],
+  ])('%s counts as a send: %s', (path, sends) => {
+    expect(bexioWriteSends(at(path))).toBe(sends);
   });
 });

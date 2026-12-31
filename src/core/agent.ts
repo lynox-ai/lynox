@@ -107,7 +107,7 @@ import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage, questionLanguage } from './notice-language.js';
-import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
+import { UnknownSendTargetError, carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
 import { addressCarriesData, headerEntries, headersCarryData, shownAddress, shownHeaders, type AddressData, type ShownHeaders } from './url-data.js';
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
@@ -6100,6 +6100,9 @@ export class Agent implements IAgent {
     // connected API's host makes it known. Its question and refusals say "save".
     let saveAddress: string | null = null;
     let saving = false;
+    // A request whose mail address could not be read (a bexio send's `recipient_email`) is refused
+    // as an unreadable recipient, not as an unreadable host.
+    let unreadMail = false;
     try {
       // The owner's call that is a read though it declares send targets (`ToolEntry.sendIsOwnerRead`)
       // is checked as a read below. Anyone else's keeps its send targets.
@@ -6156,9 +6159,10 @@ export class Agent implements IAgent {
         }
         targets = whenLatched(tc.input);
       }
-    } catch {
+    } catch (e) {
       targets = [];
       targetsUnread = true;
+      unreadMail = e instanceof UnknownSendTargetError && e.what === 'mail address';
     }
     if (targets === null) return {};
     // A target that could not be read (the declaration threw: an address that does not parse, an
@@ -6166,7 +6170,7 @@ export class Agent implements IAgent {
     // without a question: a yes to a target nobody can see would hold for anything.
     if (targetsUnread) {
       // Which ID failed is not known: a move names its file and its folder.
-      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : recipientNoun(tc.name, tc.input);
+      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? (unreadMail ? 'mail' : 'host') : recipientNoun(tc.name, tc.input);
       try { this.onOriginRefused?.({ targets: { values: [], unreadable: true }, noun: unreadNoun, origin: this.originOfTargets() }); } catch { /* the refusal stands */ }
       if (guardRefuses) return {};
       const text = saving ? originTokenUrlUnreadable() : originUnreadable(unreadNoun);

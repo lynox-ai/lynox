@@ -28,9 +28,12 @@ export interface SendTarget {
  * A call whose targets are unknown counts as sending to an unknown, that is foreign, target.
  */
 export class UnknownSendTargetError extends Error {
+  /** What could not be read (`mail address`, `host`, …): a refusal may name it. */
+  readonly what: string;
   constructor(what: string) {
     super(`send target could not be read: ${what}`);
     this.name = 'UnknownSendTargetError';
+    this.what = what;
   }
 }
 

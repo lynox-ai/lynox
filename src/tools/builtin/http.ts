@@ -44,7 +44,7 @@ import {
 import type { HtmlExtractResult } from '../../core/html-extract.js';
 import { afterBlocks, joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
-import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
+import { PRESET_WRITE_CONTEXT, WriteContextRefused, bexioSendRecipient, bexioWriteSends, type PresetRead } from '../../core/preset-write-context.js';
 import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
@@ -59,7 +59,7 @@ import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
 import { chatIsContained, containedCallRefusal, containedStoreScopesAllowed, containedStoreWrite, containerOf, scopesBeyondContained, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
-import { carriesAddress, hostTargets } from '../../core/send-target.js';
+import { carriesAddress, hostTargets, normalizeHostName, type SendTarget } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
 import { mayHoldVaultValue } from '../../core/allowed-targets.js';
 
@@ -3459,6 +3459,26 @@ function httpOutwardWrite(input: HttpRequestInput): string | null {
   return named.length > 1 ? named.join('+') : method;
 }
 
+/**
+ * What a write mails beside its host: a bexio send (`bexioWriteSends`) to the address in its body,
+ * read from the body as it goes out (a stray closing tag repaired, as the handler sends it) by the
+ * same function the question shows it with (`bexioSendRecipient`). Throws when that address cannot
+ * be read, so the call is refused unasked. Any other write mails nothing here.
+ */
+function mailedTargets(input: HttpRequestInput): SendTarget[] {
+  let url: URL;
+  try {
+    url = new URL(input.url);
+  } catch {
+    return [];
+  }
+  const host = normalizeHostName(url.hostname);
+  const bexioHosts = (OAUTH_PRESETS.get('bexio')?.apiHosts ?? []).map((h) => normalizeHostName(h));
+  if (host === null || !bexioHosts.includes(host) || !bexioWriteSends(url)) return [];
+  const body = typeof input.body === 'string' ? (repairStrayCloseTag(input.body, input.headers ?? {})?.body ?? input.body) : undefined;
+  return [bexioSendRecipient(body)];
+}
+
 /** The headers a store read may set itself: its media type and what it accepts. */
 const STORE_READ_HEADERS = new Set(['content-type', 'accept']);
 
@@ -3579,7 +3599,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   // content is in the conversation, its URL can carry data out like a page read's, and it goes
   // through the same origin check (`sendTargetsWhenLatched`). Its headers and body can carry data
   // too, so only a read without them can pass as an address a search listed (`readAddress`).
-  sendTargets: (input) => (httpOutwardWrite(input) === null ? null : hostTargets(input.url)),
+  // A bexio send also mails the address in its body: it is named first, so a foreign one is asked
+  // about as the mail address it is (`mailedTargets`).
+  sendTargets: (input) => (httpOutwardWrite(input) === null ? null : [...mailedTargets(input), ...hostTargets(input.url)]),
   sendTargetsWhenLatched: (input) => (httpOutwardWrite(input) === null || shopifyGraphqlRead(input) ? hostTargets(input.url) : null),
   // The owner's read of a store through GraphQL is a `POST`, so it declares a send target above;
   // for the owner it is checked as the read it is (`shopifyGraphqlRead`, `sendTargetsWhenLatched`).
