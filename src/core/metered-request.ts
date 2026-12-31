@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 import { currentRunGroup } from './run-group.js';
-import { checkPersistentBudget, reachedCap, recordSessionCost } from './session-budget.js';
+import { budgetRefusal, checkPersistentBudget, reachedCap, recordSessionCost } from './session-budget.js';
+import type { NoticeLanguage } from './notice-language.js';
 import type { CostPot, Engine, RunContext } from './engine.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, SINGLE_CALL_WORST_CASE_CENTS } from './run-admission.js';
 import type { ModelTier, SessionCounters } from '../types/index.js';
@@ -101,11 +102,15 @@ function buildRunContext(host: HookHost, runId: string, modelTier: ModelTier): R
  * that admits only within the balance refuses the call unless that much is free. What a hook
  * sets aside for the check is given back at once; nothing is held while the call runs, except
  * on the pot, where the hook gives its hold back when the call reports.
+ *
+ * `language` is for a caller whose refusal a person or an API client reads next to a hook's
+ * sentence, which comes in the instance's language: a reached cap then says it in that language
+ * too. Without it the cap's reason stays English, as the server log has it.
  */
 export async function fireBeforeRunGate(
   host: HookHost | null,
   modelTier: ModelTier,
-  opts: { maxCostCents?: number | undefined; pot?: CostPot | undefined } = {},
+  opts: { maxCostCents?: number | undefined; pot?: CostPot | undefined; language?: NoticeLanguage | undefined } = {},
 ): Promise<MeteredGateResult> {
   const runId = randomUUID();
   // A call lynox pays for is not the customer's spend: it is admitted on the pot alone, and
@@ -116,7 +121,10 @@ export async function fireBeforeRunGate(
   const pot = opts.pot !== undefined && host !== null && fundsPot(host, opts.pot) ? opts.pot : null;
   if (pot === null) {
     const cap = checkPersistentBudget();
-    if (!cap.allowed) return { runId, blockedReason: cap.reason ?? 'Spending cap reached.', capReached: reachedCap(cap), refusedWithinBalance: false, pot };
+    if (!cap.allowed) {
+      const blockedReason = opts.language !== undefined ? budgetRefusal(cap, opts.language) : cap.reason ?? 'Spending cap reached.';
+      return { runId, blockedReason, capReached: reachedCap(cap), refusedWithinBalance: false, pot };
+    }
   }
   if (host === null) return { runId, blockedReason: null, capReached: null, refusedWithinBalance: false, pot };
   const runContext: RunContext = {

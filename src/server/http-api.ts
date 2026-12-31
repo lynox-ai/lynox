@@ -15010,8 +15010,10 @@ export class LynoxHTTPApi {
       // call with the same language, and it can lengthen a text several times over (a table of
       // arrows becomes words), so the raw length is not a bound.
       const preparedChars = prepareForSpeech(text, lang ?? 'auto').length;
+      // A refusal is read next to a hook's, which speaks the instance's language: the cap's does too.
       const gate = await fireBeforeRunGate(engine, 'fast', {
         maxCostCents: Math.ceil(preparedChars * SPEAK_USD_PER_CHAR * 100),
+        language: noticeLanguage(loadConfig().language),
       });
       if (gate.blockedReason) {
         errorResponse(res, 402, gate.refusedWithinBalance ? VOICE_HOLD_REFUSAL : gate.blockedReason);
@@ -15131,7 +15133,7 @@ export class LynoxHTTPApi {
       // was the backend.
       const sttSpends = getActiveTranscribeProvider()?.name !== 'whisper-cpp';
       const sttGate = sttSpends
-        ? await fireBeforeRunGate(engine, 'fast')
+        ? await fireBeforeRunGate(engine, 'fast', { language: noticeLanguage(loadConfig().language) })
         : { runId: randomUUID(), blockedReason: null, capReached: null, refusedWithinBalance: false, pot: null };
       if (sttGate.blockedReason) {
         errorResponse(res, 402, sttGate.refusedWithinBalance ? VOICE_HOLD_REFUSAL : sttGate.blockedReason);
