@@ -12,7 +12,7 @@ const TEXT = {
     scheduledNotAsked: ' There you can also pause the schedule. Until the workflow leaves the page out, you get this message after every such run.',
     release: {
       one: '\n\nThe step reads through a saved API connection you set up. You can release it under Settings → API connections with “Allow reading without asking”. Later runs then read through it without asking.',
-      many: '\n\nThe step reads through saved API connections you set up. You can release them under Settings → API connections with “Allow reading without asking”. Later runs then read through them without asking.',
+      many: '\n\nThe workflow reads through saved API connections you set up. You can release them under Settings → API connections with “Allow reading without asking”. Later runs then read through them without asking.',
     },
     inChat: ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.',
     failure: '\n\nThe run also reported a failure, which can be about this page or about something else.',
@@ -30,7 +30,7 @@ const TEXT = {
     scheduledNotAsked: ' Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.',
     release: {
       one: '\n\nDer Schritt liest über eine gespeicherte API-Verbindung, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.',
-      many: '\n\nDer Schritt liest über gespeicherte API-Verbindungen, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.',
+      many: '\n\nDer Workflow liest dabei über gespeicherte API-Verbindungen, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.',
     },
     inChat: ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.',
     failure: '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.',

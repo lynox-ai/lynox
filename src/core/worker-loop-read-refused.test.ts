@@ -261,7 +261,7 @@ describe('what the report promises', () => {
   it('names the release in the plural where the pages were on two saved connections', async () => {
     const t = boot();
     await t.run(refusedRun({ originRefusals: [saved(HOST), saved('api.other.example')] }));
-    expect(t.chat()).toContain('The step reads through saved API connections you set up. You can release them');
+    expect(t.chat()).toContain('The workflow reads through saved API connections you set up. You can release them');
   });
 
   it('names no release where one refused page is on a saved connection and another is a web page', async () => {

@@ -694,6 +694,18 @@ describe('the refusal handed on by a run nobody watches marks a page the owner c
     expect(refusals[0]!.releasable).toBe(true);
   });
 
+  // A refusal for the data its address carries is not lifted by releasing the connection.
+  it('a read of a releasable connection whose address carries data is not marked', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
+    const refusals: OriginRefusal[] = [];
+    const tool = http();
+    await call(unattended(tool, store, refusals), { url: 'https://api.crm.example/v1/items/QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5eg' });
+    expect(tool.sent).toEqual([]);
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.releasable).toBeUndefined();
+  });
+
   it('a web page no connection names is not marked', async () => {
     const refusals: OriginRefusal[] = [];
     await call(unattended(http(), new ApiStore(), refusals), { url: 'https://news.example.org/today' });

@@ -453,7 +453,7 @@ export interface WorkerNotices {
    *  owner's chat, the workflow runs for them, so they can be asked; one another person made or changed
    *  runs for that person there too, and asks no one. `release`: the run was the owner's own, for a
    *  workflow and a trigger no other person made or changed, and every page it was refused is a saved
-   *  connection the owner can release (`readsReleasable`); `'one'` for one host, `'many'` for more. Only
+   *  connection the owner can release (`readsReleasable`); `'one'` for one host, `'many'` for more, which may sit in more than one step, so the plural speaks of the workflow. Only
    *  then does the notice name the release, since a release also lets another person's runs read without
    *  asking, and a web page has no such way out. Left out, it is not named. */
   workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: 'one' | 'many' }): string;
@@ -833,7 +833,7 @@ const EN: WorkerNotices = Object.freeze({
     + (scheduled ? ` There you can also pause the schedule. Until the workflow leaves the page out${chatAsks && release !== undefined ? ' or lynox may read it' : ''}, you get this message after every such run.` : '')
     // Only in the owner's own run: a release lets another person's runs read without asking too.
     + (chatAsks && release === 'one' ? '\n\nThe step reads through a saved API connection you set up. You can release it under Settings → API connections with “Allow reading without asking”. Later runs then read through it without asking.' : '')
-    + (chatAsks && release === 'many' ? '\n\nThe step reads through saved API connections you set up. You can release them under Settings → API connections with “Allow reading without asking”. Later runs then read through them without asking.' : '')
+    + (chatAsks && release === 'many' ? '\n\nThe workflow reads through saved API connections you set up. You can release them under Settings → API connections with “Allow reading without asking”. Later runs then read through them without asking.' : '')
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
   workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
@@ -1154,7 +1154,7 @@ const DE: WorkerNotices = Object.freeze({
     + (scheduled ? ` Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt${chatAsks && release !== undefined ? ' oder lynox sie lesen darf' : ''}, kommt diese Meldung nach jedem solchen Lauf.` : '')
     // Only in the owner's own run: a release lets another person's runs read without asking too.
     + (chatAsks && release === 'one' ? '\n\nDer Schritt liest über eine gespeicherte API-Verbindung, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.' : '')
-    + (chatAsks && release === 'many' ? '\n\nDer Schritt liest über gespeicherte API-Verbindungen, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.' : '')
+    + (chatAsks && release === 'many' ? '\n\nDer Workflow liest dabei über gespeicherte API-Verbindungen, die du eingerichtet hast. Du kannst sie unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.' : '')
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
   workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
