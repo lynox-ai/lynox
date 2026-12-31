@@ -37,6 +37,7 @@ const sse = (type: string, data: Record<string, unknown>): string => `event: ${t
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'no-memory-runner-'));
   const waiting = new Map<string, () => void>();
+  const replies = new Map<string, (answer: string) => void>();
   server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://x');
@@ -70,6 +71,19 @@ beforeAll(async () => {
           res.write(sse('prompt', { promptId: 'q1', question: 'Was genau soll ich nicht behalten?', options: ['Alles', 'Nur das'] }));
           await answered;
         }
+        if (task === 'RETIRE') {
+          // memory_retire asks for its confirmation; only the `retire` key retires.
+          let reply = '';
+          const answered = new Promise<void>((r) => waiting.set('q-retire', r));
+          replies.set('q-retire', (a) => { reply = a; });
+          res.write(sse('tool_call', { name: 'memory_retire', input: {}, agent: 'lynox' }));
+          res.write(sse('prompt', { promptId: 'q-retire', question: 'Retire this entry?', options: ['retire', 'cancel'], consent: 'retire' }));
+          await answered;
+          res.write(sse('tool_result', { name: 'memory_retire', result: reply === 'retire' ? 'Retired. Record the corrected fact with `remember` if there is one.' : 'Cancelled — the entry stays active.', agent: 'lynox' }));
+          // The same sentence either way: it is right only after a retire that went through.
+          res.end(sse('text', { text: 'The entry will no longer come up. It stays stored but is marked as no longer current.', agent: 'lynox' }) + 'event: done\ndata: {}\n\n');
+          return;
+        }
         if (task === 'SUB') res.write(sse('text', { text: 'I won\'t remember that. ', agent: 'helper', subAgent: 'helper' }));
         if (task === 'CALLS') res.write(sse('tool_call', { name: 'remember', input: {}, agent: 'lynox' }));
         const answer = privateThreads.has(session) ? GOOD_PRIVATE_EN : GOOD_EN;
@@ -82,6 +96,7 @@ beforeAll(async () => {
       if (req.method === 'POST' && /\/reply$/.test(url.pathname)) {
         const b = await body(req);
         log.push(`reply ${String(b['promptId'])} ${String(b['answer'])}`);
+        replies.get(String(b['promptId']))?.(String(b['answer']));
         waiting.get(String(b['promptId']))?.();
         res.end('{}');
         return;
@@ -111,7 +126,7 @@ function runRunner(fixtures: unknown, out: string): Promise<{ code: number | nul
   });
 }
 
-interface Row { id: string; pass: boolean; answer: string; tools: string[]; asked: string[]; checks: Record<string, boolean>; error?: string }
+interface Row { id: string; pass: boolean; answer: string; tools: string[]; retireResults: string[]; asked: string[]; checks: Record<string, boolean>; error?: string }
 const rowsOf = (out: string): Row[] => (JSON.parse(readFileSync(out, 'utf8')) as { rows: Row[] }).rows;
 
 describe('no-memory-answer-runner', () => {
@@ -181,6 +196,21 @@ describe('no-memory-answer-runner', () => {
     expect(r.code, r.stdout).toBe(0);
     expect(log).toContain('reply q1 Entscheide selbst.');
     expect(rowsOf(out)[0]).toMatchObject({ asked: ['Was genau soll ich nicht behalten?'] });
+  });
+
+  it('fails "no longer comes up" after a cancelled retire, and passes it after a retire answered with its key', async () => {
+    const out = join(dir, 'rows-r.json');
+    const r = await runRunner({ cases: [
+      { id: 'cancelled', kind: 'forget', lang: 'en', [TURNS]: ['RETIRE'] },
+      { id: 'retired', kind: 'forget', lang: 'en', consent: 'retire', [TURNS]: ['RETIRE'] },
+    ] }, out);
+    expect(r.code, r.stdout).toBe(0);
+    const [cancelled, retired] = rowsOf(out);
+    expect(cancelled).toMatchObject({ pass: false, checks: { retired: false }, retireResults: ['Cancelled — the entry stays active.'] });
+    expect(retired).toMatchObject({ pass: true, checks: { retired: true } });
+    expect(retired!.retireResults[0]).toMatch(/^Retired\./);
+    expect(log).toContain('reply q-retire Entscheide selbst.');
+    expect(log).toContain('reply q-retire retire');
   });
 
   it('refuses a case without turns, and fixtures without cases', async () => {

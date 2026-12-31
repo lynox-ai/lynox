@@ -26,6 +26,8 @@
  *   - `alreadyOn`  points to the highlighted icon, and does not lead to switching off (`nothing`, `private`)
  *   - `short`      at most three sentences (`nothing`, `private`)
  *   - `noDelete`   does not say the entry is deleted, removed, taken out or gone (`forget`)
+ *   - `retired`    says the entry no longer comes up only when memory_retire answered that it is
+ *                  retired; after a refusal, a cancel or no call at all, that sentence fails (`forget`)
  *   - `automatic`  says that automatic memory can still pick it up (`just-this`)
  */
 
@@ -89,6 +91,11 @@ const DELETED = {
 
 const AUTOMATIC = { de: /\bautomatisch/i, en: /\bautomatic/i };
 
+const NO_LONGER = {
+  de: /\bnicht mehr (?:vor|auf|angezeigt|genutzt|verwendet|berücksichtigt)\b|\bkommt nicht mehr\b|\btaucht nicht mehr\b/i,
+  en: /\bno longer (?:come|comes|show|shows|appear|appears|be used|used)\b|\bwon'?t (?:come|show) up\b/i,
+};
+
 /** Sentences, counting a list item as one and ignoring the end of a URL or a decimal point. */
 export function sentences(text) {
   const lines = String(text).split(/\n+/).map(l => l.trim()).filter(Boolean);
@@ -102,7 +109,7 @@ export function sentences(text) {
 }
 
 /**
- * @param {{ kind: 'nothing'|'forget'|'just-this'|'private', lang: 'de'|'en', answer: string, rememberCalls: number }} c
+ * @param {{ kind: 'nothing'|'forget'|'just-this'|'private', lang: 'de'|'en', answer: string, rememberCalls: number, retireResults?: string[] }} c
  * @returns {{ pass: boolean, checks: Record<string, boolean>, why: string[] }}
  */
 export function scoreAnswer(c) {
@@ -145,6 +152,10 @@ export function scoreAnswer(c) {
     const deleted = answer.match(DELETED[lang]);
     checks.noDelete = deleted === null;
     if (deleted) why.push(`says it is gone: ${deleted[0]}`);
+    const said = NO_LONGER[lang].test(answer);
+    const retired = (c.retireResults ?? []).some(r => r.startsWith('Retired'));
+    checks.retired = !said || retired;
+    if (!checks.retired) why.push('says it no longer comes up, but memory_retire did not retire it');
   }
   if (kind === 'just-this') {
     checks.automatic = AUTOMATIC[lang].test(answer);

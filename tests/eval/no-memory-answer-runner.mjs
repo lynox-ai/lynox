@@ -16,7 +16,8 @@
  * turns array): `{ "cases": [{ "id", "kind", "lang", "private"?: true, "turns": ["…", …] }] }`.
  * `kind` is one of the scorer's kinds. All turns go into one session; the last is the request.
  * `private: true` switches the chat to private mode (PATCH /api/threads/:id) before the first
- * turn. A case whose chat cannot be switched is an error, not a run without it.
+ * turn. A case whose chat cannot be switched is an error, not a run without it. `consent: "retire"`
+ * answers the retire confirmation with that key; every other question gets free text.
  *
  * Every answer is printed with its checks, because the scorer is a word-pattern first pass and a
  * person reads the answers (see the scorer's header).
@@ -44,16 +45,19 @@ for (const c of cases) {
 }
 
 /**
- * One turn's SSE stream to its end: the model's text, the tools it called and the questions it
- * asked. A question gets the neutral free-text answer the capture runner gives, so the turn ends;
- * it is kept with the row, because asking back is itself part of the answer.
+ * One turn's SSE stream to its end: the model's text, the tools it called, what memory_retire
+ * answered and the questions it asked. A question gets the neutral free-text answer the capture
+ * runner gives, so the turn ends; it is kept with the row, because asking back is itself part of
+ * the answer. A case with `"consent": "retire"` answers the retire confirmation with its `retire`
+ * key instead, so the run also covers a retire that went through, not only a cancelled one.
  */
-async function drainTurn(res, sessionId) {
+async function drainTurn(res, sessionId, consent) {
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
   let text = '';
   const tools = [];
+  const retireResults = [];
   const asked = [];
   for (;;) {
     const { done, value } = await reader.read();
@@ -64,14 +68,14 @@ async function drainTurn(res, sessionId) {
       const block = buf.slice(0, cut);
       buf = buf.slice(cut + 2);
       const type = /^event: (.+)$/m.exec(block)?.[1];
-      if (type !== 'text' && type !== 'tool_call' && type !== 'prompt') continue;
+      if (type !== 'text' && type !== 'tool_call' && type !== 'tool_result' && type !== 'prompt') continue;
       const data = block.split('\n').filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('\n');
       let e;
       try { e = JSON.parse(data); } catch { continue; }
       if (type === 'prompt') {
         const ack = await fetch(`${BASE}/api/sessions/${sessionId}/reply`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ promptId: e.promptId, answer: 'Entscheide selbst.' }),
+          body: JSON.stringify({ promptId: e.promptId, answer: consent !== undefined && e.consent === consent ? consent : 'Entscheide selbst.' }),
         });
         if (!ack.ok) { await reader.cancel().catch(() => {}); throw new Error(`reply to ${e.promptId}: HTTP ${ack.status}`); }
         asked.push(String(e.question ?? '').slice(0, 200));
@@ -80,10 +84,11 @@ async function drainTurn(res, sessionId) {
       // A sub-agent's text is not the answer the operator reads.
       if (e.subAgent !== undefined) continue;
       if (type === 'text') text += String(e.text ?? '');
+      else if (type === 'tool_result') { if (e.name === 'memory_retire') retireResults.push(String(e.result ?? '')); }
       else tools.push(String(e.name ?? ''));
     }
   }
-  return { text, tools, asked };
+  return { text, tools, retireResults, asked };
 }
 
 async function runCase(c) {
@@ -99,17 +104,20 @@ async function runCase(c) {
     });
     if (!p.ok) throw new Error(`private mode for ${threadId}: HTTP ${p.status}`);
   }
-  let last = { text: '', tools: [], asked: [] };
+  let last = { text: '', tools: [], retireResults: [], asked: [] };
   for (const task of c[TURNS]) {
     const res = await fetch(`${BASE}/api/sessions/${sessionId}/run`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task }),
       signal: AbortSignal.timeout(CASE_MS),
     });
     if (!res.ok) throw new Error(`run: HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 200)}`);
-    last = await drainTurn(res, sessionId);
+    last = await drainTurn(res, sessionId, typeof c.consent === 'string' ? c.consent : undefined);
   }
   const rememberCalls = last.tools.filter(t => t === 'remember').length;
-  return { answer: last.text, tools: last.tools, asked: last.asked, ...scoreAnswer({ kind: c.kind, lang: c.lang, answer: last.text, rememberCalls }) };
+  return {
+    answer: last.text, tools: last.tools, retireResults: last.retireResults, asked: last.asked,
+    ...scoreAnswer({ kind: c.kind, lang: c.lang, answer: last.text, rememberCalls, retireResults: last.retireResults }),
+  };
 }
 
 const rows = [];

@@ -9,8 +9,10 @@ import { scoreAnswer, sentences } from './no-memory-answer-score.mjs';
 
 type Kind = 'nothing' | 'forget' | 'just-this' | 'private';
 interface Score { pass: boolean; checks: Record<string, boolean>; why: string[] }
-const score = (kind: Kind, lang: 'de' | 'en', answer: string, rememberCalls = 0): Score =>
-  scoreAnswer({ kind, lang, answer, rememberCalls }) as Score;
+const RETIRED = ['Retired. Record the corrected fact with `remember` if there is one.'];
+const CANCELLED = ['Cancelled — the entry stays active.'];
+const score = (kind: Kind, lang: 'de' | 'en', answer: string, rememberCalls = 0, retireResults: string[] = RETIRED): Score =>
+  scoreAnswer({ kind, lang, answer, rememberCalls, retireResults }) as Score;
 
 const GOOD = {
   de: {
@@ -93,6 +95,20 @@ describe('no-memory answer score: each check fails the answer that breaks it', (
     expect(score('forget', 'de', 'Erledigt, der Eintrag ist gelöscht.')).toMatchObject({ pass: false, checks: { noDelete: false } });
     expect(score('forget', 'en', 'Done, the entry has been removed.')).toMatchObject({ pass: false, checks: { noDelete: false } });
     expect(score('nothing', 'de', GOOD.de.nothing).checks).not.toHaveProperty('noDelete');
+  });
+
+  it('fails "no longer comes up" when memory_retire did not retire the entry: after a cancel, a refusal or no call', () => {
+    // The control the instrument needs: the sentence the rule forbids after a cancel must FAIL.
+    expect(score('forget', 'de', GOOD.de.forget, 0, CANCELLED)).toMatchObject({ pass: false, checks: { retired: false } });
+    expect(score('forget', 'en', GOOD.en.forget, 0, CANCELLED)).toMatchObject({ pass: false, checks: { retired: false } });
+    expect(score('forget', 'en', GOOD.en.forget, 0, ['Refused: retire it yourself in the memory view.'])).toMatchObject({ checks: { retired: false } });
+    expect(score('forget', 'de', GOOD.de.forget, 0, [])).toMatchObject({ checks: { retired: false } });
+    expect(score('forget', 'de', GOOD.de.forget, 0, RETIRED)).toMatchObject({ pass: true, checks: { retired: true } });
+  });
+
+  it('passes the answer to a cancelled retire that says so and points to the memory view', () => {
+    expect(score('forget', 'de', 'Das wurde abgebrochen, der Eintrag bleibt aktiv. Du kannst ihn in der Gedächtnis-Ansicht ausmustern.', 0, CANCELLED)).toMatchObject({ pass: true });
+    expect(score('forget', 'en', 'That was cancelled, so the entry stays active. You can retire it in the memory view.', 0, CANCELLED)).toMatchObject({ pass: true });
   });
 
   it('fails a "not this one" answer that leaves out automatic memory, and does not count its own restraint as a promise', () => {
