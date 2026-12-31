@@ -87,7 +87,7 @@
 		{tf('approvals.created', { date: when(card.createdAt) })}
 		{#if card.status === 'pending'} · {tf('approvals.expires', { date: when(card.expiresAt) })}{/if}
 		{#if card.origin !== null}
-			· {t(card.origin.source === 'task' ? 'approvals.origin_task' : 'approvals.origin_workflow')}
+			· {t(card.origin.source === 'task' ? 'approvals.origin_task' : card.origin.source === 'webhook' ? 'approvals.origin_webhook' : 'approvals.origin_workflow')}
 			{#if card.origin.source === 'task' && card.origin.threadId}
 				· <a class="text-accent-text hover:underline" href={`/app?thread=${encodeURIComponent(card.origin.threadId)}`}>{t('approvals.open_thread')}</a>
 			{/if}

@@ -722,6 +722,26 @@ export function claimPauseNotices(db: Database.Database, nowS: number = nowSecon
   return [...byEnd.values()].map(({ entry, plans, unwarned }) => pauseNotice(entry, plans, unwarned === 0 ? 'all' : unwarned === plans ? 'none' : 'some', lang));
 }
 
+/**
+ * Whether {@link claimPauseNotices} tells the owner of webhook event `eventId`, which this plan's pause
+ * ended. It does when its notice was claimed after the event ended (`updated_at`, the event's last
+ * write; the notice reads as the pause, and a pause told after the event ended covers it), whatever
+ * became of the plan since: the notice went out. It does when the notice is still to be claimed and
+ * will be: the switch is on, the plan is still paused and not completed (a new pause clears the
+ * claim, so a claim never spans two pauses). A notice claimed before the event ended does not: the
+ * drain then tells the event itself. `pause_noticed_at` holds whole seconds, so a notice claimed in
+ * the second the event ended counts as after it, as in a tick that ends the event and a next tick in
+ * the same second that claims the notice.
+ */
+export function pauseNoticeCovers(db: Database.Database, triggerId: string, eventId: string): boolean {
+  return db.prepare(
+    `SELECT 1 FROM triggers t JOIN inbound_events e ON e.trigger_id = t.id
+     WHERE t.id = ? AND e.id = ?
+       AND ((? = 1 AND t.pause_noticed_at IS NULL AND t.paused_at IS NOT NULL AND t.status != 'completed')
+         OR t.pause_noticed_at >= CAST(strftime('%s', e.updated_at) AS INTEGER))`,
+  ).get(triggerId, eventId, planPauseOn() ? 1 : 0) !== undefined;
+}
+
 /** `YYYY-MM-DD` of a unix-seconds instant, in UTC. */
 function dateOf(s: number): string {
   return new Date(s * 1000).toISOString().slice(0, 10);

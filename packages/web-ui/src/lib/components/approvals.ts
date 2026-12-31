@@ -52,7 +52,7 @@ export interface ApprovalCardData {
 	/** Where the recipients the owner did not name come from, as the engine words it in each
 	 *  language. Absent from an engine that predates it; null when every recipient was named. */
 	targetOrigin?: { de: string; en: string } | null | undefined;
-	origin: { source: 'workflow' | 'task'; triggerId: string; runId: string; threadId?: string | undefined; eventId?: string | undefined } | null;
+	origin: { source: 'workflow' | 'task' | 'webhook'; triggerId: string; runId: string; threadId?: string | undefined; eventId?: string | undefined } | null;
 	outcome: string | null;
 	setup: ApprovalSetupLine[];
 	/** The thread a change in chat continues; null (or absent, from an older engine) opens a new chat. */

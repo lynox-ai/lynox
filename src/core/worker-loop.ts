@@ -43,7 +43,7 @@ import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, runAsRunOfPlan, type StampEntry } from './plan-run-context.js';
 import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
-import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pauseNoticeCovers, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, planIsErased } from './erased-plans.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
@@ -295,7 +295,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 
 /** A failed event's reasons that are lynox's own sentences; kept beside the sentences (`worker-notices.ts`). */
 export { CHAT_DELETED_RESULT, OWN_FAILURE_REASONS };
-/** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
+/** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once, where that notice covers the event (`pauseNoticeCovers`); otherwise the drain tells them. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
  * A failed event's reasons for a plan an erasure recorded (`erased-plans.ts`), told to no one: the
@@ -2856,14 +2856,20 @@ export class WorkerLoop {
             // A run a spending limit stopped was told by its own push (`#recordLimitStop`), once per
             // stop of the same kind in a row, as a schedule's.
             if (ended.reason !== null && eventLimitStoppedStep(ended.reason) !== undefined) continue;
+            // A run its paused plan ended is told by the pause's notice when that notice was claimed
+            // after the run ended, or is still to be claimed and will be; otherwise (claimed before,
+            // the switch off, the plan taken over or completed) the drain tells it itself, in the
+            // pause's own sentence.
+            const toldByPause = TOLD_BY_PAUSE.has(ended.reason ?? '');
+            // The event is already marked reported: a check that throws tells it rather than lose it.
+            if (toldByPause && this.#pauseNoticeCovers(engineDb, triggerId, ended.id)) continue;
             const said = ended.reason === null ? EVENT_RUN_FAILED
-              : OWN_FAILURE_REASONS.has(ended.reason) ? ended.reason
+              : OWN_FAILURE_REASONS.has(ended.reason) || toldByPause ? ended.reason
               : ended.reason.startsWith(EVENT_MAPPING_REFUSED) ? EVENT_MAPPING_REFUSED
               : EVENT_RUN_FAILED;
-            // The owner who stopped the run asked for it, and is not told of it again; nor of a run
-            // its paused plan ended, which the pause's notice tells, nor of one stopped because its
-            // chat was deleted (`stopChatRuns`). The reason stays on the event.
-            if (said === EVENT_STOPPED || said === CHAT_DELETED_RESULT || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
+            // The owner who stopped the run asked for it, and is not told of it again; nor of one
+            // stopped because its chat was deleted (`stopChatRuns`). The reason stays on the event.
+            if (said === EVENT_STOPPED || said === CHAT_DELETED_RESULT || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
             this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
@@ -2994,6 +3000,16 @@ export class WorkerLoop {
     let named: unknown;
     try { named = (JSON.parse(event.headersJson) as Record<string, unknown>)[SHOPIFY_SHOP_HEADER]; } catch { named = undefined; }
     return shopHost === null || typeof named !== 'string' || named.toLowerCase() !== shopHost;
+  }
+
+  /** {@link pauseNoticeCovers}, read as not covering when it cannot be read: told twice beats never. */
+  #pauseNoticeCovers(engineDb: NonNullable<ReturnType<Engine['getEngineDb']>>, triggerId: string, eventId: string): boolean {
+    try {
+      return pauseNoticeCovers(engineDb.getDb(), triggerId, eventId);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] pause notice check failed for trigger ${triggerId}: ${processErrorText(err)}\n`);
+      return false;
+    }
   }
 
   /**

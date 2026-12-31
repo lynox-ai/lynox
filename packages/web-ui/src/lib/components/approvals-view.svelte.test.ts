@@ -694,6 +694,20 @@ describe('changing a mail in chat', () => {
 		expect(steps).toEqual(['decide move_to_chat', 'newChat', 'send approval:e-1', 'goto /app']);
 	});
 
+	it('names where a card came from, a webhook event apart from a workflow', async () => {
+		lists.open = { entries: [card({ origin: { source: 'webhook', triggerId: 'trg-1', runId: 'run-1', eventId: 'ev-1' } })], pending: 1 };
+		await render();
+		expect(target.textContent).toContain('aus einem Webhook-Ereignis');
+		expect(target.textContent).not.toContain('aus einem Workflow');
+	});
+
+	it('CONTROL: a workflow\'s card still reads as from a workflow', async () => {
+		lists.open = { entries: [card({ origin: { source: 'workflow', triggerId: 'trg-1', runId: 'run-1' } })], pending: 1 };
+		await render();
+		expect(target.textContent).toContain('aus einem Workflow');
+		expect(target.textContent).not.toContain('Webhook-Ereignis');
+	});
+
 	it('continues the run\'s thread only where the card names it', async () => {
 		lists.open = { entries: [card({ origin: { source: 'task', triggerId: 'trg-1', runId: 'run-1', threadId: 'th-own' }, chatThreadId: 'th-own' })], pending: 1 };
 		await render();
