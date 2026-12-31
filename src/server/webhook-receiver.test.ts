@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createHmac, createHash } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { EventEmitter } from 'node:events';
 import { connect, type Socket } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { InboundEventStore } from '../core/inbound-events.js';
 import { MANDATE_TAG_PREFIX } from '../core/request-principal.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { WebhookDeliveryCounts, windowStartOf } from '../core/webhook-alarm.js';
-import { BUSY_RETRY_AFTER_SECONDS, MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, WebhookReceiver, isCanonicalRequestPath, redactWebhookPath, webhookRouteToken, type WebhookReceiverDeps } from './webhook-receiver.js';
+import { BUSY_RETRY_AFTER_SECONDS, MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, WebhookReceiver, isCanonicalRequestPath, readCapped, redactWebhookPath, webhookRouteToken, type WebhookReceiverDeps } from './webhook-receiver.js';
 
 /**
  * The receiver against a real engine database and a real HTTP server, so the order inside a
@@ -532,6 +533,7 @@ describe('the budget of bytes being read', () => {
     const head = await answerWithoutBody(`/api/webhooks/${webhookTrigger('t5')}`, 1);
     expect(head).toMatch(/^HTTP\/1\.1 503/);
     expect(head).toMatch(new RegExp(`\\r\\nretry-after: ${String(BUSY_RETRY_AFTER_SECONDS)}\\r\\n`, 'i'));
+    expect(head).toMatch(/\r\nconnection: close\r\n/i);
     // Busy judges nothing about the sender: no failure is counted.
     expect(receiver.failures.size).toBe(0);
     expect(counts.window('t5', windowStartOf(ALARM_NOW))).toBeUndefined();
@@ -582,6 +584,19 @@ describe('the budget of bytes being read', () => {
     expect(receiver.inflight.inUse()).toBe(0);
     expect((await deliver(one, '{"id":23}')).status).toBe(200);
     expect(receiver.inflight.inUse()).toBe(0);
+  });
+
+  it('ends a read whose request closes with neither an end nor an error', async () => {
+    const req = Object.assign(new EventEmitter(), { pause: () => req }) as unknown as IncomingMessage;
+    const read = readCapped(req, MAX_BODY, 60_000);
+    req.emit('close');
+    const settled = await Promise.race([read, new Promise<'open'>((r) => setTimeout(() => { r('open'); }, 500))]);
+    expect(settled).toBeNull();
+  });
+
+  it('refuses options under which a body at the cap could never fit one trigger\'s share', () => {
+    expect(() => new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, maxInflightBytes: 3 * MAX_BODY })).toThrow(/share/);
+    expect(() => new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, maxInflightBytes: 4 * MAX_BODY })).not.toThrow();
   });
 
   it('refuses a sender that trickles once reading takes longer than allowed, and gives its bytes back', async () => {

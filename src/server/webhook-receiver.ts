@@ -96,13 +96,6 @@ export const MAX_WAITING_EVENTS = 500;
 export const QUEUE_FULL_REASON = `The trigger already had ${String(MAX_WAITING_EVENTS)} events waiting to run, so this one was not kept.`;
 
 /**
- * Failures per trigger in a fixed window. In memory and per process, like the per-IP limiter.
- * A spent budget refuses nothing: a failure is refused either way, and a verified delivery,
- * new or a duplicate, is answered 200 whatever the count. A failure's body is still read and
- * verified, because before verification nothing tells junk from a genuine delivery. Each
- * request is bounded by the body cap. The count is what the failure alarm reads.
- */
-/**
  * Bytes being read at once, across every trigger: N slow bodies at a known token would otherwise
  * hold up to N times the body cap. One trigger may hold at most a share of it, so a token that
  * got out cannot lock out the deliveries of every other trigger. In memory and per process. A
@@ -142,6 +135,13 @@ export class InflightBytes {
 /** How long a sender is asked to wait after the busy answer. */
 export const BUSY_RETRY_AFTER_SECONDS = 10;
 
+/**
+ * Failures per trigger in a fixed window. In memory and per process, like the per-IP limiter.
+ * A spent budget refuses nothing: a failure is refused either way, and a verified delivery,
+ * new or a duplicate, is answered 200 whatever the count. A failure's body is still read and
+ * verified, because before verification nothing tells junk from a genuine delivery. Each
+ * request is bounded by the body cap. The count is what the failure alarm reads.
+ */
 export class FailureBudget {
   private readonly windows = new Map<string, { count: number; resetAt: number }>();
 
@@ -217,6 +217,10 @@ export class WebhookReceiver {
   constructor(private readonly deps: WebhookReceiverDeps, opts: WebhookReceiverOptions = {}) {
     this.maxBodyBytes = opts.maxBodyBytes ?? 1024 * 1024;
     this.inflight = new InflightBytes(opts.maxInflightBytes ?? 32 * 1024 * 1024);
+    // A body at the cap must fit into one trigger's share, or every such body would be busy.
+    if (this.maxBodyBytes > this.inflight.perKeyLimit) {
+      throw new Error('maxBodyBytes must fit into one trigger\'s share of maxInflightBytes');
+    }
     // A provider sends a body in one go; a sender that trickles must not hold its reservation
     // until the server's own request timeout.
     this.readTimeoutMs = opts.readTimeoutMs ?? 15_000;
@@ -240,7 +244,8 @@ export class WebhookReceiver {
     const declared = Number(req.headers['content-length'] ?? '0');
     // A body too long or cut off is no failed signature: the alarm, which blames the secret,
     // does not count it.
-    if (!Number.isFinite(declared) || declared > this.maxBodyBytes) {
+    // A whole, non-negative number: the reservation below is sized from it.
+    if (!Number.isSafeInteger(declared) || declared < 0 || declared > this.maxBodyBytes) {
       this.failures.charge(trigger.id);
       refuse(req, res);
       return;
@@ -361,7 +366,7 @@ function busy(req: IncomingMessage, res: ServerResponse): void {
  * goes away before its end, or when `timeoutMs` passes first. Every way out settles, so the
  * caller's reservation is always given back.
  */
-function readCapped(req: IncomingMessage, maxBytes: number, timeoutMs: number): Promise<Buffer | null> {
+export function readCapped(req: IncomingMessage, maxBytes: number, timeoutMs: number): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
