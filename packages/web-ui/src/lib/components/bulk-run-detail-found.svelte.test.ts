@@ -125,29 +125,12 @@ describe('a target the write found already holding its planned value', () => {
 		expect(inCell(emptied!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
 	});
 
-	it('links a found entry to delete to nothing, and keeps the link of a found update and of a written delete', async () => {
-		run = makeRun({ total: 3, changes: { update: 1, create: 0, delete: 2, unchanged: 0, invalid: 0 } });
-		const del = { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'];
-		targets = [
-			targetAt(0, del, { change: 'delete', found: true }),
-			targetAt(1, fields('Alt', 'Neu'), { found: true }),
-			targetAt(2, del, { change: 'delete', written: true }),
-		];
-		await render();
-		const names = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-values-cell"]')].map((c) => c.previousElementSibling as HTMLElement);
-		expect(names[0]?.textContent).toContain('Produkt 0');
-		expect(names[0]?.querySelector('[data-testid="bulk-target-admin"]')).toBeNull();
-		expect(names[0]?.querySelector('a')).toBeNull();
-		expect(names[1]?.querySelector('[data-testid="bulk-target-admin"]')).not.toBeNull();
-		expect(names[2]?.querySelector('[data-testid="bulk-target-admin"]')).not.toBeNull();
-	});
-
-	it('names a found entry to delete without a title by its number, unlinked', async () => {
-		targets = [targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true, title: undefined })];
+	it('keeps the shop link of a found entry to delete: it opens the product, which a delete leaves in place', async () => {
+		run = makeRun({ total: 1, changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true })];
 		await render();
 		const name = cells()[0]?.previousElementSibling as HTMLElement;
-		expect(name.querySelector('[data-testid="bulk-target-gone"]')?.textContent).toBe(t('bulk.target.product').replace('{n}', '0'));
-		expect(name.querySelector('a')).toBeNull();
+		expect(name.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href')).toBe('https://demo.myshopify.com/admin/products/0');
 	});
 
 	it('says in the undo offer of a run with an entry to delete that found targets were already as planned', async () => {
