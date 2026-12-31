@@ -500,6 +500,9 @@ describe('webhook trigger view routes (real engine)', () => {
       expect(await reasonOf()).toMatchObject({ held_way: 'settings', reason: EN_HELD });
       spend(5, 5, { daily: 5, monthly: 500, env: ['daily', 'monthly'] });
       expect(await reasonOf()).toMatchObject({ held_way: 'none', reason: EN_HELD });
+      // Without a step the stored sentence is the fixed one, and it is held the same way.
+      const noStep = event(t.id, 'failed', eventLimitStopped());
+      expect((await list(t.id)).get(noStep)).toMatchObject({ held_way: 'none', reason: 'A run for an event stopped at a spending limit after some steps. The finished steps keep their result. lynox does not make up the remaining steps of this event. The trigger stays on.' });
       // Below the cap: no held line, and the reason keeps its way out.
       spend(4, 4, { daily: 5, monthly: 500, own: ['daily'] });
       const free = await reasonOf();

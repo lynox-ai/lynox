@@ -1024,15 +1024,16 @@ export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'drop
   if (state === 'dropped' || EVENT_NOT_STARTED_REASONS.has(stored)) {
     return isOwnEventReason(stored) ? notices.eventReason(stored) : notices.eventReasonWithheldOnPage;
   }
-  // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
-  if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
-  // A spending limit's stop after a numbered step: the parser takes only the exact sentence with a number.
-  // Held (a period cap still reached), the line under it names the way out, or none where there is
-  // none: the reason then leaves its own out, so the block neither says it twice nor contradicts it.
+  // A spending limit's stop, after a numbered step or without one: the parser takes only the exact
+  // sentence. Held (a period cap still reached), the line under it names the way out, or none where
+  // there is none: the reason then leaves its own out, so the block neither says it twice nor
+  // contradicts it. Before the fixed set below, which holds the form without a step too.
   if (eventLimitStoppedStep(stored) !== undefined) {
     const said = notices.eventReason(stored);
     return opts?.held === true ? said.replace(` ${notices.eventLimitsWay}`, '') : said;
   }
+  // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
+  if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
   if (stored.startsWith(EVENT_MAPPING_REFUSED)) return notices.eventReason(EVENT_MAPPING_REFUSED);
   return notices.eventReason(EVENT_RUN_FAILED_EN);
 }
