@@ -109,6 +109,31 @@ describe('a target the write found already holding its planned value', () => {
 		expect(inCell(cell!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
 	});
 
+	it('says a found entry to delete was removed already and shows no "(leer)" value, while a found update keeps it', async () => {
+		run = makeRun({ total: 2, changes: { update: 1, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [
+			targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true }),
+			targetAt(1, fields('Alt', ''), { found: true }),
+		];
+		await render();
+		const [gone, emptied] = cells();
+		expect(inCell(gone!, 'bulk-target-found')?.textContent).toBe(t('bulk.target.found_delete'));
+		expect(inCell(gone!, 'bulk-found-value')).not.toBeNull();
+		expect(inCell(gone!, 'bulk-found-value')?.textContent).toBe('');
+		expect(gone!.textContent).not.toContain(t('bulk.preview.empty_value'));
+		expect(inCell(emptied!, 'bulk-target-found')?.textContent).toBe(t('bulk.target.found'));
+		expect(inCell(emptied!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
+	});
+
+	it('words a found entry to delete in English too', async () => {
+		setLocale('en');
+		targets = [targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true })];
+		await render();
+		const [cell] = cells();
+		expect(inCell(cell!, 'bulk-target-found')?.textContent).toBe('Already removed. lynox deleted nothing here.');
+		expect(cell!.textContent).not.toContain('(empty)');
+	});
+
 	it('lists no markup change on a found target, and does on a written one', async () => {
 		const link = { kind: 'element' as const, namespace: 'html', element: 'a', attributes: [['href', 'https://x.example/']] as [string, string][], text: null, inTemplate: false };
 		const markup = [{ field: 'body_html', added: [link], removed: [], addsOutsideAllowlist: true }];
