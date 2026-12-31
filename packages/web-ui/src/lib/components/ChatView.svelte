@@ -935,7 +935,7 @@
 	});
 	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
 	 *  the bar says what was decided, not which button said it. */
-	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; lang?: Locale; markdown?: boolean; answer: string; decided?: AnsweredState }[]>([]);
+	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; ownLine?: PromptSegment[]; lang?: Locale; markdown?: boolean; answer: string; decided?: AnsweredState }[]>([]);
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -1537,7 +1537,7 @@
 		// to reconsider via the "edit" button below.
 		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
 		const state = answeredState(pendingPermission.consent, answer);
-		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), lang: cardLang, markdown: !(isGuardConsent(pendingPermission.consent) || pendingPermission.consent === 'deep'), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
+		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), ...(pendingPermission.line ? { ownLine: pendingPermission.line } : {}), lang: cardLang, markdown: !(isGuardConsent(pendingPermission.consent) || pendingPermission.consent === 'deep'), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
 		// inside replyPermission(), so without this we'd swap straight from
@@ -3930,7 +3930,7 @@
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group" data-answered-row>
 						{#if ap.decided === 'allowed' || ap.decided === 'allowed-in-chat' || ap.decided === 'denied'}
-						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} lang={ap.lang} markdown={ap.markdown} />
+						<AnsweredLine question={ap.question} segments={ap.segments} ownLine={ap.ownLine} state={ap.decided} lang={ap.lang} markdown={ap.markdown} />
 						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>
 						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->

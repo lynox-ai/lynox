@@ -20,11 +20,20 @@ const LEADING_WARNING = /^\s*\u26A0\uFE0F?\s*/u;
  * A sentence the engine marked (`shortLine`) is a fact the line must keep although it stands after
  * the first line or after its question mark: it follows the line, and where the whole question is read instead, it comes first,
  * so a long mail cannot push it out of the rows the line shows.
+ *
+ * The engine may say the question in one line of its own (`line`: a mail to few recipients). That
+ * line stands in place of the first line, and a sentence the engine marked follows it,
+ * but only where it names nothing the question does not: every value of it is a value of the
+ * question, and it has one at least (`ownLineFits`). Otherwise the line is formed as without it.
  */
-export function answeredLine(question: string, segments: readonly BarSegment[] | undefined): BoxedSegment[] {
+export function answeredLine(question: string, segments: readonly BarSegment[] | undefined, line?: readonly BarSegment[] | undefined): BoxedSegment[] {
 	const all = segments ?? [];
 	if (all.length === 0) return clean([{ kind: 'frame', text: question }]);
 	const kept = keptSentences(all);
+	if (line !== undefined && ownLineFits(line, all)) {
+		const own = boxedSegments(line.map((s) => ({ kind: s.kind, text: s.text })));
+		return kept.length === 0 ? own : [...own, KEPT_SEPARATOR, ...kept];
+	}
 	if (kept.length === 0) {
 		const short = upToQuestionMark(firstLineRead(all)).line;
 		return clean(short.length > 0 && namesAll(short, all) ? withoutOffer(short) : wholeAsWords(all));
@@ -35,6 +44,14 @@ export function answeredLine(question: string, segments: readonly BarSegment[] |
 	return short.length > 0 && namesAll(short, rest, keptValues)
 		? [...clean(withoutOffer(short)), KEPT_SEPARATOR, ...kept]
 		: [...kept, KEPT_SEPARATOR, ...clean(wholeAsWords(rest))];
+}
+
+/** Whether the engine's own line may stand for the question: it holds a value, and each of its values
+ *  is one of the question's, letter for letter. A line cannot bring in a name the question does not show. */
+function ownLineFits(line: readonly BarSegment[], all: readonly BarSegment[]): boolean {
+	const asked = new Set(all.filter((s) => s.kind === 'value').map((s) => s.text));
+	const values = line.filter((s) => s.kind === 'value');
+	return values.length > 0 && values.every((s) => asked.has(s.text));
 }
 
 /** Between the line and a sentence it keeps. */

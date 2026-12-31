@@ -13,6 +13,8 @@
 	interface Props {
 		question: string;
 		segments?: PromptSegment[] | undefined;
+		/** The engine's own line for the answered question, sent live with it (`answeredLine`). */
+		ownLine?: PromptSegment[] | undefined;
 		state: 'allowed' | 'allowed-in-chat' | 'denied';
 		/** The language the card was asked in: a link it names is checked in that language, as on the card. */
 		lang?: Locale | undefined;
@@ -22,14 +24,14 @@
 		markdown?: boolean | undefined;
 	}
 
-	let { question, segments, state: decided, lang, markdown }: Props = $props();
+	let { question, segments, ownLine, state: decided, lang, markdown }: Props = $props();
 
 	const VALUE_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
 	/** A line of the engine's code block, as on the card (PromptQuestionField's BLOCK_LINE_CLASS). */
 	const BLOCK_LINE_CLASS = 'block font-mono bg-bg-muted border-l-2 border-border px-2';
 	/** Ends a line that is not the last, so a copy keeps the break (as PromptQuestionField). */
 	const LINE_END = '\n';
-	const line = $derived(answeredLine(question, segments));
+	const line = $derived(answeredLine(question, segments, ownLine));
 	const hasSegments = $derived(segments !== undefined && segments.length > 0);
 	/** The opened text in the shape the open card had. A card drawn as markdown: its renderer,
 	 *  its links checked as there. The engine's own confirmation: the card's split into head, lines and

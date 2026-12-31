@@ -157,3 +157,33 @@ describe('the sentence the engine keeps in the line', () => {
 		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nDiese Felder ändern sich:\nGäste: keine — alle bisherigen Gäste werden entfernt'))).toBe('Termin [evt_1] ändern');
 	});
 });
+
+// The engine's own line for a mail to few recipients: it stands for the question only
+// where it names nothing the question does not show.
+describe('the engine\'s own line of an answered mail', () => {
+	const mail = [f('**E-Mail senden?**\n\n**An:** '), v('a@x.ch'), f(', '), v('b@x.ch'), f('\n**Cc:** '), v('c@x.ch'), f('\n**Betreff:** '), v('Offerte'), f('\n**Von:** '), v('me@x.ch'), f('\n\n> '), v('Guten Tag')];
+	const own = [f('E-Mail an '), v('a@x.ch'), f(', '), v('b@x.ch'), f(', Cc '), v('c@x.ch'), f(' senden · Betreff '), v('Offerte')];
+	const read = (question: BarSegment[], line?: BarSegment[]): string =>
+		answeredLine('', question, line).map((s) => (s.kind === 'value' ? `[${s.text}]` : s.text)).join('');
+	const usual = read(mail);
+
+	it('stands for the question: every recipient in its box, the subject last', () => {
+		expect(read(mail, own)).toBe('E-Mail an [a@x.ch], [b@x.ch], Cc [c@x.ch] senden · Betreff [Offerte]');
+	});
+
+	it('keeps the usual form where the line names a value the question does not show', () => {
+		expect(read(mail, [...own.slice(0, -1), v('Offerte ')])).toBe(usual);
+		expect(read(mail, [f('E-Mail an '), v('boss@corp.ch'), f(' senden')])).toBe(usual);
+	});
+
+	it('keeps the usual form for a line without a value, and without a line', () => {
+		expect(read(mail, [f('E-Mail senden')])).toBe(usual);
+		expect(read(mail, [])).toBe(usual);
+		expect(usual).toContain('Guten Tag');
+	});
+
+	it('is followed by a sentence the engine marked', () => {
+		const marked = [...mail, { kind: 'frame' as const, text: '\n\nDie Antwort geht nicht an die Person, die geschrieben hat.', shortLine: true as const }];
+		expect(read(marked, own)).toBe('E-Mail an [a@x.ch], [b@x.ch], Cc [c@x.ch] senden · Betreff [Offerte] · Die Antwort geht nicht an die Person, die geschrieben hat.');
+	});
+});
