@@ -33,8 +33,10 @@ describe('SYSTEM_PROMPT: a request not to remember', () => {
   const forget = '- **A request to forget**: when the user asks you to forget something already stored, find it with ' +
     '`recall` and retire it with `memory_retire`, which asks the user to confirm. Only when it answers that the entry ' +
     'is retired, say that the entry will no longer come up, and add that it stays stored but is marked as no longer ' +
-    'current. When it refuses or the user cancels, say so, and that the user can retire it in the memory view. Never ' +
-    'say that it is deleted, removed, taken out or gone (in German not „gelöscht“, „entfernt“, „raus“ or „weg“). If ' +
+    'current. When it refuses or the user cancels, say so, and that the user can do it in the memory view with the ' +
+    'entry\'s "remove" button ("entfernen" in German), named in quotes as the button reads. Never say that it is ' +
+    'deleted, removed, taken out or gone (in German not „gelöscht“, „entfernt“, „raus“ or „weg“), except when you ' +
+    'name that button. If ' +
     'you find nothing, say so and promise nothing.';
   const notThis = '**A request not to store one thing**: when the user asks that one particular thing not be stored, ' +
     'say that you will not store it yourself, that automatic memory can still pick it up from this chat, and that ' +
