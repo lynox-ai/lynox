@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, createHash } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import { connect } from 'node:net';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { EventEmitter } from 'node:events';
+import { connect, type Socket } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,7 @@ import { InboundEventStore } from '../core/inbound-events.js';
 import { MANDATE_TAG_PREFIX } from '../core/request-principal.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { WebhookDeliveryCounts, windowStartOf } from '../core/webhook-alarm.js';
-import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, WebhookReceiver, isCanonicalRequestPath, redactWebhookPath, webhookRouteToken } from './webhook-receiver.js';
+import { BUSY_RETRY_AFTER_SECONDS, MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, WebhookReceiver, isCanonicalRequestPath, readCapped, redactWebhookPath, webhookRouteToken, type WebhookReceiverDeps } from './webhook-receiver.js';
 
 /**
  * The receiver against a real engine database and a real HTTP server, so the order inside a
@@ -31,6 +32,7 @@ let engine: EngineDb;
 let triggers: TriggerStore;
 let ledger: InboundEventStore;
 let receiver: WebhookReceiver;
+let deps: WebhookReceiverDeps;
 let server: Server;
 let base: string;
 let secretValue: string | null;
@@ -140,13 +142,14 @@ beforeEach(async () => {
     vaultKeys: [], status: 'active',
   });
   counts = new WebhookDeliveryCounts(engine, () => ALARM_NOW);
-  receiver = new WebhookReceiver({
+  deps = {
     findReceiver: (hash) => triggers.findWebhookReceiver(hash),
     connection: (id) => connections.get(id),
     secret: (name) => (name === 'SHOPIFY_CLIENT_SECRET' ? secretValue : null),
     ledger,
     count: (id, outcome) => { counts.count(id, outcome); },
-  }, { maxBodyBytes: MAX_BODY, failureLimit: FAILURE_LIMIT });
+  };
+  receiver = new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, failureLimit: FAILURE_LIMIT });
   server = createServer((req, res) => {
     const token = webhookRouteToken(new URL(req.url ?? '/', 'http://localhost').pathname);
     if (token === null) { res.writeHead(404); res.end(); return; }
@@ -489,6 +492,163 @@ describe('the failure budget', () => {
     const body = '{"id":9}';
     expect((await deliver(two, body)).status).toBe(200);
     expect((await deliver(two, body)).status).toBe(200);
+  });
+});
+
+/**
+ * Open a request that announces a body (a length, or chunked) and send none of it, so the
+ * receiver holds a reservation for it while it waits. The socket stays open until destroyed.
+ */
+function hold(token: string, length: number | 'chunked'): Socket {
+  const { port } = new URL(base);
+  const socket = connect(Number(port), '127.0.0.1');
+  socket.on('error', () => { /* destroyed by the test or the server */ });
+  const framing = length === 'chunked' ? 'Transfer-Encoding: chunked' : `Content-Length: ${String(length)}`;
+  socket.write(`POST /api/webhooks/${token} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nx-shopify-shop-domain: ${SHOP_HOST}\r\n${framing}\r\n\r\n`);
+  return socket;
+}
+
+/** Whether `check` comes true within 3 s. Asserted in the test, so a miss fails there. */
+async function reached(check: () => boolean): Promise<boolean> {
+  const end = Date.now() + 3000;
+  while (!check()) {
+    if (Date.now() > end) return false;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return true;
+}
+
+/** The answer's head, or a line saying none came: a server that waits fails the assertion. */
+function answerHead(path: string, contentLength: number): Promise<string> {
+  return answerWithoutBody(path, contentLength).catch((err: unknown) => `no answer: ${String(err)}`);
+}
+
+// The bytes being read at once are bounded for the instance and for each trigger, the
+// sender is told to come back, and every way out of a read gives its bytes back.
+describe('the budget of bytes being read', () => {
+  const held: Socket[] = [];
+  afterEach(() => { for (const s of held.splice(0)) s.destroy(); });
+
+  function budget(maxInflightBytes: number, readTimeoutMs?: number): void {
+    receiver = new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, failureLimit: FAILURE_LIMIT, maxInflightBytes, readTimeoutMs });
+  }
+
+  it('answers busy, with Retry-After and before a byte is read, once the instance budget is held', async () => {
+    budget(4 * MAX_BODY);
+    for (const id of ['t1', 't2', 't3', 't4']) held.push(hold(webhookTrigger(id), MAX_BODY));
+    expect(await reached(() => receiver.inflight.inUse() === 4 * MAX_BODY)).toBe(true);
+    const head = await answerHead(`/api/webhooks/${webhookTrigger('t5')}`, 1);
+    expect(head).toMatch(/^HTTP\/1\.1 503/);
+    expect(head).toMatch(new RegExp(`\\r\\nretry-after: ${String(BUSY_RETRY_AFTER_SECONDS)}\\r\\n`, 'i'));
+    expect(head).toMatch(/\r\nconnection: close\r\n/i);
+    // Busy judges nothing about the sender: no failure is counted.
+    expect(receiver.failures.size).toBe(0);
+    expect(counts.window('t5', windowStartOf(ALARM_NOW))).toBeUndefined();
+  });
+
+  it('lets one trigger hold a quarter of it, while another trigger is still answered', async () => {
+    budget(8 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    held.push(hold(one, MAX_BODY), hold(one, MAX_BODY));
+    expect(await reached(() => receiver.inflight.inUse('t1') === 2 * MAX_BODY)).toBe(true);
+    expect(await answerHead(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
+    const res = await deliver(webhookTrigger('t2'), '{"id":21}');
+    expect(res.status).toBe(200);
+    expect(receiver.inflight.inUse('t2')).toBe(0);
+  });
+
+  it('reserves the whole cap for a body without a length', async () => {
+    budget(4 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    held.push(hold(one, 'chunked'));
+    expect(await reached(() => receiver.inflight.inUse('t1') === MAX_BODY)).toBe(true);
+    expect(await answerHead(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
+  });
+
+  it('refuses an unknown token as before while the budget is held: it reserves nothing', async () => {
+    budget(4 * MAX_BODY);
+    for (const id of ['t1', 't2', 't3', 't4']) held.push(hold(webhookTrigger(id), MAX_BODY));
+    expect(await reached(() => receiver.inflight.inUse() === 4 * MAX_BODY)).toBe(true);
+    expect(await answerHead(`/api/webhooks/${mintRouteToken().token}`, 1)).toMatch(/^HTTP\/1\.1 401/);
+  });
+
+  it('gives the bytes back when the sender goes away mid-body', async () => {
+    budget(4 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    const socket = hold(one, MAX_BODY);
+    expect(await reached(() => receiver.inflight.inUse() === MAX_BODY)).toBe(true);
+    socket.write('{"id":');
+    socket.destroy();
+    expect(await reached(() => receiver.inflight.inUse() === 0)).toBe(true);
+    expect(receiver.inflight.inUse('t1')).toBe(0);
+    expect((await deliver(one, '{"id":22}')).status).toBe(200);
+  });
+
+  it('gives the bytes back on a refusal and on an acceptance', async () => {
+    budget(4 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    expect((await deliver(one, '{"id":23}', { 'x-shopify-hmac-sha256': sign('other') })).status).toBe(401);
+    expect(receiver.inflight.inUse()).toBe(0);
+    expect((await deliver(one, '{"id":23}')).status).toBe(200);
+    expect(receiver.inflight.inUse()).toBe(0);
+  });
+
+  // Node's parser answers a length like these itself, so the request is built by hand here.
+  it('refuses a length that is not a whole, non-negative number before it reserves anything', async () => {
+    budget(4 * MAX_BODY, 50);
+    const token = webhookTrigger('t1');
+    for (const length of ['-1', '1.5']) {
+      let status = 0;
+      const req = Object.assign(new EventEmitter(), {
+        method: 'POST', headers: { 'content-length': length }, pause: () => req, destroy: () => req,
+      }) as unknown as IncomingMessage;
+      const res = {
+        writeHead: (code: number) => { status = code; return res; },
+        end: (_body: string, done?: () => void) => { done?.(); return res; },
+      } as unknown as ServerResponse;
+      const reserve = vi.spyOn(receiver.inflight, 'reserve');
+      // Of the refusals before the reservation, only the length check charges the failure budget.
+      const charge = vi.spyOn(receiver.failures, 'charge');
+      await receiver.handle(req, res, token);
+      expect(status).toBe(401);
+      expect(charge).toHaveBeenCalledTimes(1);
+      expect(reserve).not.toHaveBeenCalled();
+      reserve.mockRestore();
+      charge.mockRestore();
+    }
+  });
+
+  it('ends a read whose request closes with neither an end nor an error', async () => {
+    const req = Object.assign(new EventEmitter(), { pause: () => req }) as unknown as IncomingMessage;
+    const read = readCapped(req, MAX_BODY, 60_000);
+    req.emit('close');
+    const settled = await Promise.race([read, new Promise<'open'>((r) => setTimeout(() => { r('open'); }, 500))]);
+    expect(settled).toBeNull();
+  });
+
+  it('refuses options under which a body at the cap could never fit one trigger\'s share', () => {
+    expect(() => new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, maxInflightBytes: 3 * MAX_BODY })).toThrow(/share/);
+    expect(() => new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, maxInflightBytes: 4 * MAX_BODY })).not.toThrow();
+  });
+
+  it('refuses a sender that trickles once reading takes longer than allowed, and gives its bytes back', async () => {
+    budget(4 * MAX_BODY, 200);
+    const token = webhookTrigger('t1');
+    const { port } = new URL(base);
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), '127.0.0.1');
+      held.push(socket);
+      let data = '';
+      const timer = setTimeout(() => { reject(new Error(`no answer to a trickling body: ${data}`)); }, 2000);
+      socket.on('data', (chunk: Buffer) => {
+        data += chunk.toString('utf8');
+        if (data.includes('\r\n\r\n')) { clearTimeout(timer); resolve(data); }
+      });
+      socket.on('error', () => { /* closed by the server */ });
+      socket.write(`POST /api/webhooks/${token} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{`);
+    });
+    expect(answer).toMatch(/^HTTP\/1\.1 401/);
+    expect(await reached(() => receiver.inflight.inUse() === 0)).toBe(true);
   });
 });
 
