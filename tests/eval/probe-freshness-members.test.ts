@@ -75,6 +75,15 @@ const NOT_MEMBERS: Readonly<Record<string, string>> = {
     + 'against a FAKE engine (node:http on a local port, one temporary mkdtemp data dir). No '
     + 'real engine is reached and no knowledge row is written; the runner it drives is itself '
     + 'a member.',
+  'tests/eval/no-memory-answer-runner.mjs':
+    'scores what the operator is TOLD, not what was stored: tests/eval/no-memory-answer-score.mjs '
+    + 'reads the answer text and the number of remember CALLS of the last turn, and a deduped '
+    + 'write still counts as a call. No knowledge row is counted, so a fact kept from an earlier '
+    + 'run cannot move its result.',
+  'tests/eval/no-memory-answer-runner.test.ts':
+    'swept because it names both route pieces: it runs tests/eval/no-memory-answer-runner.mjs '
+    + 'against a FAKE engine (node:http on a local port). No real engine is reached and no '
+    + 'knowledge row is written.',
 };
 
 /**
@@ -166,6 +175,8 @@ describe('probe fact freshness — every engine-facing probe is a member', () =>
       'scripts/model-fitness/setup-probe/run.mjs',
       'tests/eval/capture-fitness-runner.mjs',
       'tests/eval/capture-fitness-runner.test.ts',
+      'tests/eval/no-memory-answer-runner.mjs',
+      'tests/eval/no-memory-answer-runner.test.ts',
     ]);
   });
 

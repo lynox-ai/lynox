@@ -89,11 +89,16 @@ export const rememberTool: ToolEntry<RememberInput> = {
       'finished, how many items it selects or wrote, that it can be undone, what will be applied next): it stops being true ' +
       'as soon as the run moves on. What the operator says about the business itself is still a fact: a plan for the ' +
       'business or a change to the business that is complete, not the results of a run. ' +
-      'Do not record what the operator said should not be remembered. When they said that nothing should be, do not call ' +
-      'this tool until the operator themselves says otherwise. When you confirm that, promise only that you will not ' +
-      'record it yourself. Say also that later messages in this chat can still be picked up for memory, and that the ' +
-      'chat\'s private mode ("Privat-Modus" in German) is what keeps this chat out of memory for certain (switching it ' +
-      'on also removes what only this chat had stored). ' +
+      'Do not record what the operator said should not be remembered. When it is one thing, say that you will not record ' +
+      'it yourself, that automatic memory can still pick it up from this chat, and that only private mode keeps this chat ' +
+      'out of memory for certain. When they said that nothing should be, do not call ' +
+      'this tool until the operator themselves says otherwise. Your answer to that request promises nothing about memory, ' +
+      'not even for this turn. It names private mode ("Privat-Modus" in German), the switch with the ghost icon at the top ' +
+      'of the chat. From then on nothing new from this chat goes into memory, and switching it on removes what only this ' +
+      'chat has stored. The switch\'s own text says what stays. If something from this chat may already be stored, offer ' +
+      'the choice: private mode here, which removes it, or a new chat in private mode, which leaves everything here as it ' +
+      'is. Add that a highlighted ghost icon means private mode is already on. Switch nothing yourself. Use at most three ' +
+      'sentences and no detail of how memory stores things. ' +
       'Record a durable fact before you finish the turn.',
     eager_input_streaming: true,
     input_schema: {

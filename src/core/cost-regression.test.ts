@@ -535,7 +535,13 @@ function measureStaticPrefixTokens(): number {
 // prefix file that differs) — the `schedule` field of task_create and task_update says that cron
 // is read in UTC and how to convert the user's local hour. It used to give '0 8 * * *' as "daily
 // at 8am", and the model wrote the user's local hour as UTC.
-const STATIC_PREFIX_BUDGET = 24082;
+// 2026-12-31: +287 (24082 → 24369, measured at this change; prompts.ts and the remember tool's
+// description the only prefix changes) — how to answer a request not to remember: Working Style
+// states "not this one" (only private mode is certain) and "nothing" (no promise, private mode by
+// its ghost icon in the web app); the remember tool's description says the same for one thing and
+// names private mode instead of promising restraint. The "forget that" rule went into the
+// durable-memory suffix, which this measurement does not include.
+const STATIC_PREFIX_BUDGET = 24369;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

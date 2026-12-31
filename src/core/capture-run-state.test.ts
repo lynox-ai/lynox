@@ -66,11 +66,15 @@ describe('remember tool text: run state and "do not remember"', () => {
     expect(description).toContain('this tool until the operator themselves says otherwise.');
   });
 
-  it('has the model promise only its own restraint, and say apart from that that later messages can still be picked up and that private mode is the reliable way, which also removes what the chat stored', () => {
-    expect(description).toContain('When you confirm that, promise only that you will not ');
-    expect(description).toContain('record it yourself. Say also that later messages in this chat can still be picked up for memory, and that the ');
-    expect(description).toContain('chat\'s private mode ("Privat-Modus" in German) is what keeps this chat out of memory for certain (switching it ');
-    expect(description).toContain('on also removes what only this chat had stored). ');
+  it('answers "not this one" with its own restraint and the private mode, and "nothing" with no promise, the ghost icon, the choice, the highlighted icon and no switching', () => {
+    expect(description).toContain(
+      'Do not record what the operator said should not be remembered. When it is one thing, say that you will not record it yourself, that automatic memory can still pick it up from this chat, and that only private mode keeps this chat out of memory for certain. When they said that nothing should be, do not call ',
+    );
+    expect(description).not.toContain('promise only that you will not');
+    expect(description).not.toContain('If this chat is already private');
+    expect(description).toContain(
+      'Your answer to that request promises nothing about memory, not even for this turn. It names private mode ("Privat-Modus" in German), the switch with the ghost icon at the top of the chat. From then on nothing new from this chat goes into memory, and switching it on removes what only this chat has stored. The switch\'s own text says what stays. If something from this chat may already be stored, offer the choice: private mode here, which removes it, or a new chat in private mode, which leaves everything here as it is. Add that a highlighted ghost icon means private mode is already on. Switch nothing yourself. Use at most three sentences and no detail of how memory stores things.',
+    );
   });
 });
 
