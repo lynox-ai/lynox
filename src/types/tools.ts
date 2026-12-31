@@ -482,8 +482,10 @@ export type StreamEvent =
    *  `softFailure`: the call failed in a way the model reads as a plain result (`ToolSoftFailure`), so `isError`
    *  stays unset, as in the model's own view and in a reloaded thread. The step recorder writes it as an error.
    *  `contained`: the call was refused because the chat read data through a store connection
-   *  (`ContainedRefusal.reason`); the chat's view keys its "plan in a new chat" button on it. */
-  | { type: 'tool_result'; name: string; result: string;           agent: string; toolUseId?: string | undefined; isError?: boolean | undefined; subAgent?: string | undefined; subAgentId?: string | undefined; grant?: GrantLift | undefined; connection?: CallConnection | undefined; contract?: CallContract | undefined; filed?: CallFiled | undefined; apiCost?: CallApiCost | undefined; softFailure?: true | undefined; contained?: ContainedRefusalReason | undefined }
+   *  (`ContainedRefusal.reason`); the chat's view keys its "plan in a new chat" button on it.
+   *  `wayOut`: `false` where a new chat would refuse the call the same (`ContainedRefusal.noWayOut`); the
+   *  chat's view then shows no button. Absent otherwise; it does not change `contained`. */
+  | { type: 'tool_result'; name: string; result: string;           agent: string; toolUseId?: string | undefined; isError?: boolean | undefined; subAgent?: string | undefined; subAgentId?: string | undefined; grant?: GrantLift | undefined; connection?: CallConnection | undefined; contract?: CallContract | undefined; filed?: CallFiled | undefined; apiCost?: CallApiCost | undefined; softFailure?: true | undefined; contained?: ContainedRefusalReason | undefined; wayOut?: false | undefined }
   | { type: 'spawn';       spawnId: string; subAgents: SpawnedSubAgent[];
       estimatedCostUSD?: number | undefined;                       agent: string }
   // 5s heartbeat for a running batch. `running` and the keys of `lastToolBySub`

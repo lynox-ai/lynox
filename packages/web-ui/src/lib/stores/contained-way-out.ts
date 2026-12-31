@@ -26,13 +26,14 @@ export function containedReason(value: unknown): ContainedRefusalReason | undefi
 	return typeof value === 'string' && REASONS.has(value) ? (value as ContainedRefusalReason) : undefined;
 }
 
-/** Whether a refusal gets the button under its answer: every refusal that carries a reason. A
+/** Whether a refusal gets the button under its answer: every refusal that carries a reason, unless
+ *  the engine said a new chat would refuse it the same (`wayOut: false`). A
  *  store write or a bulk plan is planned in the new chat; a request to another service or a tool
  *  this chat may not call runs there. The engine's text for each names the new chat
  *  (`containment.ts`); a refusal without a reason gets no button, and the bar above the input
  *  still has one. */
-export function refusalOffersNewChat(call: { contained?: ContainedRefusalReason | undefined }): boolean {
-	return call.contained !== undefined && REASONS.has(call.contained);
+export function refusalOffersNewChat(call: { contained?: ContainedRefusalReason | undefined; wayOut?: false | undefined }): boolean {
+	return call.contained !== undefined && REASONS.has(call.contained) && call.wayOut !== false;
 }
 
 /** The most messages of the user's that go across. Older ones are marked with an ellipsis. */

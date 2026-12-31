@@ -31,6 +31,9 @@ export interface ToolCallInfo {
 	/** Why the engine refused this call in a chat that only reads. Live only: a chat loaded from
 	 *  the server does not carry it, and the bar above the input stands in for it there. */
 	contained?: ContainedRefusalReason | undefined;
+	/** `false` where the engine said a new chat would refuse this call the same (the event's
+	 *  `wayOut`): no "plan in a new chat" button under it. Live only, like `contained`. */
+	wayOut?: false | undefined;
 }
 
 /** One delegated child, as the UI tracks it. Mirrors the engine's `SpawnedSubAgent`. */
@@ -129,6 +132,7 @@ export interface ToolEventData {
 	subAgent?: unknown;
 	subAgentId?: unknown;
 	contained?: unknown;
+	wayOut?: unknown;
 }
 
 /** Where an event was filed. `dropped` means attributed to a child we do not know. */
@@ -323,6 +327,7 @@ export function recordToolResult(
 		if (call.status === 'done' && ev.softFailure === true) call.unsuccessful = true;
 		const reason = containedReason(ev.contained);
 		if (reason !== undefined) call.contained = reason;
+		if (ev.wayOut === false) call.wayOut = false;
 		return call;
 	};
 	if (isChildEvent(ev.subAgentId, ev.subAgent)) {

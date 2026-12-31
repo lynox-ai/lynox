@@ -3,6 +3,7 @@ import type { IAgent } from '../types/index.js';
 import { chatThreadOf } from '../tools/builtin/private-thread.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { isFeatureEnabled } from './features.js';
+import { hasControlPlaneInstanceId } from '../integrations/google/broker-mode.js';
 import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
@@ -1179,6 +1180,10 @@ export type ContainedRefusalReason = 'contained_call' | 'contained_write' | 'con
 export interface ContainedRefusal {
   readonly reason: ContainedRefusalReason;
   readonly text: string;
+  /** Set where a new chat would be refused the same: the chat's view then offers no way out under
+   *  the answer (streamed as `wayOut: false`). Changes neither whether nor how the call is refused,
+   *  nor its reason. */
+  readonly noWayOut?: true;
 }
 
 /**
@@ -1323,20 +1328,29 @@ const CONTAINED_PLAN_HEAD =
 export const CONTAINED_PLAN_REFUSAL = CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', false);
 
 /**
- * The answer a contained chat gets for `keyword_card_propose`. The tool reads the store's catalog
- * itself, so its first call is made in a chat that has not read the store, and that read contains
- * the chat. {@link CONTAINED_CALL_REFUSAL} would point the wrong way here ("work that does not need
- * the store's data"), so this one says what to do: a new chat, opened by the user.
+ * The answer to `keyword_card_propose` with the contained-tools switch off, in any chat: at the
+ * dispatch of a contained chat and in the tool itself. Proposing a list reads the store's catalog,
+ * which contains the chat, and only with the switch does a contained chat send an approved list on
+ * (`keyword_lookup`). Off, an approved list would lead nowhere, so none is proposed and nothing is
+ * read; a new chat would be refused the same, so none is named. On a managed instance the switch
+ * is lynox's to set, so the user is pointed to support; on a self-hosted one no way is named.
  */
-export const KEYWORD_LIST_CONTAINED_REFUSAL =
-  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, and a search term list is made only in a chat that has not. '
-  + 'Tell the user in one sentence that for a search term list they start a new chat and ask for it there, for example with "Plan in a new chat" (you cannot open it for them).';
+export const KEYWORD_LIST_SWITCH_OFF_REFUSAL =
+  'Not run: search term lists are not available on this instance yet. Nothing was read or stored. '
+  + 'Tell the user in one sentence that lynox cannot make a search term list here yet.';
+export const KEYWORD_LIST_SWITCH_OFF_REFUSAL_MANAGED =
+  `${KEYWORD_LIST_SWITCH_OFF_REFUSAL} If they need it, they can write to support@lynox.ai.`;
+
+/** {@link KEYWORD_LIST_SWITCH_OFF_REFUSAL} for this instance: with support named where it is managed. */
+export function keywordListSwitchOffRefusal(): string {
+  return hasControlPlaneInstanceId() ? KEYWORD_LIST_SWITCH_OFF_REFUSAL_MANAGED : KEYWORD_LIST_SWITCH_OFF_REFUSAL;
+}
 
 const REFUSED_CALL: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
-const REFUSED_KEYWORD_LIST: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: KEYWORD_LIST_CONTAINED_REFUSAL });
-// Only the wording depends on the tool: whether a call is refused is decided above, the same for
-// every tool off the list.
-const refusedCallFor = (name: string): ContainedRefusal => (name === 'keyword_card_propose' ? REFUSED_KEYWORD_LIST : REFUSED_CALL);
+// Only the answer depends on the tool: whether a call is refused is decided above, the same for
+// every tool off the list. The proposal's wording reads the instance (`keywordListSwitchOffRefusal`),
+// and it names no way out, since a new chat would be refused the same.
+const refusedCallFor = (name: string): ContainedRefusal => (name === 'keyword_card_propose' ? { reason: 'contained_call', text: keywordListSwitchOffRefusal(), noWayOut: true } : REFUSED_CALL);
 const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL });
 const REFUSED_OTHER_SERVICE_STORE_TOOLS: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS });
 // Built per call: the way on reads the contained-tools switch (`planWayFor`). On a model that may

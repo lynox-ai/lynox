@@ -58,7 +58,7 @@ vi.mock('./observability.js', () => ({
 import { Agent } from './agent.js';
 import { channels } from './observability.js';
 import { EngineDb } from './engine-db.js';
-import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal } from './containment.js';
+import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_SWITCH_OFF_REFUSAL, containedCallRefusal, keywordListSwitchOffRefusal } from './containment.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
 import { ToolSoftFailure } from './tool-soft-failure.js';
@@ -121,13 +121,14 @@ describe('dispatch in a contained chat', () => {
     expect(send.handler).not.toHaveBeenCalled();
   });
 
-  it('refuses keyword_card_propose before the prompt and the handler, with the text that says to start a new chat', async () => {
+  it('refuses keyword_card_propose before the prompt and the handler, with the text that says no list can be made here', async () => {
     const propose = tool('keyword_card_propose');
     const { agent, prompt } = agentWith([propose], { current: 'chat-shop' });
     const r = await dispatch(agent, 'keyword_card_propose', { profile_id: 'shop-a', terms: ['kerze'] });
     expect(r.is_error).toBe(true);
-    expect(String(r.content)).toContain(KEYWORD_LIST_CONTAINED_REFUSAL);
-    expect(String(r.content)).toContain('for a search term list they start a new chat');
+    expect(String(r.content)).toContain(keywordListSwitchOffRefusal());
+    expect(String(r.content)).toContain(KEYWORD_LIST_SWITCH_OFF_REFUSAL);
+    expect(String(r.content)).not.toContain('new chat');
     expect(String(r.content)).not.toContain(REFUSAL);
     expect(prompt).not.toHaveBeenCalled();
     expect(propose.handler).not.toHaveBeenCalled();
@@ -275,6 +276,25 @@ describe('dispatch in a contained chat', () => {
       ['mail_send', 'contained_call', true, 'tu-mail_send'],
     ]);
     expect(plan.handler).not.toHaveBeenCalled();
+  });
+
+  it('streams a keyword list refused with the switch off with its reason and no way out, and another tool with its reason only', async () => {
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+    const propose = tool('keyword_card_propose');
+    const send = tool('mail_send');
+    const { agent } = agentWith([propose, send], { current: 'chat-shop' });
+    const events: Array<Record<string, unknown>> = [];
+    agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    const r = await dispatch(agent, 'keyword_card_propose', { profile_id: 'shop-a', terms: ['kerze'] });
+    await dispatch(agent, 'mail_send', {});
+    vi.unstubAllEnvs();
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(keywordListSwitchOffRefusal());
+    expect(events.filter((e) => e['type'] === 'tool_result').map((e) => [e['name'], e['contained'], e['isError'], 'wayOut' in e ? e['wayOut'] : 'absent'])).toEqual([
+      ['keyword_card_propose', 'contained_call', true, false],
+      ['mail_send', 'contained_call', true, 'absent'],
+    ]);
+    expect(propose.handler).not.toHaveBeenCalled();
   });
 
   it('streams no reason for a call in another chat (control)', async () => {

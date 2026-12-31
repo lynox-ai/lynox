@@ -10,11 +10,13 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
 	import { getLocale, t, tf } from '../i18n.svelte.js';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { isOwnerSession, isViewerKnown, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, type TypedAdded, readTypedTermsResult, splitTypedTerms, typedMissCount, typedResultKeys, type TypedRefusal, typedRefusalText, typedTermsRefusal } from './keyword-cards.js';
 
-	let { threadId }: { threadId: string } = $props();
+	/** `streaming`: whether a run of this chat is going on; when it ends, the lists are read again,
+	 *  so a list the run sent shows as sent and a list it proposed shows, without a reload. */
+	let { threadId, streaming = false }: { threadId: string; streaming?: boolean } = $props();
 
 	let cards = $state<KeywordCardView[]>([]);
 	let failed = $state(false);
@@ -119,6 +121,15 @@
 		const again = (): void => { if (document.visibilityState === 'visible') { void load(id); void loadSettings(); } };
 		document.addEventListener('visibilitychange', again);
 		return () => document.removeEventListener('visibilitychange', again);
+	});
+
+	// A run of this chat that ends may have sent a list or proposed one: read the lists again then.
+	// Starts from the state at mount, so a run going on when the block appears is read after it ends.
+	let wasStreaming: boolean | null = null;
+	$effect(() => {
+		const now = streaming;
+		if (wasStreaming === true && !now) untrack(() => { void load(threadId); });
+		wasStreaming = now;
 	});
 
 	// Asked once the session is known to be the owner's.

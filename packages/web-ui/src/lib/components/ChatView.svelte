@@ -4413,7 +4413,7 @@
 			<!-- The bulk runs planned from this chat, in a new chat opened from it: above the composer. -->
 			<ChatBulkRuns threadId={currentSessionId} />
 			<!-- The search term lists of this chat, for the owner to approve term by term. -->
-			<ChatKeywordCards threadId={currentSessionId} />
+			<ChatKeywordCards threadId={currentSessionId} streaming={isStreaming} />
 		{/if}
 		{#if threadContained}
 			<!-- As long as the chat only reads: in the composer, so it shows on touch and at
