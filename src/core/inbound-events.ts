@@ -63,14 +63,20 @@ export interface EndedEvent {
   /** When it took the state it is in. */
   endedAt: string;
   reason: string | null;
+  /** The spending limit that stopped its run, for a run a limit stopped after a step; null otherwise and on events from before it was kept. */
+  limitKind: EventLimitKind | null;
   /** Whether it still holds values this instance's key can read; never the values themselves. */
   hasValues: boolean;
 }
 
+/** The spending limit that stopped an event's run: the limit per run, the daily or the monthly budget. */
+export type EventLimitKind = 'run' | 'daily' | 'monthly';
+const EVENT_LIMIT_KINDS: ReadonlySet<string> = new Set<EventLimitKind>(['run', 'daily', 'monthly']);
+
 /** How a run of an event ended, as the drain writes it. */
 export type EventOutcome =
   | { state: 'done'; runId?: string | undefined }
-  | { state: 'failed'; reason: string; runId?: string | undefined }
+  | { state: 'failed'; reason: string; runId?: string | undefined; limitKind?: EventLimitKind | undefined }
   | { state: 'dropped'; reason: string };
 
 export interface RecordDelivery {
@@ -185,9 +191,10 @@ export class InboundEventStore {
   finish(id: string, attemptId: string, outcome: EventOutcome, now = new Date().toISOString()): boolean {
     const clear = outcome.state !== 'failed';
     return this.db.prepare(
-      `UPDATE inbound_events SET state = ?, reason = ?, run_id = COALESCE(?, run_id), updated_at = ?${clear ? ', values_json = NULL' : ''}
+      `UPDATE inbound_events SET state = ?, reason = ?, run_id = COALESCE(?, run_id), limit_kind = ?, updated_at = ?${clear ? ', values_json = NULL' : ''}
        WHERE id = ? AND state = 'running' AND attempt_id = ?`,
-    ).run(outcome.state, outcome.state === 'done' ? null : outcome.reason, 'runId' in outcome ? outcome.runId ?? null : null, now, id, attemptId).changes === 1;
+    ).run(outcome.state, outcome.state === 'done' ? null : outcome.reason, 'runId' in outcome ? outcome.runId ?? null : null,
+      outcome.state === 'failed' ? outcome.limitKind ?? null : null, now, id, attemptId).changes === 1;
   }
 
   /** `received` → `dropped` with its reason, before any run; its values are cleared. */
@@ -214,12 +221,16 @@ export class InboundEventStore {
    */
   listEnded(triggerId: string, since: string, limit: number): EndedEvent[] {
     return (this.db.prepare(
-      `SELECT id, state, received_at, updated_at, reason, values_json FROM inbound_events
+      `SELECT id, state, received_at, updated_at, reason, limit_kind, values_json FROM inbound_events
        WHERE trigger_id = ? AND state IN ('failed', 'dropped') AND received_at >= ?
        ORDER BY received_at DESC, id DESC LIMIT ?`,
-    ).all(triggerId, since, limit) as Array<{ id: string; state: 'failed' | 'dropped'; received_at: string; updated_at: string; reason: string | null; values_json: string | null }>)
+    ).all(triggerId, since, limit) as Array<{ id: string; state: 'failed' | 'dropped'; received_at: string; updated_at: string; reason: string | null; limit_kind: string | null; values_json: string | null }>)
       // Values this instance's key can no longer read count as gone, as the run again route reads them.
-      .map((r) => ({ id: r.id, state: r.state, receivedAt: r.received_at, endedAt: r.updated_at, reason: r.reason, hasValues: r.values_json !== null && this.engine.tryDec(r.values_json) !== null }));
+      .map((r) => ({
+        id: r.id, state: r.state, receivedAt: r.received_at, endedAt: r.updated_at, reason: r.reason,
+        limitKind: r.limit_kind !== null && EVENT_LIMIT_KINDS.has(r.limit_kind) ? r.limit_kind as EventLimitKind : null,
+        hasValues: r.values_json !== null && this.engine.tryDec(r.values_json) !== null,
+      }));
   }
 
   /** How many of the trigger's events received since `since` failed. */
@@ -243,7 +254,7 @@ export class InboundEventStore {
    */
   requeueFailed(id: string, triggerId: string, now = new Date().toISOString()): boolean {
     return this.db.prepare(
-      `UPDATE inbound_events SET state = 'received', reason = NULL, run_id = NULL, attempt_id = NULL, reported_at = NULL, unknown_reported_at = NULL, updated_at = ?
+      `UPDATE inbound_events SET state = 'received', reason = NULL, run_id = NULL, limit_kind = NULL, attempt_id = NULL, reported_at = NULL, unknown_reported_at = NULL, updated_at = ?
        WHERE id = ? AND trigger_id = ? AND state = 'failed' AND values_json IS NOT NULL`,
     ).run(now, id, triggerId).changes === 1;
   }

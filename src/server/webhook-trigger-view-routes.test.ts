@@ -10,7 +10,7 @@ import { loginSession } from '../../packages/web-ui/src/lib/server/auth.js';
 import type { Engine } from '../core/engine.js';
 import type { ApiProfile } from '../core/api-store.js';
 import { WorkflowStore } from '../core/workflow-store.js';
-import { InboundEventStore } from '../core/inbound-events.js';
+import { InboundEventStore, type EventLimitKind } from '../core/inbound-events.js';
 import { TriggerStore } from '../core/trigger-store.js';
 import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
@@ -66,7 +66,7 @@ describe('webhook trigger view routes (real engine)', () => {
    * One recorded event of `triggerId`, ended as `end`. Each event is received at least a millisecond
    * after the one before: two events in the same millisecond have no order, and the list sorts by time.
    */
-  function event(triggerId: string, end: 'received' | 'failed' | 'dropped' | 'failed_no_values' | 'failed_unreadable', reason = 'The workflow run did not complete.'): string {
+  function event(triggerId: string, end: 'received' | 'failed' | 'dropped' | 'failed_no_values' | 'failed_unreadable', reason = 'The workflow run did not complete.', limitKind?: EventLimitKind): string {
     const l = ledger();
     const key = `k-${String(dedup++)}`;
     const now = new Date(Date.now() + dedup).toISOString();
@@ -74,7 +74,7 @@ describe('webhook trigger view routes (real engine)', () => {
     const id = l.listByTrigger(triggerId).find((e) => e.dedupKey === key)!.id;
     if (end === 'failed' || end === 'failed_no_values' || end === 'failed_unreadable') {
       expect(l.begin(id, 'a-1')).toBe(true);
-      expect(l.finish(id, 'a-1', { state: 'failed', reason })).toBe(true);
+      expect(l.finish(id, 'a-1', { state: 'failed', reason, ...(limitKind === undefined ? {} : { limitKind }) })).toBe(true);
     }
     if (end === 'failed_no_values') engine().getEngineDb()!.getDb().prepare('UPDATE inbound_events SET values_json = NULL WHERE id = ?').run(id);
     // Values kept, but under a key this instance no longer has: the stored text does not decrypt.
@@ -531,6 +531,50 @@ describe('webhook trigger view routes (real engine)', () => {
         delete process.env['LYNOX_LANGUAGE'];
         reloadConfig();
       }
+    });
+
+    it('not held, the reason names the way by where the limit that stopped the run comes from', async () => {
+      type Shown = Listed & { reason: string | null };
+      const LEAD = 'A run for an event stopped at a spending limit after step 2. The finished steps keep their result. lynox does not make up the remaining steps of this event.';
+      const EN_SETTINGS = `${LEAD} You can change the limits under Settings → Limits. The trigger stays on.`;
+      const EN_SUPPORT = `${LEAD} The limit is set for this instance. To change it, write to support@lynox.ai. The trigger stays on.`;
+      const EN_NONE = `${LEAD} The trigger stays on.`;
+      const DE_SUPPORT = 'Ein Lauf zu einem Ereignis hat nach Schritt 2 an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Das Limit ist für diese Instanz festgelegt. Willst du es ändern, schreib an support@lynox.ai. Der Trigger bleibt an.';
+      expect(eventLimitStopped(2)).toBe(EN_SETTINGS);
+      const t = trigger('products/update');
+      const byDay = event(t.id, 'failed', eventLimitStopped(2), 'daily');
+      const byMonth = event(t.id, 'failed', eventLimitStopped(2), 'monthly');
+      const byRun = event(t.id, 'failed', eventLimitStopped(2), 'run');
+      const before = event(t.id, 'failed', eventLimitStopped(2));
+      const reasons = async (): Promise<Record<'day' | 'month' | 'run' | 'before', string | null | undefined>> => {
+        const shown = await list(t.id);
+        for (const id of [byDay, byMonth, byRun, before]) expect((shown.get(id) as Shown | undefined)?.held_by).toBeUndefined();
+        const r = (id: string): string | null | undefined => (shown.get(id) as Shown | undefined)?.reason;
+        return { day: r(byDay), month: r(byMonth), run: r(byRun), before: r(before) };
+      };
+      // A hosted instance speaks German unless told otherwise: English is set for the first read.
+      process.env['LYNOX_BILLING_TIER'] = 'managed';
+      process.env['LYNOX_LANGUAGE'] = 'en';
+      reloadConfig();
+      try {
+        // Hosted, the owner's own daily value below the plan's ceiling, the month the plan's: the
+        // kind that stopped the run picks the way, not the cap that is reached or nearest.
+        spend(1, 1, { daily: 5, monthly: 500, own: ['daily'], env: ['daily', 'monthly'] });
+        expect(await reasons()).toEqual({ day: EN_SETTINGS, month: EN_SUPPORT, run: EN_SETTINGS, before: EN_SETTINGS });
+        process.env['LYNOX_LANGUAGE'] = 'de';
+        reloadConfig();
+        expect((await reasons()).month).toBe(DE_SUPPORT);
+      } finally {
+        delete process.env['LYNOX_BILLING_TIER'];
+        delete process.env['LYNOX_LANGUAGE'];
+        reloadConfig();
+      }
+      // Self-hosted, the month's ceiling set through the environment: nothing on the instance changes it.
+      spend(1, 1, { daily: 5, monthly: 500, own: ['daily'], env: ['monthly'] });
+      expect(await reasons()).toEqual({ day: EN_SETTINGS, month: EN_NONE, run: EN_SETTINGS, before: EN_SETTINGS });
+      // A start by hand forgets the limit that stopped the last run, with its reason.
+      expect((await run(t.id, byMonth)).status).toBe(200);
+      expect((engine().getEngineDb()!.getDb().prepare('SELECT limit_kind FROM inbound_events WHERE id = ?').get(byMonth) as { limit_kind: unknown }).limit_kind).toBeNull();
     });
 
     it('raising the cap lifts the hold at once: the check reads the limit as it is now', async () => {

@@ -187,7 +187,7 @@ import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk
 import { TriggerStore, bulkPreviewTriggerId, type WebhookReceiverRow } from '../core/trigger-store.js';
 import { WorkflowStore, type WorkflowAuthorship } from '../core/workflow-store.js';
 import { ConnectionStore } from '../core/connection-store.js';
-import { ENDED_EVENTS_SHOWN_MAX, ENDED_EVENTS_SHOWN_MS, InboundEventStore } from '../core/inbound-events.js';
+import { ENDED_EVENTS_SHOWN_MAX, ENDED_EVENTS_SHOWN_MS, InboundEventStore, type EventLimitKind } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { workflowGrantEnabled as requestGrantOn, workflowTargetsEnabled as targetsGrantOn } from '../core/workflow-grant.js';
 import { MAX_WAITING_EVENTS, WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
@@ -2025,6 +2025,17 @@ function heldWay(cap: 'daily' | 'monthly'): 'settings' | 'support' | 'none' {
   if (budgetCapIsOwn(cap)) return 'settings';
   if (isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER'))) return 'support';
   return budgetCapSetByEnv(cap) ? 'none' : 'settings';
+}
+
+/**
+ * The way out an ended event's limit-stop reason names: none while the event is held, since the line
+ * under it names the way; for the daily or monthly budget that stopped it, where that budget comes
+ * from ({@link heldWay}); the settings, as the stored sentence says, for the limit per run and for an
+ * event from before the stopping limit was kept.
+ */
+function eventReasonLimitsWay(held: 'daily' | 'monthly' | null, stoppedBy: EventLimitKind | null): 'settings' | 'support' | 'none' {
+  if (held !== null) return 'none';
+  return stoppedBy === 'daily' || stoppedBy === 'monthly' ? heldWay(stoppedBy) : 'settings';
 }
 
 function errorResponse(
@@ -12580,7 +12591,7 @@ export class LynoxHTTPApi {
           const held = offered ? eventRerunHeldBy(e.reason, reached) : null;
           return {
             id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
-            reason: shownEventReason(notices, e.state, e.reason, { held: held !== null }),
+            reason: shownEventReason(notices, e.state, e.reason, { limitsWay: eventReasonLimitsWay(held, e.limitKind) }),
             runs_again: offered && held === null,
             after_change: eventRunsAgainAfterChange(e.reason),
             ...(held === null ? {} : { held_by: held, held_until: capResetAt(held, now).toISOString(), held_way: heldWay(held) }),
