@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, createHash } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { connect, type Socket } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -591,6 +591,27 @@ describe('the budget of bytes being read', () => {
     expect(receiver.inflight.inUse()).toBe(0);
     expect((await deliver(one, '{"id":23}')).status).toBe(200);
     expect(receiver.inflight.inUse()).toBe(0);
+  });
+
+  // Node's parser answers a length like these itself, so the request is built by hand here.
+  it('refuses a length that is not a whole, non-negative number before it reserves anything', async () => {
+    budget(4 * MAX_BODY, 50);
+    const token = webhookTrigger('t1');
+    for (const length of ['-1', '1.5']) {
+      let status = 0;
+      const req = Object.assign(new EventEmitter(), {
+        method: 'POST', headers: { 'content-length': length }, pause: () => req, destroy: () => req,
+      }) as unknown as IncomingMessage;
+      const res = {
+        writeHead: (code: number) => { status = code; return res; },
+        end: (_body: string, done?: () => void) => { done?.(); return res; },
+      } as unknown as ServerResponse;
+      const reserve = vi.spyOn(receiver.inflight, 'reserve');
+      await receiver.handle(req, res, token);
+      expect(status).toBe(401);
+      expect(reserve).not.toHaveBeenCalled();
+      reserve.mockRestore();
+    }
   });
 
   it('ends a read whose request closes with neither an end nor an error', async () => {
