@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
@@ -119,5 +119,81 @@ describe('GET /api/backups: files only on request (real engine)', () => {
     }
     // Control: the same call answers 200 once the backup works again.
     expect((await call('POST', '/api/backups')).status).toBe(200);
+  });
+
+  /**
+   * A folder in the backup folder that the list does not show, holding a copy of a real backup with
+   * an unreadable manifest: should the route resolve it, the restore stops at the manifest (500)
+   * rather than replace anything; refused at the door, it is not found (404).
+   */
+  async function restoreOf(name: string): Promise<{ status: number; listed: boolean }> {
+    const copy = join(dirname(backupPath), name);
+    cpSync(backupPath, copy, { recursive: true });
+    writeFileSync(join(copy, 'manifest.json'), 'not json');
+    try {
+      const res = await fetch(`${baseUrl}/api/backups/${encodeURIComponent(name)}/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allow_unverified: true }),
+      });
+      await res.text();
+      const list = (await (await call('GET', '/api/backups')).json()) as { backups: { backup_id: string }[] };
+      return { status: res.status, listed: list.backups.some(b => b.backup_id === name) };
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
+  }
+
+  it('a restore by a backup temp\'s name is not found, and the list does not show it', async () => {
+    expect(await restoreOf(`${id}.tmp`)).toEqual({ status: 404, listed: false });
+  });
+
+  it('a restore by a case-folded backup name is not found, and the list does not show it', async () => {
+    const folded = id.toLowerCase();
+    expect(folded).not.toBe(id);
+    expect(await restoreOf(folded)).toEqual({ status: 404, listed: false });
+  });
+
+  it('a restore by the name of a link in the backup folder is not found, and the list does not show it', async () => {
+    const elsewhere = join(dir, 'elsewhere');
+    cpSync(backupPath, elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, 'manifest.json'), 'not json');
+    const name = `${id.split('-').slice(0, 3).join('-')}-8`;
+    symlinkSync(elsewhere, join(dirname(backupPath), name));
+    try {
+      const res = await fetch(`${baseUrl}/api/backups/${encodeURIComponent(name)}/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allow_unverified: true }),
+      });
+      await res.text();
+      expect(res.status).toBe(404);
+      const list = (await (await call('GET', '/api/backups')).json()) as { backups: { backup_id: string }[] };
+      expect(list.backups.some(b => b.backup_id === name)).toBe(false);
+    } finally {
+      rmSync(join(dirname(backupPath), name), { force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it('control: a folder by a backup\'s own name, with the same unreadable manifest, gets past the door', async () => {
+    const name = `${id.split('-').slice(0, 3).join('-')}-9`;
+    expect(await restoreOf(name)).toEqual({ status: 500, listed: false });
+  });
+
+  it('a backup refused while a store connection\'s data is being erased answers 409 with the refusal', async () => {
+    const refused = vi.spyOn(BackupManager.prototype, 'createBackup').mockResolvedValue({
+      success: false, path: '', duration_ms: 1, code: 'store_erasure_open', error: 'refused',
+      manifest: { version: 'unknown', created_at: '', lynox_dir: dir, encrypted: false, files: [], checksum: '' },
+    });
+    const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const res = await call('POST', '/api/backups');
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ success: false, code: 'store_erasure_open', error: 'refused' });
+    } finally {
+      refused.mockRestore();
+      log.mockRestore();
+    }
   });
 });

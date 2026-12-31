@@ -156,9 +156,9 @@ describe('the export zeroes every plaintext buffer it made, whichever path a sto
     const ds = new Database(join(dir, 'datastore.db'));
     ds.exec('CREATE TABLE t (v)');
     ds.close();
-    const proto = MigrationExporter.prototype as unknown as { snapshotDatabase: (n: string) => Buffer | null };
-    const original = proto.snapshotDatabase;
-    vi.spyOn(proto, 'snapshotDatabase').mockImplementation(function (this: unknown, n: string) {
+    const proto = MigrationExporter.prototype as unknown as { snapshotToTemp: (n: string) => string | null };
+    const original = proto.snapshotToTemp;
+    vi.spyOn(proto, 'snapshotToTemp').mockImplementation(function (this: unknown, n: string) {
       if (n === 'datastore.db') throw new Error('snapshot failed');
       return original.call(this, n);
     });
@@ -215,10 +215,10 @@ describe('a store is judged by its raw size before its plaintext form is built',
   }
   /** What the export judged engine.db by, from one export with room for everything. */
   function engineInput(): { rawBytes: number; othersBytes: number; restBytes: number; maxTotalBytes: number } {
-    const proto = MigrationExporter.prototype as unknown as { snapshotDatabase: (n: string) => Buffer | null };
-    const original = proto.snapshotDatabase;
-    const spy = vi.spyOn(proto, 'snapshotDatabase').mockImplementation(function (this: unknown, n: string) {
-      const b = original.call(this, n);
+    const proto = MigrationExporter.prototype as unknown as { readSnapshot: (n: string, path: string) => Buffer };
+    const original = proto.readSnapshot;
+    const spy = vi.spyOn(proto, 'readSnapshot').mockImplementation(function (this: unknown, n: string, path: string) {
+      const b = original.call(this, n, path);
       if (n === 'engine.db' && b) engineRaw.bytes = b.length;
       return b;
     });

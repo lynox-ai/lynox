@@ -147,7 +147,7 @@ function planMarkupRefusal(
   sources?: Readonly<Record<string, string | null>>,
 ): { invalid: BulkInvalidReason; linkDomain?: string | undefined } | null {
   if (!isRecord(after)) return null;
-  // With `new_link_domain` the refused link's domain goes with the reason (1010). The run was
+  // With `new_link_domain` or `new_link_domain_unread` the refused link's domain goes with the reason (1010). The run was
   // scanned for credentials as planned, as text; the domain is checked again as the link check
   // read it, which decodes percent-escapes and folds case (`shownLinkDomain`).
   const listForm = list?.source.form ?? null;
@@ -471,7 +471,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         else {
           // The product's title from this same read names the target in the preview (beside its
           // language, which its key holds); a translation run is never compared by it.
-          ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after,
+          ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources, ...(image.sourceLocale === null ? {} : { sourceLocale: image.sourceLocale }) }, carried(), after,
             image.title, contextFields.length > 0 ? { source, language } : undefined);
         }
       }
@@ -509,7 +509,8 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       // A run without a form was halted before its reads; none is assumed here either.
       if (shopifyForm === null) return halt(BULK_HALT_REASONS.unavailable);
       const image = shopifyTargetBeforeImage(shopifyForm, read.value, target.key);
-      // Stored beside the title only, so an image (no title) keeps none either.
+      // Stored beside the title only. An image's read answers neither: it keeps the title its run's
+      // media list stored (`recordListPage`), and the ledger leaves that as it is (`recordRead`).
       const handleOf = (): string | undefined => shopifyForm === 'shopify_media_alt' ? undefined : shopifyProductHandleOf(read.value) ?? undefined;
       if ('invalid' in image) {
         ledger.recordRead(runId, seq, image);

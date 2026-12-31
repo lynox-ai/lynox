@@ -123,6 +123,35 @@ export function stampedDataInDbBytes(bytes: Buffer, store: StampHoldingDb = 'dat
 }
 
 /**
+ * How much stamped data the live data dir holds, as a restore would lose it: the collections with
+ * a stamp record in `datastore.db` (whether the stamp reads or not) and the keyword cards in
+ * `engine.db`. Each database opened read-only, as {@link stampedAt} does, and closed again; one
+ * that is not there holds none. Null when either cannot be read to tell.
+ */
+export function liveStampedCounts(dataDir: string = getLynoxDir()): { tables: number; cards: number } | null {
+  const count = (path: string, table: string, sql: string): number | null => {
+    if (!presentAt(path)) return 0;
+    let db: Database.Database | null = null;
+    try {
+      db = new Database(path, { readonly: true, fileMustExist: true });
+      db.pragma('trusted_schema = OFF');
+      // A table of the name that is not a plain table throws, and the count is not known.
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE lower(name) = lower(?)").get(table) === undefined) return 0;
+      tableHasRow(db, table);
+      const row = db.prepare(sql).get() as { n?: unknown } | undefined;
+      return typeof row?.n === 'number' && Number.isSafeInteger(row.n) && row.n >= 0 ? row.n : null;
+    } catch {
+      return null;
+    } finally {
+      try { db?.close(); } catch { /* best-effort */ }
+    }
+  };
+  const tables = count(join(dataDir, 'datastore.db'), 'collection_stamps', 'SELECT COUNT(DISTINCT collection) AS n FROM collection_stamps');
+  const cards = count(join(dataDir, 'engine.db'), 'keyword_cards', 'SELECT COUNT(*) AS n FROM keyword_cards');
+  return tables === null || cards === null ? null : { tables, cards };
+}
+
+/**
  * Whether the stamped report directory holds a report, or cannot be read to tell. What the store
  * keeps after the erasure of every report does not count: its index as an empty list and an empty
  * `versions/`. Any other entry counts, a leftover a write did not finish too.

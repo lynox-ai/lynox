@@ -13,7 +13,7 @@ import type { IMemory } from '../types/memory.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import type { ManifestStep, AgentDef, AgentTool, GateAdapter, Manifest } from '../types/orchestration.js';
 import { isRefusedRead, type OriginRefusal } from '../core/origin-notices.js';
-import { GateRejectedError, StepReadRefusedError, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
+import { GateRejectedError, StepReadRefusedError, type ReplayRefusal, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
 import { getRole, getRoleNames, roleToolProfile, statedToolGrant } from '../core/roles.js';
 import { resolveRunModel, resolveCrossProviderSlotCreds } from '../core/tier-resolver.js';
 import { resolveProviderApiKey } from '../core/llm/provider-keys.js';
@@ -140,6 +140,14 @@ export interface RunTaint {
    *  holds on the copy it runs, and only for the owner. Never taken from a calling agent, whose
    *  hosts were stamped onto other words ({@link newRunTaint} leaves it out). */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** Set for a run for the owner whose only cause is a saved workflow without a recorded origin
+   *  (`seedFromAuthor`): a write its clean-only grant then withholds says that is why, while the run
+   *  has read nothing itself. Never taken from a calling agent. */
+  unrecordedOrigin?: true | undefined;
+  /** Set by a step agent when it refused a write because the grant was withheld only for the
+   *  unrecorded origin (`IAgent.noteUnrecordedWithheld`): the run's report then names the way.
+   *  Nothing a step reads or returns sets it. */
+  unrecordedWithheld?: true | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -192,8 +200,10 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
   onOriginRefused?: (refusal: import('../core/origin-notices.js').OriginRefusal) => void;
   confirmedReadHosts?: ReadonlySet<string>;
+  unrecordedOrigin?: { holds: () => boolean; withheld: () => void };
 } {
   const name = parentPrompt?.workflowName;
+  const taint = runTaint;
   return {
     ...(runTaint?.ownerKnown !== undefined ? { ownerKnown: runTaint.ownerKnown } : {}),
     ...(runTaint?.searchResults !== undefined ? { searchResultAddresses: runTaint.searchResults } : {}),
@@ -204,6 +214,9 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
     ...(runTaint?.runLanguage !== undefined ? { runLanguage: runTaint.runLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
     ...(runTaint?.confirmedReadHosts !== undefined ? { confirmedReadHosts: runTaint.confirmedReadHosts } : {}),
+    // Read when a write is withheld: a page any step read since the run started is a cause of its own.
+    // Read when a write is withheld; and the one place a refused write is recorded for the run.
+    ...(taint?.unrecordedOrigin === true ? { unrecordedOrigin: { holds: () => taint.earned === 'none', withheld: () => { taint.unrecordedWithheld = true; } } } : {}),
     ...(name !== undefined && name !== '' ? { sendOrigin: { kind: 'workflowRun' as const, name } } : {}),
   };
 }
@@ -221,7 +234,9 @@ function watchRefusedReads(runTaint: RunTaint | undefined): {
   let refused = false;
   return {
     config: {
+      // A refusal with a reader may be read in a chat as it happens: it fails no step and is not the run's.
       onOriginRefused: (refusal) => {
+        if (refusal.reader === true) return;
         if (isRefusedRead(refusal)) refused = true;
         runTaint.onOriginRefused?.(refusal);
       },
@@ -929,6 +944,9 @@ export interface StepSpawnResult {
   reportedFailure?: string | undefined;
   /** The step was refused a page in a run nobody watches (`watchRefusedReads`). */
   readRefused?: true | undefined;
+  /** A replaying step that did not make its recorded call — the runner fails it after stamping
+   *  its cost (`StepReplayRefusedError`). */
+  replayRefused?: ReplayRefusal | undefined;
 }
 
 /**
@@ -964,6 +982,9 @@ export async function spawnViaAgent(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1146,6 +1167,8 @@ export async function spawnViaAgent(
     // tag), so an isDangerous guard decision during this step is stamped onto
     // the append-only audit with the run it occurred in.
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     // The engine's context, as for an inline step. Without it the Agent builds an empty
     // one: its guard decisions reach no audit trail, its helper model calls go unmetered,
     // and it sees no API profiles. (The definition's own tools are called with their input
@@ -1219,9 +1242,9 @@ export async function spawnViaAgent(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
@@ -1357,6 +1380,75 @@ export function buildReplayInstruction(
   return lines.join('\n');
 }
 
+/** Whether two inputs are the same value: an object key whose value is undefined counts as absent, key order does not count. */
+function sameInput(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameInput(v, b[i]));
+  }
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const keys = (r: Record<string, unknown>): string[] => Object.keys(r).filter((k) => r[k] !== undefined).sort();
+  const ka = keys(ra);
+  const kb = keys(rb);
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && sameInput(ra[k], rb[k]));
+}
+
+/**
+ * Whether a call a replaying step makes is the recorded call: the same input, every field —
+ * address, method, headers, body, a command — with one allowance, the method, which is compared
+ * without case and whose absence is the request tool's own default, GET. `recorded` is the input
+ * this run rendered from the step's template; both are read as written, a `secret:NAME`
+ * reference unresolved. Pure + exported for unit testing.
+ */
+export function replayCallMatches(recorded: Record<string, unknown>, input: unknown): boolean {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return false;
+  const method = (v: unknown): unknown => (v === undefined ? 'GET' : typeof v === 'string' ? v.trim().toUpperCase() : v);
+  const call = input as Record<string, unknown>;
+  return method(recorded['method']) === method(call['method'])
+    && sameInput({ ...recorded, method: undefined }, { ...call, method: undefined });
+}
+
+/**
+ * What a replaying step's tool answers for a call that is not the recorded one. The model reads it;
+ * the run shows the step's own last answer, so it names the way on for the owner too.
+ */
+export const REPLAY_CALL_MOVED_REFUSAL =
+  'Not run: this workflow step repeats one recorded call, and this call is not that call. '
+  + 'Make exactly the recorded call. If it no longer fits, end the step and say why. '
+  + 'The owner can change this step under Workflows, with Edit on this workflow.';
+
+/** What a replaying step's tool answers when its recording holds no call to repeat (an empty input). */
+export const REPLAY_NO_CALL_REFUSAL =
+  'Not run: this workflow step repeats a recorded call, and the recording carries no call. '
+  + 'End the step and say so. The owner can change this step under Workflows, with Edit on this workflow.';
+
+/**
+ * `entry` for a replaying step: a call that is not the recorded one is refused before anything of
+ * it runs (`ToolEntry.admitCall`, asked by `Agent` before its gates). Compared as written, in the
+ * form the recording has: a `secret:NAME` reference must be the same reference, never resolved
+ * here — a value is never compared, so no call can learn one by being let through. A recording
+ * with no input holds no call, and every call is refused with that reason (`spawnInline` fails such a
+ * step before an agent is built; the refusal stays so the tool never admits a call on one). `tally` keeps what the
+ * check answered, so a step that was only refused fails (`StepSpawnResult.replayRefused`).
+ */
+function heldToRecordedCall(entry: ToolEntry, recorded: Record<string, unknown>, tally: ReplayTally): ToolEntry {
+  const empty = Object.keys(recorded).length === 0;
+  return {
+    ...entry,
+    admitCall: (input) => {
+      const refusal = empty ? REPLAY_NO_CALL_REFUSAL : replayCallMatches(recorded, input) ? null : REPLAY_CALL_MOVED_REFUSAL;
+      if (refusal === null) tally.admitted = true; else tally.refused = true;
+      return refusal;
+    },
+  };
+}
+
+/** What a replaying step's held tool answered in one spawn: whether a call was let through, and
+ *  whether one was refused. One per `spawnInline` call, so a retry starts empty. */
+interface ReplayTally { admitted: boolean; refused: boolean }
+
 /**
  * Spawn an inline agent from a task description (no disk agent def needed).
  * Inherits parent tools minus recursion-prone ones.
@@ -1401,6 +1493,9 @@ export async function spawnInline(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1575,6 +1670,18 @@ export async function spawnInline(
   const replays = step.tool !== undefined
     && step.input_template !== undefined
     && tools.some(t => t.definition.name === step.tool);
+  // And it gets that one tool alone, held to the recorded call's address: the instruction below
+  // is only words to the model, and a step that kept the request tool could send a request to
+  // any host, which the preview that marks the step by its recorded address does not show.
+  const replayTally: ReplayTally = { admitted: false, refused: false };
+  if (replays && step.tool !== undefined && step.input_template !== undefined) {
+    const recorded = step.input_template;
+    // A recording that holds no call cannot be repeated: the step fails before a model is asked.
+    if (Object.keys(recorded).length === 0) {
+      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, replayRefused: 'no-call' };
+    }
+    tools = tools.filter(t => t.definition.name === step.tool).map(t => heldToRecordedCall(t, recorded, replayTally));
+  }
   // The step's own fail_step, after every filter above (role, declared set, `tools: []`, human in
   // the loop, disabled), so none of them drops it. A tool of the same name already among the
   // step's tools — from a plugin, an MCP server, a profile — is refused, not shadowed.
@@ -1627,7 +1734,9 @@ export async function spawnInline(
     stepFailTool: failStep?.entry,
     thinking,
     effort,
-    excludeTools: disabledToolsInline,
+    // A replaying step is offered no provider-side search either: without `web_research` in its one
+    // tool the agent would add it (`Agent`'s built-in search), and the step makes one recorded call.
+    excludeTools: replays ? [...disabledToolsInline, 'web_search'] : disabledToolsInline,
     maxContextWindowTokens: config.max_context_window_tokens,
     // #66: cross-provider hybrid slot drives creds; standard mode keeps the base
     // config.* values → byte-parity.
@@ -1646,6 +1755,8 @@ export async function spawnInline(
     durableMemoryEnabled: config.durable_memory_enabled === true,
     // A2: stamp guard decisions during this inline step onto the audit (see spawnViaAgent).
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     toolContext: parentToolContext,
     // The step runs the parent's task and memory tools, which filter by `agent.activeScopes`:
     // inherit the calling session's scopes so a step sees no more than its caller.
@@ -1725,7 +1836,11 @@ export async function spawnInline(
     if (stepTimeout.fired) {
       throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
     }
-    return { result, tokensIn, tokensOut, durationMs: Date.now() - startTime, ...reads.outcome() };
+    // A replaying step that let no call through did not make its one call — every call it tried
+    // was another one, or it tried none: the runner fails it, after stamping what this spawn cost.
+    // The model's answer is not its result.
+    const replayRefused: ReplayRefusal | undefined = !replays || replayTally.admitted ? undefined : replayTally.refused ? 'moved' : 'not-made';
+    return { result, tokensIn, tokensOut, durationMs: Date.now() - startTime, ...reads.outcome(), ...(replayRefused !== undefined ? { replayRefused } : {}) };
   } catch (err) {
     // The step's fail_step aborted its agent: the abort is the report — see spawnViaAgent.
     const reportedFailure = failStep?.reported();
@@ -1737,15 +1852,59 @@ export async function spawnInline(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
     // Deregister + backstop fold — see spawnViaAgent's finally.
     taintWiring.release(agent);
   }
+}
+
+/** What a step's agent had spent when its spawn threw, by the error it threw. */
+interface SpendOnThrow {
+  /** Tokens of the turns that answered in full (the turn-end events the spawn counted). */
+  tokensIn: number;
+  tokensOut: number;
+  /** The upper bound of a call cut off mid-stream before its turn end was counted (the agent's
+   *  stopped-call booking), already priced; 0 when no such call was cut. */
+  stoppedCallUsd: number;
+}
+const spentWhenThrown = new WeakMap<object, SpendOnThrow>();
+
+/**
+ * What the agent booked to its caps for calls it cut off mid-stream (a timeout, the owner's stop, a
+ * provider error after the provider answered) and whose turn end the spawn never counted: their
+ * upper bound. A call cut off after its turn end is in the spawn's tokens already and adds nothing.
+ * 0 when it cannot be read.
+ */
+function stoppedCallUsd(agent: { getStoppedCallUncountedCostUsd?: () => number }): number {
+  try {
+    const usd = typeof agent.getStoppedCallUncountedCostUsd === 'function' ? agent.getStoppedCallUncountedCostUsd() : 0;
+    return Number.isFinite(usd) && usd > 0 ? usd : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Mark `err` with what a step's agent had spent when its spawn ended in a throw (a timeout, the
+ * owner's stop, a provider error after some turns answered): the tokens of the turns that answered,
+ * and the upper bound of a call cut off mid-stream. Returns `err` unchanged, so the runner can still
+ * stamp and book what the step cost; the error keeps its type and message.
+ */
+export function withStepSpend<E>(err: E, tokensIn: number, tokensOut: number, stoppedCallUsdValue = 0): E {
+  if (typeof err === 'object' && err !== null && (tokensIn > 0 || tokensOut > 0 || stoppedCallUsdValue > 0)) {
+    spentWhenThrown.set(err, { tokensIn, tokensOut, stoppedCallUsd: stoppedCallUsdValue });
+  }
+  return err;
+}
+
+/** What {@link withStepSpend} marked on `err`, or `undefined` when it carries nothing. */
+export function stepSpendOnThrow(err: unknown): SpendOnThrow | undefined {
+  return typeof err === 'object' && err !== null ? spentWhenThrown.get(err) : undefined;
 }
 
 /**
@@ -1817,6 +1976,11 @@ export async function spawnPipeline(
   /** The source of the run that holds this step. Last, for the reason given above; absent = a run
    *  of no saved workflow. */
   parentSource?: RunSource | undefined,
+  /** The holding run's stop and end, handed to the nested run so it starts no further step once
+   *  either is aborted (`RunManifestOptions.stopSignal`, `endSignal`, `endError`). The abort scope
+   *  ends the step agents in flight only: a later phase's agent joins the scope after its abort.
+   *  Last, for the reason given above; absent = the nested run reads neither. */
+  parentEnd?: { stopSignal?: AbortSignal | undefined; endSignal?: AbortSignal | undefined; endError?: string | undefined } | undefined,
 ): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number }> {
   const { runManifest } = await import('./runner.js');
 
@@ -1892,6 +2056,10 @@ export async function spawnPipeline(
     // pipeline's agents reachable by nothing, which is the shape the scoping is meant to
     // remove rather than relocate.
     abortScope,
+    // …and it ends with the run that holds it: a stop or an end of that run starts no further sub-step.
+    stopSignal: parentEnd?.stopSignal,
+    endSignal: parentEnd?.endSignal,
+    endError: parentEnd?.endError,
     // The nested run's steps are built for the same principal as this one (absent = the owner, 1173).
     principal: principal ?? OWNER_PRINCIPAL,
     // …and with the same ToolContext, so they run under the engine's egress policy.

@@ -73,6 +73,15 @@ describe('recordExternalListPlan', () => {
       .toEqual({ ok: false, reason: 'external_in_progress' });
   });
 
+  it('says a list without a rule writes one value to every target, and a run of its own targets does not', () => {
+    expect(ledger.unsourcedCounts(plan()).sameValue).toBe(true);
+    const out = ledger.recordExternalPlan({
+      createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, targets: [{ key: `${LIST}/1`, after: { status: 'draft' } }], contract: mint([`${LIST}/1`]),
+    });
+    if (!out.ok) throw new Error(out.reason);
+    expect(ledger.unsourcedCounts(out.status.id).sameValue).toBe(false);
+  });
+
   it('keeps a run without a list source as it was', () => {
     const out = ledger.recordExternalPlan({
       createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, targets: [{ key: `${LIST}/1`, after: { status: 'draft' } }], contract: mint([`${LIST}/1`]),
@@ -269,6 +278,10 @@ describe('a list with a judge (PRD bulk-loop §3.1, two starts)', () => {
     return out.status.id;
   }
 
+  it('is not a run of one value: the rule decides each target\'s', () => {
+    expect(ledger.unsourcedCounts(judgedPlan()).sameValue).toBe(false);
+  });
+
   it('start 1 reads the list only: no limit, no supersedes', () => {
     const id = judgedPlan();
     const listChecksum = ledger.listStartChecksum(id)!;
@@ -291,7 +304,7 @@ describe('a list with a judge (PRD bulk-loop §3.1, two starts)', () => {
     start(id);
     expect(ledger.recordListPage(id, { page: 1, items: [item(1), item(2)], bytes: 10 })).toMatchObject({ ok: true, added: 2 });
     expect(ledger.finishList(id, mint)).toBe('listed');
-    expect(ledger.getStatus(id)!.judge).toEqual({ tier: 'fast', unjudged: 2, judged: 0, sourceUnread: 0 });
+    expect(ledger.getStatus(id)!.judge).toEqual({ tier: 'fast', unjudged: 2, judged: 0, sourceUnread: 0, noData: 0 });
     const hash = ledger.getJudgeRuleForOwner(id)!.hash;
     expect(ledger.resumePreview(id, Date.now(), { judgeRuleHash: hash })).toEqual({ ok: false, reason: 'cost_cap' });
     const two = ledger.resumePreview(id, Date.now(), { judgeRuleHash: hash, costCapUsd: 2 });

@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  storeErasureHandStepText, storeErasureImportRefusal, storeErasureRestoreRefusal, storeRemovalSettingsText, storeRemovalSupportText, storeUnreadableText,
+  storeErasureBackupRefusal, storeErasureHandStepText, storeErasureImportRefusal, storeErasureRestoreRefusal, storeRemovalSettingsText, storeRemovalSupportText, storeUnreadableText,
 } from './containment-erasure.js';
 import { shopIdHeldText, shopRebindText } from './shop-binding-text.js';
 import { OAUTH_RESULT_TEXTS } from '../server/oauth-pages.js';
@@ -87,6 +87,18 @@ describe('a backup restore while a store connection is being erased', () => {
   });
   it('self-hosted, names no lynox support', () => {
     expect(storeErasureRestoreRefusal(false)).not.toMatch(SUPPORT);
+  });
+});
+
+describe('a backup while a store connection is being erased', () => {
+  it('on an instance lynox runs', () => {
+    expect(storeErasureBackupRefusal(true)).toBe('lynox is erasing the data of a store connection on this instance, and a backup would carry that data on past the erasure. No backup was made. lynox makes backups again once the erasure has finished. If it does not finish, ask lynox support.');
+  });
+  it('on a self-hosted instance', () => {
+    expect(storeErasureBackupRefusal(false)).toBe('lynox is erasing the data of a store connection on this instance, and a backup would carry that data on past the erasure. No backup was made. lynox makes backups again once the erasure has finished.');
+  });
+  it('self-hosted, names no lynox support', () => {
+    expect(storeErasureBackupRefusal(false)).not.toMatch(SUPPORT);
   });
 });
 

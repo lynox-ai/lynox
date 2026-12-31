@@ -1,6 +1,7 @@
 import { compose, detectInjectionAttempt, renderFence } from './data-boundary.js';
 import type { NoticeLanguage } from './notice-language.js';
-import type { ShownMandate } from './request-principal.js';
+import { setUpByOther, type ShownMandate } from './request-principal.js';
+import type { RecordedRunOf } from '../types/pipeline.js';
 
 /**
  * Text that a run of someone else's plan recorded, as a tool shows it back to the model.
@@ -80,4 +81,24 @@ export function withheldRunTextNote(language: NoticeLanguage, run: OtherRun): st
   const person = run.by?.address ?? 'Someone with access';
   const what = run.of === 'workflow' ? "this trigger's workflow" : 'this trigger';
   return `The last run of this trigger recorded text. ${person} set up or changed ${what}, so lynox does not repeat that text here. You can read it under ${where.en}.`;
+}
+
+/**
+ * Whose workflow a trigger's run ran, as its end records it (`last_run_of`), so a later reader
+ * knows it after the workflow is deleted, loses its record or is taken over. `undefined` only for a
+ * trigger that runs no workflow; the owner's workflow is `owner`, so a missing value means an end
+ * from before this was recorded. A workflow whose maker cannot be read (no link left, no record,
+ * no reader, a read that failed) is `unreadable`: fail-closed.
+ */
+export function runOfAtEnd(
+  t: { readonly pipeline_id?: string | undefined; readonly effect?: string | undefined },
+  authorship: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined,
+): RecordedRunOf | undefined {
+  const id = t.pipeline_id ?? '';
+  if (t.effect !== 'run_workflow' && id === '') return undefined;
+  if (id === '' || authorship === undefined) return 'unreadable';
+  let a: ReturnType<typeof authorship>;
+  try { a = authorship(id); } catch { return 'unreadable'; }
+  if (a === undefined) return 'unreadable';
+  return setUpByOther({ created_by: a.createdBy, mandate_editor: a.mandateEditor }) ? 'workflow' : 'owner';
 }

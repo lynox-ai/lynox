@@ -8,7 +8,7 @@ import type { AutonomyLevel } from './modes.js';
 import type { AgentWarning } from './models.js';
 import type { ConversationGrants } from '../core/conversation-grants.js';
 import type { CallApiCost, CallContract, CallFiled, GrantLift } from '../core/call-connection.js';
-import type { ConsentKind, ConsentAction } from '../contract/prompt.js';
+import type { ConsentKind, ConsentAction, ConsentDoor } from '../contract/prompt.js';
 
 export interface TabQuestion {
   question: string;
@@ -111,6 +111,12 @@ export interface PromptMeta extends PromptOrigin {
    * language, also after a reload. Words only.
    */
   consentLanguage?: 'de' | 'en' | undefined;
+  /**
+   * For a `guard-door` consent: the plugin door on its shop that its `allow-door` key treats like
+   * any other write, as the engine read it from the request (`pluginDoorOffer`). Stored with the
+   * marker; the reply route stores this door, never one an answer names.
+   */
+  consentDoor?: ConsentDoor | undefined;
 }
 
 /**
@@ -122,13 +128,15 @@ export interface PromptMeta extends PromptOrigin {
  * construct however many lines it has.
  */
 export type PromptSegment =
-  | { readonly kind: 'frame'; readonly text: string; readonly onBoxOnly?: true | undefined }
+  | { readonly kind: 'frame'; readonly text: string; readonly onBoxOnly?: true | undefined; readonly shortLine?: true | undefined }
   | {
     readonly kind: 'value';
     readonly text: string;
     /** Shown where the question is answered on the instance, left out of every copy that
      *  leaves it (a notification, an escalation mail): see `offBoxPrompt`. */
     readonly onBoxOnly?: true | undefined;
+    /** Part of a sentence the folded line of the answered question must keep: see `shortLinePrompt`. */
+    readonly shortLine?: true | undefined;
   };
 
 /**
@@ -252,6 +260,15 @@ export interface MailConnectPromptData {
 export type MailConnectOutcome = 'connected' | 'canceled';
 export type PromptMailConnectFn = (data: MailConnectPromptData, meta?: PromptMeta) => Promise<MailConnectOutcome>;
 
+/** The existing data-table rows one run has overwritten (`count`), and each call it held because
+ *  no one could be asked (`held`: its table and the rows it would have overwritten, and whether its
+ *  table, columns or keys hold characters the owner could not be shown, so the chat would not ask
+ *  either), for the run's stored cause. */
+export interface OverwriteTally {
+  count: number;
+  held?: { table: string; rows: number; unshowable?: true | undefined }[] | undefined;
+}
+
 /**
  * Mutable per-Session state previously held as module-level globals in
  * the tools layer. Session owns the object and threads the same
@@ -290,6 +307,11 @@ export interface SessionCounters {
    *  next one waits on it, so they are asked one at a time (one pending prompt per Session).
    *  See `core/prompt-chain.ts`. */
   secretPromptChain?: Promise<void> | undefined;
+  /** Existing data-table rows the current run has overwritten with `data_store_insert`, summed
+   *  over every call of the run. One object per run, shared by reference: sub-agents share these
+   *  counters, and a workflow run hands its tally to each step agent's own counters (`runner.ts`).
+   *  A new one when a Session run starts; absent counts as none yet. */
+  dataStoreOverwrites?: OverwriteTally | undefined;
 }
 
 /**
@@ -548,6 +570,10 @@ export interface IAgent {
    * See `types/capability-contract.ts`.
    */
   governingContract(): import('./capability-contract.js').GoverningContract;
+  /** Records on the run that a write was refused because its grant was withheld only for the
+   *  workflow's unrecorded origin (`GoverningContract.unrecordedOrigin`). Called by the refusal
+   *  itself, never from a result's text. */
+  noteUnrecordedWithheld?(): void;
   readonly toolContext: import('../core/tool-context.js').ToolContext;
   /**
    * Mutable session-scoped counters shared with sub-agents. See

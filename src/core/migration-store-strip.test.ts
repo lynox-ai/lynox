@@ -138,10 +138,10 @@ describe('a migration import drops store connections', () => {
     expect(vaultNames(dst)).not.toContain(accessTokenKey('shop-acme'));
   });
 
-  it('the flat apis/*.json profiles are stripped as well', () => {
+  it('the destination\'s own flat apis/*.json profiles are stripped as well (a bundle carries none)', () => {
     const src = tmp(); const dst = tmp();
-    mkdirSync(join(src, 'apis'));
-    writeFileSync(join(src, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
+    mkdirSync(join(dst, 'apis'));
+    writeFileSync(join(dst, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
     seedVault(src, SRC_KEY, SECRETS);
     const v = migrate(src, dst);
     expect(v.reconnectStores).toContain('shop-acme');
@@ -153,11 +153,11 @@ describe('a migration import drops store connections', () => {
   it.each([['self-hosted', ''], ['managed', 'starter']])('%s: a flat file that parses to no profile (null, a list, a number) is skipped, and the store beside it is still stripped', (_label, tier) => {
     vi.stubEnv('LYNOX_BILLING_TIER', tier);
     const src = tmp(); const dst = tmp();
-    mkdirSync(join(src, 'apis'));
-    writeFileSync(join(src, 'apis', 'a-null.json'), 'null');
-    writeFileSync(join(src, 'apis', 'a-list.json'), '[]');
-    writeFileSync(join(src, 'apis', 'a-number.json'), '5');
-    writeFileSync(join(src, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
+    mkdirSync(join(dst, 'apis'));
+    writeFileSync(join(dst, 'apis', 'a-null.json'), 'null');
+    writeFileSync(join(dst, 'apis', 'a-list.json'), '[]');
+    writeFileSync(join(dst, 'apis', 'a-number.json'), '5');
+    writeFileSync(join(dst, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
     seedVault(src, SRC_KEY, SECRETS);
     const v = migrate(src, dst);
     expect(v.reconnectStores).toContain('shop-acme');
@@ -193,8 +193,8 @@ describe('a migration import drops store connections', () => {
 
   it.each(Object.keys(damaged) as (keyof typeof damaged)[])('a flat store profile with %s is still stripped, and the restore completes', (kind) => {
     const src = tmp(); const dst = tmp();
-    mkdirSync(join(src, 'apis'));
-    writeFileSync(join(src, 'apis', 'shop-acme.json'), JSON.stringify(damaged[kind].profile()));
+    mkdirSync(join(dst, 'apis'));
+    writeFileSync(join(dst, 'apis', 'shop-acme.json'), JSON.stringify(damaged[kind].profile()));
     seedVault(src, SRC_KEY, SECRETS);
     expect(migrate(src, dst).reconnectStores).toEqual(['shop-acme']);
     const names = vaultNames(dst);
@@ -226,10 +226,10 @@ describe('a migration import drops store connections', () => {
     ['basic-auth key field', { type: 'basic', username_key: { toString: 1 }, password_key: 'C_CSECRET' }],
   ])('a kept profile with an object, not a name, in its %s does not stop the restore', (_label, auth) => {
     const src = tmp(); const dst = tmp();
-    mkdirSync(join(src, 'apis'));
+    mkdirSync(join(dst, 'apis'));
     const crm = { ...plainProfile, auth };
-    writeFileSync(join(src, 'apis', 'crm.json'), JSON.stringify(crm));
-    writeFileSync(join(src, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
+    writeFileSync(join(dst, 'apis', 'crm.json'), JSON.stringify(crm));
+    writeFileSync(join(dst, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
     seedVault(src, SRC_KEY, SECRETS);
     let result: ImportVerification | undefined;
     expect(() => { result = migrate(src, dst); }).not.toThrow();

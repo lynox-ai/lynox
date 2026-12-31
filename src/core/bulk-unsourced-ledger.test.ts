@@ -122,7 +122,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced).toEqual([{ field: 'description', spans: [[24, 29], [35, 40]], claims: ['1.5|l'] }]);
     expect(t!.unsourcedCount).toBe(1);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: true, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: true, products: true, seen: 0, sameValue: false });
   });
 
   it('counter: marks nothing where the numbers stand in fields of the read the run does not write', async () => {
@@ -131,7 +131,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced).toBeUndefined();
     expect(t!.unsourcedCount).toBeUndefined();
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0, sameValue: false });
   });
 
   it('compares a target read before the read was kept with its before-image alone, and says so for the run', async () => {
@@ -139,7 +139,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     db().prepare('UPDATE bulk_targets SET source_numbers = NULL WHERE run_id = ?').run(runId);
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced?.[0]?.claims).toEqual(['1.3|l']);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true, seen: 0, sameValue: false });
   });
 
   it('leaves out a target the owner took out of the count, and keeps its marks for its greyed row', async () => {
@@ -147,7 +147,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourcedCount).toBe(1);
     expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false, seen: 0, sameValue: false });
     const [out] = ledger.getPreview(runId);
     expect(out!.deselected).toBe(true);
     expect(out!.unsourcedCount).toBe(1);
@@ -294,12 +294,12 @@ describe('the approval\'s word for what a WooCommerce run writes', () => {
 
   it('says product data for a run over a product\'s variation', async () => {
     const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations/240`);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0, sameValue: false });
   });
 
   it('control: says data for a run over an address that is neither a product nor a variation', async () => {
     const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations`);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: false, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: false, seen: 0, sameValue: false });
   });
 });
 
@@ -562,5 +562,63 @@ describe('approving a run with marked targets', () => {
     const runId = await twoTargets();
     expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true, taken: 1 });
     expect(approve(runId).ok).toBe(true);
+  });
+});
+
+describe('what a chat opened on one target reads of it (chatTargetOf)', () => {
+  it('a target with claims without a source: its name, the fields with claims, the count, and not its new text', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    const out = ledger.chatTargetOf(runId, t!.seq);
+    expect(out).toEqual({ seq: t!.seq, name: 'Teekanne Glas', why: 'unsourced', fields: ['description'], missing: null, claims: 1 });
+    // Neither the new text nor the description's before-image travels.
+    expect(JSON.stringify(out)).not.toContain('1,5');
+    expect(JSON.stringify(out)).not.toContain('Eine Kanne');
+  });
+
+  it('a target the owner took out reads as taken out, with the fields its change names', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
+    expect(ledger.chatTargetOf(runId, t!.seq)).toEqual({ seq: t!.seq, name: 'Teekanne Glas', why: 'deselected', fields: ['description'], missing: null, claims: 0 });
+  });
+
+  it('refuses a written target, a target that is neither of the three, a seq the run lacks, a foreign run and an emptied one', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    const seq = t!.seq;
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    // Another seq of this run, and this seq under a run id that is not there.
+    expect(ledger.chatTargetOf(runId, seq + 1)).toBeNull();
+    expect(ledger.chatTargetOf('no-such-run', seq)).toBeNull();
+    // Written: the run sent it and recorded it, so it is no longer the chat's to find a value for.
+    db().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ? AND seq = ?').run(new Date().toISOString(), runId, seq);
+    expect(ledger.getPreview(runId)[0]!.written).toBe(true);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    db().prepare('UPDATE bulk_targets SET applied_at = NULL WHERE run_id = ? AND seq = ?').run(runId, seq);
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    // Emptied: nothing of it is left to read.
+    db().prepare('UPDATE bulk_runs SET purged_at = ? WHERE id = ?').run(new Date().toISOString(), runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+  });
+
+  it('only in a run that waits for its approval, as the page offers it: not once approved, not in a run that is not an apply', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const seq = ledger.getPreview(runId)[0]!.seq;
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    db().prepare("UPDATE bulk_runs SET phase = 'approved' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    // Taken out too, so in an undo run the target would be offered on that alone: only the kind refuses it.
+    db().prepare("UPDATE bulk_targets SET deselected_at = '2026-12-24T00:00:00Z' WHERE run_id = ? AND seq = ?").run(runId, seq);
+    db().prepare("UPDATE bulk_runs SET phase = 'previewed', kind = 'undo' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    db().prepare("UPDATE bulk_runs SET kind = 'apply' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+  });
+
+  it('a change with every number sourced is none of the three: null', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1.3 l, 22 cm hoch.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(ledger.chatTargetOf(runId, t!.seq)).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { noticeLanguage } from './notice-language.js';
 import {
-  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
+  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, SAID_WORKFLOW_ID_MAX, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventModeRefusedReason, inQuotes, firstRunUnconfirmedReason,
   MEMBER_ENDS, memberEndOfStatus, type WorkerNotices, watchChangedSeed,
 } from './worker-notices.js';
@@ -58,6 +58,7 @@ function workerSamples(n: WorkerNotices): Record<string, string> {
     workflowGone: n.workflowGone(undefined), workflowGoneId: n.workflowGone('w-1'), eventRunFailed: n.eventRunFailed,
     ...Object.fromEntries(Object.entries(STORED_EVENT_REASONS).map(([k, r]) => [`eventReason.${k}`, n.eventReason(r)])),
     eventNotRun: n.eventsNotRun(1, 'X'), eventsNotRun: n.eventsNotRun(3, 'X'), eventOutcomeUnknown: n.eventOutcomeUnknown,
+    webhookAlarmOne: n.webhookAlarm(1), webhookAlarmMany: n.webhookAlarm(3),
     mandateUnstamped: n.mandateUnstamped, planAuthorsUnreadable: n.planAuthorsUnreadable, planEnded: n.planEnded,
     planOfAnother: n.planOfAnother, planRunUnrecorded: n.planRunUnrecorded, unknownEffect: n.unknownEffect('bulk_x'),
     resumedManaged: n.resumedRunNotContained(true), resumedSelfHosted: n.resumedRunNotContained(false),
@@ -70,6 +71,7 @@ const STORED_EVENT_REASONS = {
   valuesUnreadable: EVENT_VALUES_UNREADABLE, mappingRefused: EVENT_MAPPING_REFUSED, asks: WEBHOOK_ASKS_RESULT,
   accessEnded: ACCESS_ENDED_RESULT, mandateUnstamped: MANDATE_UNSTAMPED_RESULT, planEnded: PLAN_ENDED_RESULT,
   firstRun: firstRunUnconfirmedReason('wf-orders'), holdNotStarted: EVENT_HOLD_NOT_STARTED, readRefused: EVENT_READ_REFUSED, readRefusedAndFailed: EVENT_READ_REFUSED_AND_FAILED,
+  readLeftOut: EVENT_READ_LEFT_OUT, readLeftOutAndFailed: EVENT_READ_LEFT_OUT_AND_FAILED,
 } as const;
 /** The German of each worker sentence, as ux wrote it (Rest-P), compared whole. */
 const DE_WORKER: Readonly<Record<string, string>> = {
@@ -107,6 +109,8 @@ const DE_WORKER: Readonly<Record<string, string>> = {
   eventNotRun: 'Ein Ereignis wurde nicht ausgeführt: X',
   eventsNotRun: '3 Ereignisse wurden nicht ausgeführt: X',
   eventOutcomeUnknown: 'Ein Ereignis lief gerade, als die Engine anhielt. Es kann gewirkt haben und läuft nicht von selbst noch einmal. Prüf, ob es gewirkt hat, bevor du dasselbe von Hand tust.',
+  webhookAlarmOne: 'Innerhalb einer Stunde ist bei 1 Lieferung die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden. Mehr unter Automation → Trigger.',
+  webhookAlarmMany: 'Innerhalb einer Stunde ist bei 3 Lieferungen die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden. Mehr unter Automation → Trigger.',
   mandateUnstamped: 'Diesen Zeitplan hat jemand eingerichtet oder geändert, dem du Zugang gegeben hast. Er läuft erst nach deiner Bestätigung unter Automation → Trigger; übersprungen.',
   planAuthorsUnreadable: 'Wer den Workflow dieses Zeitplans eingerichtet hat, liess sich nicht lesen; darum lief er nicht.',
   planEnded: 'Diesen Zeitplan oder seinen Workflow hat jemand eingerichtet oder geändert, dessen Zugang beendet ist; darum läuft er nicht.',
@@ -587,8 +591,8 @@ describe('the notice tables', () => {
       }
     }
     // A failed event's reason, the unknown outcome and the plan refusals are said on their own.
-    for (const body of [...[EVENT_RUN_FAILED_EN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT].map((r) => n.eventReason(r)),
-      n.eventOutcomeUnknown, n.mandateUnstamped, n.planAuthorsUnreadable, n.planEnded, n.planOfAnother, n.planRunUnrecorded,
+    for (const body of [...[EVENT_RUN_FAILED_EN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT].map((r) => n.eventReason(r)),
+      n.eventOutcomeUnknown, n.webhookAlarm(99_999), n.mandateUnstamped, n.planAuthorsUnreadable, n.planEnded, n.planOfAnother, n.planRunUnrecorded,
       n.unknownEffect('x'.repeat(40)), b.bulkOff, b.previewEnded, b.judgeEnded, b.noRun, b.effectMismatch, b.noJudgedRun,
       b.nothingToJudge, b.noExternalTargets, n.failed(b.writeError)]) {
       expect([body, body.length <= REMINDER_BODY_MAX]).toEqual([body, true]);
@@ -808,13 +812,13 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
   // "you" or name a step (awaitingStart, discarded, listTooLarge, markupAddedByShop, the rollbacks
   // that did not complete); they go to every reader as they did before.
   const NEUTRAL: ReadonlySet<string> = new Set([
-    'awaitingStart', 'failureRate', 'consecutiveFailures', 'timeBudget', 'expired', 'checksum', 'maxTargets', 'probeRequired',
+    'awaitingStart', 'failureRate', 'consecutiveFailures', 'timeBudget', 'expired', 'idle', 'checksum', 'maxTargets', 'probeRequired',
     'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete',
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff',
     'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
-    'creditRefused', 'judgeModel', 'judgeProvider',
+    'creditRefused', 'judgeModel', 'judgeProvider', 'judgeModelChanged',
   ]);
 
   it('sorts every stored halt reason into one whose way only the owner takes or one that holds for any reader', () => {

@@ -127,7 +127,10 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     name: 'artifacts-contained', kind: 'dir', secret: false, backup: false, migrate: false, export: INCLUDE, erase: REMOVE,
     why: 'Reports a chat saved from data read through a store connection (`artifact-store.ts`): they are deleted in lynox together with that connection, so no copy lynox keeps may outlast it. A backup or a migration would be such a copy, so neither carries them; the owner\'s own export does, as the owner reads them in lynox anyway.',
   },
-  { name: 'apis', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
+  {
+    name: 'apis', kind: 'dir', secret: false, backup: true, migrate: false, export: INCLUDE, erase: REMOVE,
+    why: 'API profile files from before the move to engine.db. Their profiles travel as rows of engine.db; a file no row and no removal names is not carried (the export names it first).',
+  },
   { name: 'workspace', kind: 'dir', secret: false, backup: 'unless-sidecar', migrate: true, export: INCLUDE, erase: REMOVE },
   { name: 'sweeps', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
   // `secret`: on a self-hosted install `config.json` can hold provider keys and other credentials
@@ -185,6 +188,11 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     name: 'export-slot.lock', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
     erase: keep('the slot an export and an erasure share, held by the erasure that is running; it names a job and a time, no content'),
     why: 'who holds the one slot an export and an erasure share (`export-slot.ts`): across processes, since the export command runs beside the HTTP API. Bound to this container\'s running jobs, so it never travels',
+  },
+  {
+    name: '.backup-fresh-owed', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: REMOVE,
+    why: 'that a fresh local backup is owed (`backup.ts`, `removePastBound`): the last ones went at their age limit while a store connection\'s erasure held the fresh one back, and the hourly check reports it until a whole one is there. About this data dir\'s backups, so it never travels; an erasure of all data takes it with it',
   },
   {
     name: '.restore-lock', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
@@ -316,9 +324,10 @@ export const MIGRATE_DIRS = by(e => e.migrate, 'dir');
 /**
  * Portable directories carried by the GENERIC collector rather than a bespoke one.
  * `memory/`, `artifacts/` and `sweeps/` each have their own (they carry structure the
- * importer must understand); these two are opaque file trees.
+ * importer must understand); this one is an opaque file tree. `apis/` left it: its profiles
+ * travel as rows of engine.db.
  */
-export const GENERIC_PORTABLE_DIRS: readonly string[] = ['apis', 'workspace'];
+export const GENERIC_PORTABLE_DIRS: readonly string[] = ['workspace'];
 
 /** Total bytes a single portable directory may contribute to a bundle. */
 export const MAX_PORTABLE_DIR_BYTES = 64 * 1024 * 1024;

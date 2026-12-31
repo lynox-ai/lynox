@@ -12,6 +12,7 @@
 	import { foldInterfacePolls } from '../access-trail-fold.js';
 	import { readWord, routeText, bulkRead, BULK_READ_ACTION, CATALOG_READ_ACTION } from '../access-trail-words.js';
 	import { stepWord } from '../access-trail-step-words.js';
+	import { bulkImageName } from './bulk-runs.js';
 
 	type Status = 'running' | 'done' | 'halted' | 'ended' | 'refused' | 'failed' | 'interrupted' | 'review';
 	type Note = 'awaits-answer' | 'awaits-approval' | 'question-open' | 'approval-expired' | 'approval-rejected' | 'send-unknown' | 'no-result';
@@ -19,11 +20,18 @@
 	interface Targets { written: number; failed: number; atLeast: boolean }
 	interface Step { kind: 'step'; id: string; action: string; target: string | null; at: string; person: Person; status: Status | null; note?: Note; decidedBy?: string | null; unnamed?: true }
 	/** `auto`: a read on a route the person's web UI polls by itself, marked by the engine (row 1034). */
-	/** `name`: what the read was about (a chat's title, a mail's subject …), resolved by the engine when this page was read. */
-	interface Event { kind: 'event'; id: string; action: string; target: string | null; phase: string; at: string; person: Person; auto?: true; count?: number; until?: string; name?: string; runId?: string }
+	/** `name`: what the read was about (a chat's title, a mail's subject …), resolved by the engine when this page was read.
+	 *  `image`: an image read of a bulk run, where the image sits among its product's images; named as the target list names it. */
+	interface Event { kind: 'event'; id: string; action: string; target: string | null; phase: string; at: string; person: Person; auto?: true; count?: number; until?: string; name?: string; runId?: string; image?: { n: number; of?: number; shared?: true } }
 	interface PlanRun { kind: 'plan'; run?: 'plan' | 'workflow'; id: string; key: string | null; trigger: string | null; startedBy: 'schedule' | 'hand' | null; at: string; person: Person; status: Status | null; writeSteps: number | null; entries: Array<Step | Event> }
 	interface BulkRun { kind: 'bulk'; id: string; runId: string; action: string; host: string | null; store?: 'files' | 'data_store' | null; at: string; person: Person; status: Status | null; planned: boolean; windows: number; targets: Targets }
 	type Entry = PlanRun | BulkRun | Step | Event;
+
+	/** What a read was about, as the line shows it: an image of a bulk run in the target list's words
+	 *  („<Produkt> · Bild 2 von 3“), anything else by its name. */
+	function shownName(e: Event): string | undefined {
+		return e.image !== undefined ? bulkImageName(e.name, e.image, { tf }) : e.name;
+	}
 
 	const PERIODS = { all: null, '1d': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 } as const;
 	type Period = keyof typeof PERIODS;
@@ -238,7 +246,7 @@
 		<span class="text-xs text-text-subtle tabular-nums">{when(e.at)}</span>
 		<span class="text-text-muted">{kindText(e)}</span>
 		{#if word !== null}<span data-word>{word}</span>{/if}
-		{#if e.kind === 'event' && e.name !== undefined}<span class="text-text-muted min-w-0 [overflow-wrap:anywhere]" data-name>{e.name}</span>{/if}
+		{#if e.kind === 'event' && shownName(e) !== undefined}<span class="text-text-muted min-w-0 [overflow-wrap:anywhere]" data-name>{shownName(e)}</span>{/if}
 		{#if bulk !== null}{#if bulk.host !== null}<span class="text-xs text-text-muted" data-host>{bulk.host}</span>{/if}
 		{:else if !isRevoke(e)}{@render route(e)}{/if}
 		{#if e.kind === 'event' && e.count !== undefined}<span class="text-xs text-text-muted" data-poll-day>{e.count === 1 ? tf('access_trail.poll_day_one', { time: when(e.at) }) : tf('access_trail.poll_day', { n: String(e.count), time: when(e.until ?? e.at) })}</span>{/if}
@@ -314,7 +322,7 @@
 							<summary class="text-sm cursor-pointer" data-repeat-summary>
 								<span class="text-text-muted">{kindText(first)}</span>
 								<span class="ml-2">{tf('access_trail.repeat', { word: word ?? routePieces(first).join(''), n: String(item.entries.length), span: span(item.from, item.to) })}</span>
-								{#if first.name !== undefined}<span class="ml-2 text-text-muted" data-name>{first.name}</span>{/if}
+								{#if shownName(first) !== undefined}<span class="ml-2 text-text-muted" data-name>{shownName(first)}</span>{/if}
 								{#if bulk !== null}{#if bulk.host !== null}<span class="ml-2 text-xs text-text-muted" data-host>{bulk.host}</span>{/if}
 								{:else if word !== null}<span class="ml-2">{@render route(first)}</span>{/if}
 							</summary>

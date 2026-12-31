@@ -139,6 +139,160 @@ export function keywordCardRefusalKey(status: number, code: unknown): string {
 	return 'keyword_card.refusal.other';
 }
 
+/** Most terms one check takes; the server holds the same limit. */
+export const TYPED_TERMS_MAX = 200;
+
+/**
+ * The terms the owner typed: one per line, or separated by commas. Blanks around a term are dropped,
+ * empty ones left out, and a term typed twice in the same spelling is sent once.
+ */
+export function splitTypedTerms(text: string): string[] {
+	const out: string[] = [];
+	for (const part of text.split(/[\n,]/)) {
+		const term = part.trim();
+		if (term !== '' && !out.includes(term)) out.push(term);
+	}
+	return out;
+}
+
+/** What one check added, as the server counted it: each term once. */
+export interface TypedAdded {
+	/** Catalog forms new on the card. */
+	found: number;
+	/** Terms new on the not-in-catalog list. */
+	missing: number;
+	/** Found terms whose catalog form the card had already. */
+	alreadyFound: number;
+	/** Misses the card listed already. */
+	alreadyMissing: number;
+	/** New misses not listed, because the card's not-in-catalog list was full. */
+	dropped: number;
+}
+
+/** The answer to a check of typed terms: the card as it is now and what this check added to it. */
+export interface TypedTermsResult {
+	card: KeywordCardView;
+	added: TypedAdded;
+}
+
+const count = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+
+/** `{card, added: {found, missing, alreadyFound, alreadyMissing, dropped}}`, or null when the answer has another shape. */
+export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
+	if (typeof body !== 'object' || body === null) return null;
+	const o = body as Record<string, unknown>;
+	const card = readCard(o['card']);
+	const added = typeof o['added'] === 'object' && o['added'] !== null ? (o['added'] as Record<string, unknown>) : null;
+	const found = count(added?.['found']);
+	const missing = count(added?.['missing']);
+	const alreadyFound = count(added?.['alreadyFound']);
+	const alreadyMissing = count(added?.['alreadyMissing']);
+	const dropped = count(added?.['dropped']);
+	if (card === null || found === null || missing === null || alreadyFound === null || alreadyMissing === null || dropped === null) return null;
+	return { card, added: { found, missing, alreadyFound, alreadyMissing, dropped } };
+}
+
+/**
+ * The i18n keys of the result line: the line for what was added, and, when some typed terms were
+ * already there and something was added too, the sentence that says so. Nothing added: all of them
+ * were there. Only misses added: "none found" only when no typed term was a catalog form the card
+ * had; otherwise just the misses, since some were found.
+ * A miss a full list did not take is still a new miss: it counts with the listed ones, and the
+ * rest sentence is left out then, since the card does not show every term this check met.
+ */
+export function typedResultKeys(added: TypedAdded): { line: string; rest: string | null } {
+	const { found } = added;
+	const missing = typedMissCount(added);
+	const already = added.alreadyFound + added.alreadyMissing;
+	let line: string;
+	if (found === 0 && missing === 0) line = 'keyword_card.typed.result_already';
+	else if (found === 0) line = added.alreadyFound > 0 ? 'keyword_card.typed.result_missing' : 'keyword_card.typed.result_none';
+	else line = missing === 0 ? 'keyword_card.typed.result_found' : 'keyword_card.typed.result_both';
+	const rest = added.dropped === 0 && already > 0 && (found > 0 || missing > 0) ? 'keyword_card.typed.result_rest' : null;
+	return { line, rest };
+}
+
+/** The new misses of a check, the listed ones and those a full list did not take: the `{missing}` of the result line. */
+export function typedMissCount(added: TypedAdded): number {
+	return added.missing + added.dropped;
+}
+
+/** The refusal codes of `POST …/typed`, each with its own words. */
+const TYPED_REFUSAL_KEYS: Readonly<Record<string, string>> = {
+	not_found: 'keyword_card.refusal.not_found',
+	stale: 'keyword_card.typed.refusal.stale',
+	terms_invalid: 'keyword_card.typed.refusal.terms_invalid',
+	bad_request: 'keyword_card.typed.refusal.terms_invalid',
+	too_many: 'keyword_card.refusal.too_many',
+	no_isolation: 'keyword_card.typed.refusal.unavailable',
+	unavailable: 'keyword_card.typed.refusal.unavailable',
+	not_one_connection: 'keyword_card.typed.refusal.other_store',
+	host_unknown: 'keyword_card.typed.refusal.other_store',
+	store_changed: 'keyword_card.typed.refusal.other_store',
+	erasing: 'keyword_card.typed.refusal.erasing',
+	chat_deleted: 'keyword_card.typed.refusal.chat_deleted',
+	busy: 'keyword_card.typed.refusal.busy',
+	rate_limited: 'keyword_card.typed.refusal.rate_limited',
+	connection_refused: 'keyword_card.typed.refusal.connection_refused',
+	connection_scopes: 'keyword_card.typed.refusal.scopes_unknown',
+	store_unavailable: 'keyword_card.typed.refusal.store_unavailable',
+	read_failed: 'keyword_card.typed.refusal.read_failed',
+	timeout: 'keyword_card.typed.refusal.read_failed',
+	aborted: 'keyword_card.typed.refusal.read_failed',
+};
+
+/** The i18n key for a refused check of typed terms: by its code, a mandate's 403 as owner only, else a general line. */
+export function typedTermsRefusalKey(status: number, code: unknown): string {
+	if (typeof code === 'string' && Object.hasOwn(TYPED_REFUSAL_KEYS, code)) return TYPED_REFUSAL_KEYS[code]!;
+	if (status === 403) return 'keyword_card.typed.owner_only';
+	return 'keyword_card.typed.refusal.other';
+}
+
+/** How many scopes a refusal names on the card; any more are said as "and more". */
+export const TYPED_SCOPES_NAMED_MAX = 3;
+/** A scope as Shopify spells one; anything else is not shown, only counted as more. */
+const SCOPE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** A refused check of typed terms as the card says it: the key, and for a connection's scopes the ones it names. */
+export interface TypedRefusal {
+	readonly key: string;
+	/** Set for `connection_scopes` when the connection records its scopes: at most {@link TYPED_SCOPES_NAMED_MAX}, and whether there are more. */
+	readonly scopes?: { readonly named: readonly string[]; readonly more: boolean };
+}
+
+/**
+ * The refusal of `POST …/typed` from its status and body. Beyond the code: the scopes a connection
+ * holds beyond the list (`scopes`), and whether the catalog was read in part before the refusal
+ * (`partly`), so the card does not say nothing was read.
+ */
+export function typedTermsRefusal(status: number, body: unknown): TypedRefusal {
+	const b = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+	const code = b['code'];
+	const partly = b['partly'] === true;
+	if (code === 'erasing') return { key: partly ? 'keyword_card.typed.refusal.erasing_partly' : 'keyword_card.typed.refusal.erasing' };
+	if (code === 'connection_scopes') {
+		const sc = b['scopes'];
+		const listed = typeof sc === 'object' && sc !== null ? (sc as Record<string, unknown>)['named'] : undefined;
+		if (!Array.isArray(listed)) return { key: partly ? 'keyword_card.typed.refusal.scopes_unknown_partly' : 'keyword_card.typed.refusal.scopes_unknown' };
+		const spelled = listed.filter((s): s is string => typeof s === 'string' && SCOPE_NAME.test(s));
+		const others = (sc as Record<string, unknown>)['others'] === true || spelled.length < listed.length;
+		const named = spelled.slice(0, TYPED_SCOPES_NAMED_MAX);
+		return {
+			key: partly ? 'keyword_card.typed.refusal.scopes_partly' : 'keyword_card.typed.refusal.scopes',
+			scopes: { named, more: others || named.length < spelled.length },
+		};
+	}
+	return { key: typedTermsRefusalKey(status, code) };
+}
+
+/** The card's sentence for a refusal, with `t`/`tf` of the i18n store: the scopes in brackets, or none where none is named. */
+export function typedRefusalText(r: TypedRefusal, t: (key: string) => string, tf: (key: string, vars: Record<string, string>) => string): string {
+	if (r.scopes === undefined) return t(r.key);
+	const list = r.scopes.named.join(', ');
+	const shown = r.scopes.named.length === 0 ? '' : tf('keyword_card.typed.refusal.scopes_list', { list: r.scopes.more ? tf('keyword_card.typed.refusal.scopes_more', { list }) : list });
+	return tf(r.key, { scopes: shown });
+}
+
 /**
  * The ISO 3166 numeric code of the countries a DataForSEO country location names (its location code
  * is 2000 plus that number), mapped to the two-letter code the browser names a region by.

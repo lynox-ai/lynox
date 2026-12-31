@@ -17,6 +17,7 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/threads/:id/messages': 'thread_messages',
 	'GET /api/threads/:id/keyword-cards': 'keyword_cards',
 	'GET /api/keyword-settings': 'keyword_settings',
+	'GET /api/plugin-door-allows': 'plugin_door_allows',
 	'GET /api/threads': 'threads',
 	'GET /api/threads/:id': 'thread',
 	'GET /api/knowledge/queue': 'knowledge_queue',
@@ -99,6 +100,7 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/tasks/:id/stamp-preview': 'task_stamp_preview',
 	'GET /api/triggers/:id/takeover-preview': 'trigger_takeover_preview',
 	'GET /api/triggers/:id/confirm-recipients-preview': 'trigger_recipients_preview',
+	'GET /api/triggers/webhook/:id/events': 'webhook_events',
 	'GET /api/api-profiles': 'api_profiles',
 	'GET /api/api-profiles/:id': 'api_profile',
 	'GET /api/inbox/notification-prefs': 'notification_prefs',
@@ -117,6 +119,7 @@ const SETTINGS_PAGES: Readonly<Record<string, string>> = {
 	'GET /api/google/status': 'settings.channels.google',
 	'GET /api/search/reranker/capability': 'settings.channels.search',
 	'GET /api/backups': 'settings.workspace.backups',
+	'GET /api/backups/schedule': 'settings.workspace.backups',
 	'GET /api/migration/preview': 'settings.account.migration',
 };
 
@@ -182,7 +185,8 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
 	// A person's address: a login, a mailbox. A service's address is `host`, and does not count here.
 	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address(?!es of services)/i },
-	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses|addresses of services/ },
+	// A shop is the service a plugin route is on: its address is the host.
+	host: { de: /Adressen? des Dienstes|Adressen der Dienste|ihrem Shop/, en: /service's address|services' addresses|addresses of services|its shop/ },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -194,8 +198,9 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/threads/:id/messages': ['messages'],
 	'GET /api/threads/:id/keyword-cards': ['terms'],
 	'GET /api/keyword-settings': ['state'],
-	'GET /api/threads': ['title', 'summary', 'cost'],
-	'GET /api/threads/:id': ['title', 'summary', 'cost'],
+	'GET /api/plugin-door-allows': ['host'],
+	'GET /api/threads': ['title', 'summary', 'cost', 'address'],
+	'GET /api/threads/:id': ['title', 'summary', 'cost', 'address'],
 	'GET /api/knowledge/queue': ['memory'],
 	'GET /api/knowledge/queue/count': ['state'],
 	'GET /api/runs/:runId/stream': ['answer', 'thinking', 'io', 'cost', 'workflow', 'steps', 'task', 'result', 'summary', 'memory'],
@@ -236,7 +241,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/items/:id/full': ['mail'],
 	'GET /api/inbox/items/:id/thread': ['mail', 'interaction'],
 	'GET /api/inbox/items/:id/context': ['other_mails'],
-	'GET /api/threads/:id/debug-export': ['export', 'title', 'summary', 'messages', 'task', 'answer', 'io', 'cost', 'memory', 'tasks'],
+	'GET /api/threads/:id/debug-export': ['export', 'title', 'summary', 'messages', 'task', 'answer', 'io', 'cost', 'memory', 'tasks', 'address'],
 	'GET /api/history/runs/:id/tool-calls': ['io', 'cost'],
 	'GET /api/files/read': ['content', 'file'],
 	'GET /api/files/download': ['file'],
@@ -246,14 +251,14 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/kg/entities/:id': ['graph'],
 	'GET /api/crm/contacts/:name/interactions': ['contact', 'interaction'],
 	'GET /api/crm/contacts/:name/deals': ['contact', 'deals'],
-	'GET /api/subjects/:id/footprint': ['names', 'rows', 'title', 'summary', 'cost', 'memory', 'tasks'],
+	'GET /api/subjects/:id/footprint': ['names', 'rows', 'title', 'summary', 'cost', 'memory', 'tasks', 'address'],
 	'GET /api/datastore/:collection': ['content', 'rows'],
 	'GET /api/auth/token': ['state'],
 	'GET /api/push/vapid-key': ['state'],
 	'GET /api/access-trail': ['state'],
 	'GET /api/config': ['state'],
 	'GET /api/runs/active': ['state'],
-	'GET /api/tasks': ['tasks'],
+	'GET /api/tasks': ['tasks', 'address'],
 	'GET /api/providers/status': ['state'],
 	'GET /api/provider/status': ['state'],
 	'GET /api/history/cost/daily': ['cost'],
@@ -275,6 +280,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/tasks/:id/stamp-preview': ['task'],
 	'GET /api/triggers/:id/takeover-preview': ['task', 'result'],
 	'GET /api/triggers/:id/confirm-recipients-preview': ['task'],
+	'GET /api/triggers/webhook/:id/events': ['state'],
 	'GET /api/api-profiles/:id': ['task', 'address', 'host'],
 	'GET /api/api-profiles/:id/client': ['state'],
 	'GET /api/connections/records': ['state'],
@@ -289,6 +295,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/notification-prefs': ['names', 'address'],
 	'GET /api/api-profiles': ['task', 'address', 'host'],
 	'GET /api/backups': ['state'],
+	'GET /api/backups/schedule': ['state'],
 	'GET /api/migration/preview': ['state'],
 };
 
@@ -324,6 +331,7 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
 	shopify_metafield_value_read: 'access_trail.bulk_read.metafield_values',
 	shopify_translation_read: 'access_trail.bulk_read.translations',
 	shopify_shop_locales: 'access_trail.bulk_read.shop_locales',
+	shopify_webhook_subscriptions: 'access_trail.bulk_read.webhook_subscriptions',
 };
 
 /**
@@ -344,12 +352,13 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_product_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'status', 'tags', 'seo', 'seo.title', 'seo.description'],
 	shopify_media_read: ['id', 'alt'],
 	shopify_products_list: ['id'],
-	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
+	shopify_media_list: ['id', 'title', 'media', 'media.id', 'media.mediaContentType'],
 	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
 	shopify_metafield_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
 	shopify_metafield_value_read: ['id', 'title', 'handle', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
 	shopify_translation_read: ['resourceId', 'translatableContent', 'translatableContent.key', 'translatableContent.value', 'translatableContent.digest', 'translatableContent.locale', 'translations', 'translations.key', 'translations.value', 'translations.outdated', 'translations.locale'],
 	shopify_shop_locales: ['locale', 'primary', 'published'],
+	shopify_webhook_subscriptions: ['id'],
 	shopify_catalog_list: ['id', 'title', 'productType', 'vendor', 'status', 'isGiftCard', 'onlineStoreUrl', 'category', 'category.name'],
 };
 

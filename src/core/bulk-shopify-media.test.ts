@@ -17,22 +17,24 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { EngineDb } from './engine-db.js';
-import { BULK_HALT_REASONS, BulkLedger, type BulkRunForPreview } from './bulk-ledger.js';
+import { BULK_HALT_REASONS, BULK_IDLE_RETENTION_MS, BulkLedger, type BulkRunForPreview } from './bulk-ledger.js';
+import { BULK_NOTICES } from './bulk-notices.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { BulkHostBudget, externalClient, graphqlWriteAnswer, parseBulkContract, type ExternalClient } from './bulk-external.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
 import { isOfferedListSource, listReadContract, maxListPages, parseListSource, type BulkListSource } from './bulk-list.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
-import { shopifyMediaBeforeImage, shopifyMediaListPage } from './bulk-shopify.js';
+import { shopifyMediaBeforeImage, shopifyMediaListPage, shopifyTitlesNotFoundSentence } from './bulk-shopify.js';
 import {
   SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_MEDIA_PER_PRODUCT, SHOPIFY_READ_DOCUMENTS, SHOPIFY_WRITE_DOCUMENTS,
   shopifyMediaAltWriteBody, shopifyMediaListBody, shopifyTargetReadBody, shopifyWriteRequest,
 } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
+import { resolveChatContext } from './chat-context.js';
 import { mintStorePass } from './store-pass.js';
 import { withShopifyApply, withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
-import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkPlanAnswer, bulkStatusTool } from '../tools/builtin/bulk.js';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import type { IAgent } from '../types/index.js';
 import { approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
@@ -127,15 +129,50 @@ describe('shopifyMediaListPage', () => {
       p(20, []),
       p(30, [{ id: image(3), mediaContentType: 'IMAGE' }]),
     ), 0);
-    expect(got).toEqual({ kind: 'page', items: [{ key: image(1), id: image(1) }, { key: image(3), id: image(3) }], lastId: 30, count: 3 });
+    expect(got).toEqual({ kind: 'page', items: [
+      { key: image(1), id: image(1), image: { n: 1, of: 1, parent: 10 } },
+      { key: image(3), id: image(3), image: { n: 1, of: 1, parent: 30 } },
+    ], lastId: 30, count: 3 });
   });
 
   it('counts a product whose media go past the page as an invalid item, not a silent cut', () => {
     const got = shopifyMediaListPage(page(p(10, [{ id: image(1), mediaContentType: 'IMAGE' }], true)), 0);
-    expect(got).toEqual({ kind: 'page', items: [{ key: image(1), id: image(1) }, { invalid: 'list_item_truncated' }], lastId: 10, count: 1 });
+    // Its image keeps its place, but no count: the answer did not hold all of the product's images.
+    expect(got).toEqual({ kind: 'page', items: [{ key: image(1), id: image(1), image: { n: 1, parent: 10 } }, { invalid: 'list_item_truncated' }], lastId: 10, count: 1 });
     // No page information is not "complete" either.
     const bare = shopifyMediaListPage(page({ id: product(10), media: { nodes: [] } }), 0);
     expect(bare).toEqual({ kind: 'page', items: [{ invalid: 'list_item_truncated' }], lastId: 10, count: 1 });
+  });
+
+  it('gives each image its product\'s title from this answer, its place among the product\'s images, their count and the product', () => {
+    const titled = (n: number, title: unknown, media: unknown[], hasNextPage: unknown = false): unknown =>
+      ({ id: product(n), title, media: { nodes: media, pageInfo: { hasNextPage } } });
+    const got = shopifyMediaListPage(page(
+      // An image with an unusable id still counts: „image 3“ is the third image the store lists.
+      titled(10, 'Linen Shirt', [
+        { id: image(1), mediaContentType: 'IMAGE' }, { id: video(2), mediaContentType: 'EXTERNAL_VIDEO' },
+        { id: image(3), mediaContentType: 'IMAGE' }, { id: 'gid://shopify/MediaImage/x', mediaContentType: 'IMAGE' },
+        { id: image(5), mediaContentType: 'IMAGE' },
+      ]),
+      // A title that is not a non-empty string is none.
+      titled(20, 7, [{ id: image(21), mediaContentType: 'IMAGE' }]),
+      titled(30, '', [{ id: image(31), mediaContentType: 'IMAGE' }]),
+      titled(40, null, [{ id: image(41), mediaContentType: 'IMAGE' }]),
+      // No count unless `hasNextPage` is exactly false.
+      titled(50, 'Wool Cap', [{ id: image(51), mediaContentType: 'IMAGE' }, { id: image(52), mediaContentType: 'IMAGE' }], 'false'),
+    ), 0);
+    expect(got).toEqual({ kind: 'page', items: [
+      { key: image(1), id: image(1), image: { title: 'Linen Shirt', n: 1, of: 4, parent: 10 } },
+      { key: image(3), id: image(3), image: { title: 'Linen Shirt', n: 2, of: 4, parent: 10 } },
+      { invalid: 'list_item_bad_id' },
+      { key: image(5), id: image(5), image: { title: 'Linen Shirt', n: 4, of: 4, parent: 10 } },
+      { key: image(21), id: image(21), image: { n: 1, of: 1, parent: 20 } },
+      { key: image(31), id: image(31), image: { n: 1, of: 1, parent: 30 } },
+      { key: image(41), id: image(41), image: { n: 1, of: 1, parent: 40 } },
+      { key: image(51), id: image(51), image: { title: 'Wool Cap', n: 1, parent: 50 } },
+      { key: image(52), id: image(52), image: { title: 'Wool Cap', n: 2, parent: 50 } },
+      { invalid: 'list_item_truncated' },
+    ], lastId: 50, count: 5 });
   });
 
   it('makes an image without a usable id invalid, and a product without one leaves the cursor', () => {
@@ -234,6 +271,8 @@ interface Store {
   requests: { url: string; query: string; variables: Record<string, unknown> }[];
   /** Answer a write of this image with this instead of applying it. */
   writeAnswer?: (id: string) => unknown;
+  /** Product number → the title the media list answers for it; none where unset. */
+  titles?: Map<number, unknown>;
 }
 
 function mediaOf(id: string): Media | undefined {
@@ -277,7 +316,7 @@ function serve(): () => void {
       const m = variables['m'] as number;
       return new Response(JSON.stringify({ data: { products: { nodes: ids.map((id) => {
         const media = s.products.get(id)!;
-        return { id: product(id), media: { nodes: media.slice(0, m).map((x) => ({ id: x.id, mediaContentType: x.type })), pageInfo: { hasNextPage: media.length > m } } };
+        return { id: product(id), ...(s.titles?.has(id) === true ? { title: s.titles.get(id) } : {}), media: { nodes: media.slice(0, m).map((x) => ({ id: x.id, mediaContentType: x.type })), pageInfo: { hasNextPage: media.length > m } } };
       }) } } }), { status: 200 });
     }
     const id = variables['id'] as string;
@@ -418,6 +457,248 @@ describe('reading a store\'s images', () => {
     s.products.set(10, s.products.get(10)!.filter((m) => m.id !== image(11)));
     expect((await runBulkPreview(id, deps())).status).toBe('done');
     expect(targets(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'not_found'], ['update', null]]);
+  });
+});
+
+// ── An image named by its product ────────────────────────────────────────────
+
+describe('naming an image target by its product and its place', () => {
+  interface Named { key: string; title: string | null; n: number | null; of: number | null; parent: number | null; shared: number | null }
+  const named = (id: string): Named[] =>
+    (engineDb.getDb().prepare('SELECT target_key, target_title, target_image_n, target_image_of, target_parent, target_image_shared FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as
+      { target_key: string; target_title: string | null; target_image_n: number | null; target_image_of: number | null; target_parent: number | null; target_image_shared: number | null }[])
+      .map((r) => ({ key: engineDb.dec(r.target_key), title: r.target_title === null ? null : engineDb.dec(r.target_title), n: r.target_image_n, of: r.target_image_of, parent: r.target_parent, shared: r.target_image_shared }));
+
+  it('stores the title the list answered, encrypted, with the place, the count and the product, and keeps them after the image is read', async () => {
+    fill(2);
+    s.titles = new Map([[10, 'Linen Shirt'], [20, 'Linen Shirt']]);
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const listed = named(id);
+    expect(listed).toEqual([
+      { key: image(11), title: 'Linen Shirt', n: 1, of: 2, parent: 10, shared: null },
+      { key: image(12), title: 'Linen Shirt', n: 2, of: 2, parent: 10, shared: null },
+      { key: image(21), title: 'Linen Shirt', n: 1, of: 2, parent: 20, shared: null },
+      { key: image(22), title: 'Linen Shirt', n: 2, of: 2, parent: 20, shared: null },
+    ]);
+    // Encrypted like every stored title: the plain text is not in the cell.
+    const cell = engineDb.getDb().prepare('SELECT target_title FROM bulk_targets WHERE run_id = ? ORDER BY seq LIMIT 1').get(id) as { target_title: string };
+    expect(cell.target_title).not.toContain('Linen Shirt');
+    // The image's read answers no title: the list's stays.
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(named(id)).toEqual(listed);
+    expect(ledger.getPreview(id).map((t) => [t.title, t.image, t.titleShared])).toEqual([
+      // Two images of one product are not a shared title; two products of one title are.
+      ['Linen Shirt', { n: 1, of: 2, parent: 10 }, true],
+      ['Linen Shirt', { n: 2, of: 2, parent: 10 }, true],
+      ['Linen Shirt', { n: 1, of: 2, parent: 20 }, true],
+      ['Linen Shirt', { n: 2, of: 2, parent: 20 }, true],
+    ]);
+  });
+
+  it('does not count the images of one product as targets of a shared title', async () => {
+    fill(2);
+    s.titles = new Map([[10, 'Linen Shirt'], [20, 'Wool Cap']]);
+    s.products.get(10)!.push({ id: image(14), type: 'IMAGE', alt: null });
+    const id = await previewed();
+    expect(ledger.sharedTitlesOf(id).size).toBe(0);
+    expect(ledger.getPreview(id).map((t) => [t.title, t.image?.n, t.titleShared])).toEqual([
+      ['Linen Shirt', 1, undefined], ['Linen Shirt', 2, undefined], ['Linen Shirt', 3, undefined],
+      ['Wool Cap', 1, undefined], ['Wool Cap', 2, undefined],
+    ]);
+  });
+
+  it('keeps the list\'s title on an image left out at its read, and a product read without a title still clears it', async () => {
+    fill(1);
+    s.titles = new Map([[10, 'Linen Shirt']]);
+    const id = await previewed({ alt: 'New <script>x()</script>' });
+    expect(named(id).map((r) => [r.title, r.n])).toEqual([['Linen Shirt', 1], ['Linen Shirt', 2]]);
+    // A product run's read without a title still clears the title its row held, as before: what
+    // keeps it is the run's image form, not the title being there. Its list item is given a place
+    // here only so its row holds a title to clear.
+    const product7 = product(7);
+    const productRun = startedList({ seo_title: 'New' }, 'shopify');
+    expect(ledger.recordListPage(productRun, { page: 1, items: [{ key: product7, id: product7, image: { title: 'Old Title', n: 1, parent: 7 } }], bytes: 1, lastId: 7 })).toMatchObject({ ok: true });
+    expect(ledger.finishList(productRun, () => listReadContract(HOST, parseListSource(HOST, { form: 'shopify', after: { seo_title: 'New' } }, 'PATCH', scan)))).toBe('listed');
+    expect(ledger.resumePreview(productRun).ok).toBe(true);
+    expect(named(productRun)[0]!.title).toBe('Old Title');
+    expect(ledger.recordRead(productRun, 0, { before: { seo_title: 'Old' } })).toBe(true);
+    expect(named(productRun)[0]!.title).toBeNull();
+  });
+
+  // The read of an image is handed no title today; these hand it one, so each branch's guard is
+  // what keeps the list's title, not the missing argument.
+  it('keeps the list\'s title when an image\'s read is handed a title, left out or marked by an earlier write', async () => {
+    fill(1);
+    s.titles = new Map([[10, 'Linen Shirt']]);
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    expect(ledger.recordRead(id, 0, { invalid: 'not_found' }, null, undefined, 'Other Title')).toBe(true);
+    vi.spyOn(ledger as unknown as { shopMarkedWriteOf(...args: unknown[]): unknown }, 'shopMarkedWriteOf').mockReturnValue({ appliedAt: null });
+    expect(ledger.recordRead(id, 1, { before: { alt: '' } }, null, undefined, 'Other Title')).toBe(true);
+    expect(targets(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'not_found'], ['invalid', 'before_has_shop_markup']]);
+    expect(named(id).map((r) => r.title)).toEqual(['Linen Shirt', 'Linen Shirt']);
+  });
+
+  it('names a product target by its title in a chat on it, as before, and an image target by its key', async () => {
+    fill(1);
+    s.titles = new Map([[10, 'Linen Shirt']]);
+    const imageRun = await previewed();
+    const taken = ledger.deselectTarget(imageRun, 0, { checksum: ledger.computeChecksum(imageRun)! });
+    expect(taken.ok).toBe(true);
+    expect(ledger.chatTargetOf(imageRun, 0)?.name).toBe(image(11));
+    // A product run's target that its read named: the chat names it by that title.
+    const product7 = product(7);
+    const productRun = startedList({ seo_title: 'New' }, 'shopify');
+    expect(ledger.recordListPage(productRun, { page: 1, items: [{ key: product7, id: product7 }], bytes: 1, lastId: 7 })).toMatchObject({ ok: true });
+    expect(ledger.finishList(productRun, () => listReadContract(HOST, parseListSource(HOST, { form: 'shopify', after: { seo_title: 'New' } }, 'PATCH', scan)))).toBe('listed');
+    expect(ledger.resumePreview(productRun).ok).toBe(true);
+    expect(ledger.recordRead(productRun, 0, { before: { seo_title: 'Old' } }, null, undefined, 'Linen Shirt')).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed', halt_reason = NULL WHERE id = ?`).run(productRun);
+    const out = ledger.deselectTarget(productRun, 0, { checksum: ledger.computeChecksum(productRun)! });
+    if (!out.ok) throw new Error(out.reason);
+    expect(ledger.chatTargetOf(productRun, 0)).toMatchObject({ seq: 0, name: 'Linen Shirt', why: 'deselected' });
+  });
+
+  it('gives no count to the images of a product whose media go past the answer, and no title where the list gave none', async () => {
+    s.products.set(10, Array.from({ length: SHOPIFY_MEDIA_PER_PRODUCT + 1 }, (_, i) => ({ id: image(1000 + i), type: 'IMAGE' as const, alt: null })));
+    s.products.set(20, [{ id: image(21), type: 'IMAGE', alt: null }]);
+    s.titles = new Map([[10, 'Linen Shirt'], [20, 42]]);
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const rows = named(id).filter((r) => r.n !== null);
+    expect(rows[0]).toEqual({ key: image(1000), title: 'Linen Shirt', n: 1, of: null, parent: 10, shared: null });
+    expect(rows.at(-1)).toEqual({ key: image(21), title: null, n: 1, of: 1, parent: 20, shared: null });
+  });
+
+  it('marks an image the list shows at a second product on the same page, on its first row only', async () => {
+    fill(2);
+    s.products.get(20)!.push({ id: image(11), type: 'IMAGE', alt: 'A1' });
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(named(id).map((r) => [r.key, r.parent, r.shared])).toEqual([
+      [image(11), 10, 1], [image(12), 10, null], [image(21), 20, null], [image(22), 20, null],
+    ]);
+    expect(ledger.getPreview(id)[0]!.image).toEqual({ n: 1, of: 2, parent: 10, shared: true });
+    expect(ledger.getPreview(id)[1]!.image).toEqual({ n: 2, of: 2, parent: 10 });
+  });
+
+  it('marks an image the list shows again on a later page', async () => {
+    fill(SHOPIFY_MEDIA_LIST_PAGE_SIZE + 1);
+    s.products.get((SHOPIFY_MEDIA_LIST_PAGE_SIZE + 1) * 10)!.push({ id: image(11), type: 'IMAGE', alt: 'A1' });
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const rows = named(id);
+    expect(rows.filter((r) => r.shared === 1).map((r) => r.key)).toEqual([image(11)]);
+    expect(rows.filter((r) => r.key === image(11))).toHaveLength(1);
+  });
+
+  it('marks no image the list shows once', async () => {
+    fill(2);
+    const id = await previewed();
+    expect(named(id).map((r) => r.shared)).toEqual([null, null, null, null]);
+    expect(ledger.getPreview(id).every((t) => t.image !== undefined && t.image.shared === undefined)).toBe(true);
+  });
+
+  it('names the images the access log asks for by their place, for the keys asked only', async () => {
+    fill(2);
+    s.titles = new Map([[10, 'Linen Shirt']]);
+    const id = await previewed();
+    expect(Object.fromEntries(ledger.targetTitlesOf(id, new Set([image(12), image(21)])))).toEqual({ [image(12)]: 'Linen Shirt' });
+    expect(Object.fromEntries(ledger.targetImagesOf(id, new Set([image(12), image(21)])))).toEqual({
+      [image(12)]: { n: 2, of: 2, parent: 10 }, [image(21)]: { n: 1, of: 2, parent: 20 },
+    });
+    expect(ledger.targetImagesOf(id, new Set()).size).toBe(0);
+  });
+
+  it('says how many named titles no image\'s product holds, never which', async () => {
+    fill(2);
+    s.titles = new Map([[10, 'Linen Shirt'], [20, 'Wool Cap']]);
+    const id = await previewed();
+    const sentence = shopifyTitlesNotFoundSentence({ title: ['Linen Shirt', 'Gone Hat'] }, ledger.targetTitles(id, 5), 4, BULK_NOTICES.en);
+    expect(sentence).toBe(` ${BULK_NOTICES.en.titlesNotFound(1, 2)}`);
+    for (const t of ['Linen Shirt', 'Wool Cap', 'Gone Hat']) expect(sentence).not.toContain(t);
+  });
+
+  it('empties the place, the count, the product and the mark with the run, and an undo carries them over', async () => {
+    vi.stubEnv(FLAG, '1');
+    fill(1);
+    s.titles = new Map([[10, 'Linen Shirt']]);
+    s.products.set(20, [{ id: image(11), type: 'IMAGE', alt: 'A1' }]);
+    const id = await previewed();
+    ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 });
+    await runBulkEffect(id, 'bulk_apply', {
+      ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION }),
+      writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
+        return granted === null ? null : client(granted);
+      })),
+    });
+    const undo = ledger.planUndo(id);
+    if (!undo.ok) throw new Error(undo.reason);
+    expect(named(undo.status.id)).toEqual([{ key: image(11), title: 'Linen Shirt', n: 1, of: 2, parent: 10, shared: 1 }]);
+    expect(ledger.getPreview(undo.status.id)[0]!.image).toEqual({ n: 1, of: 2, parent: 10, shared: true });
+    expect(ledger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000)).toBeGreaterThan(0);
+    for (const run of [id, undo.status.id]) {
+      expect(named(run).every((r) => r.title === null && r.n === null && r.of === null && r.parent === null && r.shared === null), run).toBe(true);
+    }
+  });
+
+  // The title the list answered is for the owner's page only. A unique one never shows in
+  // what a model reads (the preview's summaries, the status the tool answers, the target the owner
+  // takes to a chat: `chatTargetOf` and the context it loads), what the approval's checksum is
+  // computed over, or what is sent to the store. The image form takes no judge (refused at the plan),
+  // so no judge text can hold it either.
+  it('never carries the list\'s title into a summary, the status, a chat on a target, the checksum or the write', async () => {
+    vi.stubEnv(FLAG, '1');
+    const CANARY = 'CANARY-IMAGE-TARGET-TITLE';
+    fill(1);
+    s.titles = new Map([[10, CANARY]]);
+    const id = startedList();
+    const outcomes: unknown[] = [];
+    outcomes.push(await runBulkPreview(id, deps()));
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    outcomes.push(await runBulkPreview(id, deps()));
+    outcomes.push(await runBulkPreview(id, deps({ notices: BULK_NOTICES.de })));
+    expect(named(id).map((r) => r.title)).toEqual([CANARY, CANARY]);
+    const agent = { toolContext: { bulkLedger: ledger }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+    const told = [
+      ...outcomes.map((o) => JSON.stringify(o)),
+      JSON.stringify(ledger.getStatus(id)),
+      await bulkStatusTool.handler({ run_id: id }, agent),
+      await bulkStatusTool.handler({}, agent),
+    ];
+    for (const text of told) expect(text).not.toContain(CANARY);
+    // The checksum does not move when the stored title does: the title is not part of it.
+    const checksum = ledger.computeChecksum(id)!;
+    engineDb.getDb().prepare('UPDATE bulk_targets SET target_title = ? WHERE run_id = ?').run(engineDb.enc('Another Title'), id);
+    expect(ledger.computeChecksum(id)).toBe(checksum);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET target_title = ? WHERE run_id = ?').run(engineDb.enc(CANARY), id);
+    // The owner takes the second image out and to a chat: it is named there by its key, never by the
+    // product title its list stored.
+    const taken = ledger.deselectTarget(id, 1, { checksum });
+    if (!taken.ok) throw new Error(taken.reason);
+    expect(ledger.chatTargetOf(id, 1)).toMatchObject({ seq: 1, name: image(12), why: 'deselected' });
+    const loaded = resolveChatContext(null, { kind: 'bulk-target', runId: id, seq: 1 }, null, { threadId: 't', containment: null, threadStore: null, principal: OWNER_PRINCIPAL }, null, ledger)!;
+    expect(loaded).toContain(image(12));
+    expect(loaded).not.toContain(CANARY);
+    expect(ledger.approve(id, { checksum: taken.checksum, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    const applied = await runBulkEffect(id, 'bulk_apply', {
+      ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION }),
+      writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
+        return granted === null ? null : client(granted);
+      })),
+    });
+    expect(s.requests.some((r) => r.query.startsWith('mutation'))).toBe(true);
+    for (const r of s.requests) expect(JSON.stringify(r)).not.toContain(CANARY);
+    expect(JSON.stringify(applied)).not.toContain(CANARY);
+    expect(JSON.stringify(ledger.shopifyApplyOf(id))).not.toContain(CANARY);
   });
 });
 

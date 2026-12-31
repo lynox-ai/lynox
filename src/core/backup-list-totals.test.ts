@@ -39,7 +39,7 @@ afterEach(() => {
 
 const manager = (): BackupManager => new BackupManager(data, { backupDir, retentionDays: 30, encrypt: false }, null);
 
-/** A backup folder with a hand-written manifest, as an older engine or a changed file leaves it. */
+/** A backup folder with a hand-written manifest, as an older engine or a changed file leaves it; `id` carries a backup's folder name. */
 function writeManifest(id: string, files: unknown): void {
   mkdirSync(join(backupDir, id), { recursive: true });
   writeFileSync(join(backupDir, id, 'manifest.json'), JSON.stringify({
@@ -61,16 +61,16 @@ describe('the backup list totals', () => {
   });
 
   it('counts every entry and sums only usable sizes', () => {
-    writeManifest('b-odd', [{ path: 'a', size_bytes: 5 }, { path: 'b', size_bytes: '7' }, { path: 'c' }, { path: 'd', size_bytes: -3 }, null, { path: 'e', size_bytes: 2 }]);
+    writeManifest('2026-10-28T08000001Z', [{ path: 'a', size_bytes: 5 }, { path: 'b', size_bytes: '7' }, { path: 'c' }, { path: 'd', size_bytes: -3 }, null, { path: 'e', size_bytes: 2 }]);
     const [entry] = manager().listBackups();
     expect(entry?.file_count).toBe(6);
     expect(entry?.total_bytes).toBe(7);
   });
 
   it('skips a size that is not finite', () => {
-    mkdirSync(join(backupDir, 'b-inf'), { recursive: true });
+    mkdirSync(join(backupDir, '2026-10-28T08000002Z'), { recursive: true });
     // JSON has no Infinity, but `1e999` parses to it.
-    writeFileSync(join(backupDir, 'b-inf', 'manifest.json'),
+    writeFileSync(join(backupDir, '2026-10-28T08000002Z', 'manifest.json'),
       `{"version":"2.17.0","created_at":"2026-10-28T08:00:00.000Z","lynox_dir":"x","encrypted":false,"checksum":"c","files":[{"path":"a","size_bytes":1e999},{"path":"b","size_bytes":4}]}`);
     const [entry] = manager().listBackups();
     expect(entry?.file_count).toBe(2);
@@ -78,8 +78,8 @@ describe('the backup list totals', () => {
   });
 
   it('overwrites totals that the manifest itself carries', () => {
-    mkdirSync(join(backupDir, 'b-own'), { recursive: true });
-    writeFileSync(join(backupDir, 'b-own', 'manifest.json'), JSON.stringify({
+    mkdirSync(join(backupDir, '2026-10-28T08000003Z'), { recursive: true });
+    writeFileSync(join(backupDir, '2026-10-28T08000003Z', 'manifest.json'), JSON.stringify({
       version: '2.17.0', created_at: '2026-10-28T08:00:00.000Z', lynox_dir: data, encrypted: false, checksum: 'c',
       files: [{ path: 'a', size_bytes: 4 }], file_count: 999, total_bytes: 999,
     }));
@@ -89,9 +89,9 @@ describe('the backup list totals', () => {
   });
 
   it('gives 0 and 0 for a manifest whose files are not a list, and still lists it', () => {
-    writeManifest('b-none', { not: 'a list' });
+    writeManifest('2026-10-28T08000004Z', { not: 'a list' });
     const list = manager().listBackups();
-    expect(list.map(b => b.backup_id)).toEqual(['b-none']);
+    expect(list.map(b => b.backup_id)).toEqual(['2026-10-28T08000004Z']);
     expect(list[0]?.file_count).toBe(0);
     expect(list[0]?.total_bytes).toBe(0);
   });

@@ -73,7 +73,7 @@ The tiers are provider-agnostic capability bands (`fast` = cheapest/quickest, `b
 }
 ```
 
-lynox tracks token usage per session, day, and month. Defaults shown above are the engine's built-in ceilings; lower them in `config.json` if you want a tighter budget. When a limit is reached, it pauses and asks before continuing.
+lynox tracks token usage per session, day, and month. Defaults shown above are the engine's built-in ceilings; lower them in `config.json` if you want a tighter budget. When a limit is reached, a chat pauses and asks before continuing. A scheduled run finishes the step that is running, then stops, so the cost can end up slightly above the limit.
 
 ### Web Search
 
@@ -142,8 +142,8 @@ When enabled, a file write is **backed up and then applied at once** — it is n
 }
 ```
 
-`backup_schedule` is **accepted and ignored** — it used to stand in this example beside the keys that
-work, with no hint that nothing reads it. A self-hosted instance has no schedule for backups today.
+`backup_schedule` is **accepted and ignored**: nothing reads it. A self-hosted instance sets its
+backup schedule under Settings → Backups instead.
 
 See [Backups](/features/backup/) for details.
 

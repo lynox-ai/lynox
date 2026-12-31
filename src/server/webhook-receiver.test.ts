@@ -11,6 +11,7 @@ import { ConnectionStore } from '../core/connection-store.js';
 import { InboundEventStore } from '../core/inbound-events.js';
 import { MANDATE_TAG_PREFIX } from '../core/request-principal.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
+import { WebhookDeliveryCounts, windowStartOf } from '../core/webhook-alarm.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, WebhookReceiver, isCanonicalRequestPath, redactWebhookPath, webhookRouteToken } from './webhook-receiver.js';
 
 /**
@@ -33,6 +34,9 @@ let receiver: WebhookReceiver;
 let server: Server;
 let base: string;
 let secretValue: string | null;
+let counts: WebhookDeliveryCounts;
+/** The alarm's clock: one fixed hour, so a test's deliveries share one window. */
+const ALARM_NOW = Date.parse('2026-12-28T10:30:00.000Z');
 
 function shopifyConnection(id: string, shop = SHOP): void {
   new ConnectionStore(engine).upsert({
@@ -135,11 +139,13 @@ beforeEach(async () => {
     configJson: JSON.stringify({ base_url: `https://${SHOP_HOST}/admin/api/2025-10`, auth: { type: 'oauth2', oauth: { preset_id: 'bexio' } } }),
     vaultKeys: [], status: 'active',
   });
+  counts = new WebhookDeliveryCounts(engine, () => ALARM_NOW);
   receiver = new WebhookReceiver({
     findReceiver: (hash) => triggers.findWebhookReceiver(hash),
     connection: (id) => connections.get(id),
     secret: (name) => (name === 'SHOPIFY_CLIENT_SECRET' ? secretValue : null),
     ledger,
+    count: (id, outcome) => { counts.count(id, outcome); },
   }, { maxBodyBytes: MAX_BODY, failureLimit: FAILURE_LIMIT });
   server = createServer((req, res) => {
     const token = webhookRouteToken(new URL(req.url ?? '/', 'http://localhost').pathname);
@@ -541,5 +547,80 @@ describe('the mapped values', () => {
     const token = webhookTrigger('t1', { spec: { verifier: 'shopify-hmac', mapping: { 'not-a-name': '/a' } } });
     expect((await deliver(token, '{"a":1}')).status).toBe(401);
     expect(ledger.count()).toBe(0);
+  });
+});
+
+describe('a trigger in a refusing state', () => {
+  // The token is valid, the trigger is switched on and its connection is there: only the state
+  // refuses. A trigger whose connection row is gone is refused by the missing connection anyway,
+  // so the state is tested where nothing else would refuse.
+  it.each(['connection_removed', 'removed_by_provider'])('refuses a signed delivery when it is %s', async (state) => {
+    const token = webhookTrigger('t-state', { spec: { verifier: 'shopify-hmac', topic: 'products/create', subscription_id: 'gid://shopify/WebhookSubscription/7', state } });
+    const res = await deliver(token, '{"id":1}');
+    expect(res.status).toBe(401);
+    expect(ledger.countWaiting('t-state')).toBe(0);
+  });
+
+  it('accepts the same delivery once the state is gone', async () => {
+    const token = webhookTrigger('t-state', { spec: { verifier: 'shopify-hmac', topic: 'products/create', subscription_id: 'gid://shopify/WebhookSubscription/7' } });
+    expect((await deliver(token, '{"id":1}')).status).toBe(200);
+  });
+
+  it('refuses a state this engine does not know, as a spec it cannot read', async () => {
+    const token = webhookTrigger('t-state', { spec: { verifier: 'shopify-hmac', state: 'paused_somehow' } });
+    expect((await deliver(token, '{"id":1}')).status).toBe(401);
+  });
+
+  it('a valid token of a trigger whose connection was removed is refused', async () => {
+    const token = webhookTrigger('t-gone', { spec: { verifier: 'shopify-hmac', topic: 'products/create' } });
+    expect((await deliver(token, '{"id":2}')).status).toBe(200);
+    // The removal path as the store runs it: the state is set in the removal's transaction.
+    new ConnectionStore(engine).removeApiWithRecord('shop-a', 'closing', new Date());
+    expect((await deliver(token, '{"id":3}')).status).toBe(401);
+    const webhook = (JSON.parse((engine.getDb().prepare('SELECT condition_json FROM triggers WHERE id = ?').get('t-gone') as { condition_json: string }).condition_json) as { webhook: { state?: string } }).webhook;
+    expect(webhook.state).toBe('connection_removed');
+  });
+});
+
+describe('the alarm counts', () => {
+  const at = windowStartOf(ALARM_NOW);
+
+  it('counts a failed verification, a verified new delivery and a verified duplicate apart', async () => {
+    const token = webhookTrigger('t-count');
+    expect((await deliver(token, '{"id":10}', { 'x-shopify-hmac-sha256': sign('{"id":10}', 'another-secret') })).status).toBe(401);
+    expect((await deliver(token, '{"id":11}')).status).toBe(200);
+    expect((await deliver(token, '{"id":11}')).status).toBe(200);
+    expect(counts.window('t-count', at)).toMatchObject({ failures: 1, successes: 1, duplicates: 1 });
+  });
+
+  it('counts no failure for a body announced over the limit or one over the limit without a length: no signature failed', async () => {
+    const token = webhookTrigger('t-big');
+    expect(await answerWithoutBody(`/api/webhooks/${token}`, MAX_BODY + 1)).toMatch(/^HTTP\/1\.1 401/);
+    const big = 'x'.repeat(MAX_BODY + 1);
+    const stream = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(big)); c.close(); } });
+    const res = await fetch(`${base}/api/webhooks/${token}`, {
+      method: 'POST', headers: { 'x-shopify-hmac-sha256': sign(big), 'x-shopify-shop-domain': SHOP_HOST }, body: stream, duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
+    expect(res.status).toBe(401);
+    expect(counts.window('t-big', at)?.failures ?? 0).toBe(0);
+  });
+
+  it('counts a delivery the missing app secret made impossible to verify as a failure', async () => {
+    const token = webhookTrigger('t-nosecret');
+    secretValue = null;
+    expect((await deliver(token, '{"id":13}')).status).toBe(401);
+    expect(counts.window('t-nosecret', at)).toMatchObject({ failures: 1, successes: 0 });
+  });
+
+  it('counts nothing for a trigger whose connection was removed: that refusal is no failed signature', async () => {
+    const token = webhookTrigger('t-removed', { spec: { verifier: 'shopify-hmac', state: 'connection_removed' } });
+    expect((await deliver(token, '{"id":14}')).status).toBe(401);
+    expect(counts.window('t-removed', at)).toBeUndefined();
+  });
+
+  it('counts nothing for a token no trigger has', async () => {
+    const { token } = mintRouteToken();
+    expect((await deliver(token, '{"id":12}')).status).toBe(401);
+    expect(engine.getDb().prepare('SELECT COUNT(*) AS n FROM webhook_delivery_windows').get()).toEqual({ n: 0 });
   });
 });

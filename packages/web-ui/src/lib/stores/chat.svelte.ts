@@ -31,7 +31,7 @@ import { addToast } from './toast.svelte.js';
 import { privateToggleFailure, privateToggleNoAnswer, privateToggleOutcomeUnknown } from './private-toggle.js';
 import { containedPrefill } from './contained-way-out.js';
 import { closedCodeOf, closedDraftAllowed, closedSentenceKey, draftOfAnswer, isConsentCard, type ClosedCode } from './closed-question.js';
-import { CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, consentTakesText } from '../contract/prompt.js';
+import { CONSENT_DOOR_UNSAVED, CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, consentTakesText, isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 import { isMandateSession, isViewerKnown, loadSettingsViewer } from './settings-viewer.svelte.js';
 import { suppressSessionExpiredBanner } from './session.svelte.js';
 import { selectPendingPromptHead } from '../utils/pipeline-status.js';
@@ -95,9 +95,19 @@ export interface ChatMessage {
 	/** The context this turn was opened with (an approval's "change in chat", a run's "fix"): a
 	 *  send of it again carries it too. Client-only: a chat loaded from the server carries none. */
 	context?: RunOptions['context'];
+	/** The name of the bulk target this turn was opened on, for the line over it (U-843). Client-only
+	 *  and on screen only: never sent, not saved on the device (`writePersistedRoot`) and not in the
+	 *  JSON export. */
+	reference?: string;
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
+	/** Whether a document in this message may show in a frame, as the answer of the engine that
+	 *  delivered the message said (`frames` of the messages read or the run's `done`): `ok` yes,
+	 *  `contained` and `code` no. `reload`: its stream ended without that answer. Absent: no such
+	 *  answer delivered it (the device's copy, a stream still going), so no frame either. Never
+	 *  saved on the device (`writePersistedRoot`): only the answer that delivered it may say so. */
+	frames?: MessageFrames;
 	toolCalls?: ToolCallInfo[];
 	/** Ordered blocks for interleaved rendering (text ↔ tool calls) */
 	blocks?: ContentBlock[];
@@ -224,6 +234,9 @@ export interface PromptSegment {
 	/** Shown on the instance only: a block the engine set in a code fence (`onBoxBlock`). The card
 	 *  shows it as one code block, the fence itself unseen (`splitPromptHead`). */
 	onBoxOnly?: true;
+	/** Part of a sentence the engine says the folded line of the answered question must keep
+	 *  (`answeredLine`). */
+	shortLine?: true;
 }
 
 /**
@@ -241,7 +254,8 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 		const kind = (item as Record<string, unknown>)['kind'];
 		const text = (item as Record<string, unknown>)['text'];
 		if ((kind !== 'frame' && kind !== 'value') || typeof text !== 'string') return undefined;
-		out.push((item as Record<string, unknown>)['onBoxOnly'] === true ? { kind, text, onBoxOnly: true } : { kind, text });
+		const rec = item as Record<string, unknown>;
+		out.push({ kind, text, ...(rec['onBoxOnly'] === true ? { onBoxOnly: true as const } : {}), ...(rec['shortLine'] === true ? { shortLine: true as const } : {}) });
 	}
 	return out;
 }
@@ -274,6 +288,9 @@ export interface PermissionPrompt {
 	 *  other words in it, also after a reload or a switch of the page's language. Absent (an
 	 *  older engine, a question that is no confirmation): the page's language. */
 	consentLanguage?: Locale;
+	/** For a door question (`guard-door`): the plugin door on its shop its second yes treats like
+	 *  other writes, as the engine read it. Without it the card offers no such yes. */
+	consentDoor?: ConsentDoor;
 }
 
 /** Question descriptor inside a multi-question tabs prompt. Mirrors the
@@ -404,9 +421,21 @@ function loadPersistedQueue(threadId: string): QueuedMessage[] {
 	}));
 }
 
+/** What the engine said of a message's documents, and `reload` for a stream that ended without it. */
+export type MessageFrames = 'ok' | 'contained' | 'code' | 'reload';
+
+/** The `frames` of an answer of the engine: one of its three values, else none. */
+function readFrames(value: unknown): 'ok' | 'contained' | 'code' | undefined {
+	return value === 'ok' || value === 'contained' || value === 'code' ? value : undefined;
+}
+
 function writePersistedRoot(root: PersistedChat): void {
 	if (typeof localStorage === 'undefined') return;
-	try { localStorage.setItem('lynox-chat', JSON.stringify(root)); }
+	try {
+		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
+		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, frames: _frames, ...rest }) => rest)(m) : m)) : list]));
+		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
+	}
 	catch { /* quota exceeded */ }
 }
 
@@ -1144,11 +1173,16 @@ export interface RunOptions {
 	 * a fresh chat referencing the object(s) being worked on. The server resolves
 	 * the ref into a context preamble it prepends to this first message, so the
 	 * agent has the object(s) loaded without the user pasting them. Kind
-	 * 'approval' is a queued mail the owner moved to chat to change it.
+	 * 'approval' is a queued mail the owner moved to chat to change it; kind 'bulk-target' is one
+	 * target of a bulk run — a target without enough data, one the owner took out, or one with claims without a source — taken to chat from the run's page.
 	 */
 	context?:
 		| { kind: 'workflow' | 'run' | 'mail' | 'approval'; id: string }
-		| { kind: 'mail-batch'; ids: string[] };
+		| { kind: 'mail-batch'; ids: string[] }
+		| { kind: 'bulk-target'; runId: string; seq: number };
+	/** The name of the bulk target the chat is opened on, shown over the message (U-843). Client-only,
+	 *  never sent: the server loads the target itself. */
+	reference?: string;
 	/** The text is what the user typed or dictated in the composer. Client-only, never sent:
 	 *  it marks the message `typed` (see `ChatMessage.typed`). */
 	typed?: boolean;
@@ -1196,7 +1230,7 @@ export async function sendMessage(task: string, displayText?: string | FileAttac
 		const fileNames = files?.map((f) => f.name).join(', ');
 		const id = newQueueId();
 		const turnKey = runOptions?.turnKey ?? newTurnKey();
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
 		messageQueue.push({ id, task, files, ...(runOptions ? { runOptions } : {}), turnKey });
 		// The message a closed question's sentence asked for is sent; the sentence goes with it.
 		if (chatError !== null && chatError === closedReplySentence) chatError = null;
@@ -1786,7 +1820,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			console.error('[chat] a run failed after its stream began', err);
 			return;
 		}
-		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError);
+		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError, runOptions?.reference);
 	} finally {
 		if (turn.epoch !== -1) _liveTurnEpochs.delete(turn.epoch);
 	}
@@ -1799,7 +1833,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * whether a turn is still running (`askBeforeResend`). A session the server refused and a thread
  * it reports deleted are answers: no run started, and the message is failed only.
  */
-function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
+function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false, reference?: string): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
 	// or, for a turn that failed before adding one, the list is the one it started in.
 	let ownMsg = turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : null;
@@ -1830,7 +1864,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			// It failed before the message was added, or the thread's saved copy predates it: add it,
 			// so the user's text is not lost.
 			const fileNames = files?.map((f) => f.name).join(', ');
-			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), ...(reference !== undefined ? { reference } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 			userMsg = messages[messages.length - 1];
 		}
 		if (userMsg) {
@@ -2045,7 +2079,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 		msg.stoppedByUser = false;
 		// A typed message sent again is still the user's own words. It is the same message, so it
 		// goes with its key.
-		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) });
+		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), ...(msg.reference !== undefined ? { reference: msg.reference } : {}), turnKey: turnKeyOf(msg) });
 		return;
 	}
 	// The message on screen is the one sent again, not a copy added under it: it goes out as a
@@ -2068,7 +2102,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	msg.queueId = id;
 	// A typed message sent again is still the user's own words, also if the run cannot find it
 	// by its id (the list was replaced meanwhile) and adds it anew.
-	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) }, id);
+	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), ...(msg.reference !== undefined ? { reference: msg.reference } : {}), turnKey: turnKeyOf(msg) }, id);
 	// A turn that stopped before its run took the message (offline, a signed-out session) leaves
 	// it queued with an id no queue holds: nothing would ever send it. It is failed again, so the
 	// tap and the reconnect can.
@@ -2256,7 +2290,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	} else {
 		const fileNames = files?.map((f) => f.name).join(', ');
 		// A message sent again as a new bubble keeps its key; a new message gets its own.
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 		userMsgIdx = messages.length - 1;
 	}
 	turn.userMsg = messages[userMsgIdx] ?? null;
@@ -2361,6 +2395,31 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			});
 			lastStatus = answer.status;
 			return answer;
+		} catch (err) {
+			if (own.signal.aborted) throw new RunSendTimeoutError();
+			throw err;
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+	/** The same message sent again while it waits: after its key's wait, and in the busy poll. Bound
+	 *  like the sends above: no headers in `headersMs` and it fails as one without an answer
+	 *  (RunSendTimeoutError). `stop` is the wait's own controller: a cut of it, before the headers or
+	 *  while the answer is read, cuts this send too. Both callers read `stop` in their own catch
+	 *  before this error, so a stop ends the turn as stopped. */
+	const sendAgain = async (stop: AbortSignal): Promise<Response> => {
+		const own = new AbortController();
+		if (stop.aborted) own.abort();
+		else stop.addEventListener('abort', () => own.abort(), { once: true });
+		// run-group-starter: the bound on one send's wait for the headers of its answer.
+		const timer = setTimeout(() => own.abort(), headersMs);
+		try {
+			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+				signal: own.signal,
+			});
 		} catch (err) {
 			if (own.signal.aborted) throw new RunSendTimeoutError();
 			throw err;
@@ -2584,12 +2643,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch));
 					return true;
 				}
-				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify(payload),
-					signal: controller.signal,
-				});
+				res = await sendAgain(controller.signal);
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
 				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch)); return true; }
@@ -2759,12 +2813,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				try {
-					res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify(payload),
-						signal,
-					});
+					res = await sendAgain(signal);
 				} catch (err) {
 					if (signal.aborted) { bailedOut = true; break; }
 					throw err;
@@ -3229,7 +3278,7 @@ function syncSpawnContext(msg: ChatMessage): void {
 		spawnRunning: children.filter((c) => c.status === 'running').map((c) => c.name),
 		spawnDone: children
 			.filter((c) => c.status !== 'running')
-			.map((c) => ({ name: c.name, ok: c.status === 'done', elapsedS: c.elapsedS ?? 0 })),
+			.map((c) => ({ name: c.name, ok: c.status === 'done', refused: c.status === 'refused', elapsedS: c.elapsedS ?? 0 })),
 		spawnLastTool: lastTool,
 		spawnElapsedS: Math.max(0, ...Object.values(msg.spawns ?? {}).map((sp) => sp.elapsedS)),
 	});
@@ -3284,6 +3333,9 @@ export async function drainLateFollowUps(
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
+/** The events that add to what a message shows. */
+const FRAME_CONTENT_EVENTS: ReadonlySet<string> = new Set(['text', 'thinking', 'thinking_done', 'tool_call', 'tool_progress', 'tool_result', 'turn_end', 'error', 'warning', 'prompt', 'prompt_tabs', 'secret_prompt', 'pipeline_start', 'pipeline_progress']);
+
 function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
@@ -3291,6 +3343,10 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 	lastEventAt = Date.now();
 	const msg = messages[idx];
 	if (!msg) return;
+	// An answer of the engine that said this message's documents may show in a frame covered the
+	// text it delivered, not what a run adds to it later (a read loop that writes on into the
+	// copy a read of the thread delivered): only the run's own `done` says it again.
+	if (msg.frames !== undefined && FRAME_CONTENT_EVENTS.has(type)) msg.frames = undefined;
 
 	// Diagnostics TTFB: stamp the first streamed content event of the run.
 	// One-shot (clears runStartAt) so later deltas don't overwrite it.
@@ -3538,6 +3594,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
+				...consentDoorOf(data),
 			};
 			break;
 		case 'prompt_tabs': {
@@ -3821,6 +3878,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// it, counted by the engine from the run's stored calls.
 			const merged = mergeDoneUsage(msg.usage, data['usage']);
 			if (merged) msg.usage = merged;
+			// Read by the engine after the run's text: whether its documents may show in a frame.
+			const frames = readFrames(data['frames']);
+			if (frames !== undefined) msg.frames = frames;
 			// Silent-turn guard (2026-05-29): a run that the engine
 			// fail-closes BEFORE the LLM (stale managed-credit status, budget
 			// reached, content-policy block) never streams a text/tool block —
@@ -3958,6 +4018,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
 			if (chip) addKnowledgeChips(msg, [chip]);
+			// A write queued for review in this turn waits here too: the line under the chat
+			// asks the server again rather than adding one, so the count stays the server's.
+			if (chip?.status === 'pending_review') void refreshThreadPendingCount();
 			break;
 		}
 		case 'allowed_target': {
@@ -4028,6 +4091,15 @@ async function reportReply(sid: string, outcome: ReplyOutcome, answer: string | 
 		await checkPendingPrompt();
 		const returned = answer !== null && composerDraft !== null && composerDraft(answer);
 		chatError = t(returned ? 'chat.mandate_key_input_returned' : 'chat.mandate_key_input');
+		chatErrorDetail = null;
+		return;
+	}
+	if (outcome === 'door_unsaved' || outcome === 'door_owner_only') {
+		// Nothing was answered: the door question comes back to be answered again.
+		if (sessionId !== sid) return;
+		await checkPendingPrompt();
+		if (sessionId !== sid) return;
+		chatError = t(outcome === 'door_unsaved' ? 'chat.allow_door_unsaved' : 'chat.allow_door_owner_only');
 		chatErrorDetail = null;
 		return;
 	}
@@ -4103,7 +4175,13 @@ export async function postTabProgress(promptId: string, partial: (string | null)
  *  every other final word except `id_required`: the answer went without the question's id
  *  (409 `prompt_id_required`), so nothing was answered; `consent_unrecognised` when the answer
  *  resolved an engine confirmation but was none of its keys, so the gate refused. */
-type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | { readonly closed: ClosedCode | null };
+type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | 'door_unsaved' | 'door_owner_only' | { readonly closed: ClosedCode | null };
+
+/** The door a door question names, from a prompt event or `/pending-prompt`; nothing for any other. */
+function consentDoorOf(data: Record<string, unknown>): { consentDoor?: ConsentDoor } {
+	const door = data['consentDoor'];
+	return data['consent'] === 'guard-door' && isConsentDoor(door) ? { consentDoor: { host: door.host, door: door.door, name: door.name } } : {};
+}
 
 /** POST a reply with a single retry on a network error or 5xx. The server is idempotent for
  *  repeat promptIds (returns 200 with `idempotent: true`), so retrying is safe. Never rejects. */
@@ -4131,6 +4209,15 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 				let code: unknown;
 				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
 				if (code === 'prompt_id_required') return 'id_required';
+			}
+			// The yes that treats a door like other writes, not stored (or not taken from this page):
+			// nothing was answered, the question stays open. Not sent again on its own.
+			if (res.status === 503 || res.status === 403) {
+				let code: unknown;
+				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
+				if (code === CONSENT_DOOR_UNSAVED) return 'door_unsaved';
+				// This session can never give that yes: said as such, not as a save to retry.
+				if (code === 'owner_session_only') return 'door_owner_only';
 			}
 			// 5xx → retry once
 			if (res.status >= 500) {
@@ -4450,6 +4537,7 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
+				...consentDoorOf(data),
 			};
 			card = isConsentCard(pendingPermission.consent) ? 'decision' : 'question';
 		} else if (promptType === 'ask_secret') {
@@ -5077,6 +5165,8 @@ function signalRunEnded(): void {
  *  way to clear `isStreaming` but for the resets of a new or reopened chat. */
 function endStreaming(answer: ChatMessage | null = null): void {
 	isStreaming = false;
+	// A stream that ended without the engine's word on its documents: say so until the next read.
+	if (answer !== null && answer.frames === undefined) answer.frames = 'reload';
 	runEnded(answer);
 	signalRunEnded();
 }
@@ -5212,7 +5302,8 @@ export function exportAsMarkdown(): string {
 }
 
 export function exportAsJSON(): string {
-	return JSON.stringify({ exported: new Date().toISOString(), messages }, null, 2);
+	// A bulk target's name over its chat is on screen only (`ChatMessage.reference`): not in the file either.
+	return JSON.stringify({ exported: new Date().toISOString(), messages: messages.map(({ reference: _shown, ...m }) => m) }, null, 2);
 }
 
 export function downloadExport(format: 'md' | 'json'): void {
@@ -5304,19 +5395,26 @@ export function getThreadPendingCount(): number {
 	return threadPending;
 }
 
+/** Numbers each count request; only the latest one may set the count. */
+let threadPendingAsked = 0;
+
 export async function refreshThreadPendingCount(): Promise<void> {
 	const sid = sessionId;
-	if (!sid) { threadPending = 0; return; }
+	const asked = ++threadPendingAsked;
+	// Guarded against a stale response: the fetch below may resolve when the user is already
+	// in another conversation, or after a later request for this one has answered (two writes
+	// queued in one turn ask twice). Either older answer is the wrong thing to show.
+	const set = (n: number): void => { if (asked === threadPendingAsked && sessionId === sid) threadPending = n; };
+	if (!sid) { set(0); return; }
+	// A request that fails leaves the count as it is. Opening a chat resets it before asking,
+	// so a failure there still shows nothing; during a turn it keeps the count the line had.
 	try {
 		const res = await fetch(`${getApiBase()}/knowledge/queue/count?thread=${encodeURIComponent(sid)}`);
-		if (!res.ok) { threadPending = 0; return; }
+		if (!res.ok) return;
 		const body = (await res.json()) as { pendingCount?: number };
-		// Guarded against a stale response landing after a thread switch: the fetch above may
-		// resolve when the user is already elsewhere, and a count from the previous
-		// conversation is exactly the wrong thing to show.
-		if (sessionId === sid) threadPending = typeof body.pendingCount === 'number' ? body.pendingCount : 0;
+		set(typeof body.pendingCount === 'number' ? body.pendingCount : 0);
 	} catch {
-		threadPending = 0;
+		// Kept as it is; see above.
 	}
 }
 
@@ -5877,6 +5975,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 				activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 				threadMissing?: boolean;
 				allowedTargets?: Array<{ address: string; source: string }>;
+				frames?: unknown;
 			};
 			// Old/deleted thread (or a transient tenant-scope race): the server
 			// returns 200 + threadMissing instead of a 404 (which would land as
@@ -5900,6 +5999,9 @@ export async function resumeThread(threadId: string): Promise<void> {
 					if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
 					if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 					if (m.created_at) cm.createdAt = m.created_at;
+					// What the engine said of these messages, read after them; only this answer may.
+					const frames = readFrames(msgData.frames);
+					if (frames !== undefined) cm.frames = frames;
 					return cm;
 				}),
 			);
@@ -6096,6 +6198,7 @@ export async function reconcileThread(): Promise<void> {
 			messages: ServerRenderedMessage[];
 			activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 			threadMissing?: boolean;
+			frames?: unknown;
 		};
 		// Missing/old thread returns 200 + threadMissing — never overwrite the
 		// local snapshot with the empty server transcript.
@@ -6113,6 +6216,9 @@ export async function reconcileThread(): Promise<void> {
 				if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
 				if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 				if (m.created_at) cm.createdAt = m.created_at;
+				// What the engine said of these messages, read after them; only this answer may.
+				const frames = readFrames(data.frames);
+				if (frames !== undefined) cm.frames = frames;
 				return cm;
 			}),
 		);
