@@ -56,3 +56,21 @@ describe('what the page says about a chat that only reads', () => {
 		}
 	});
 });
+
+describe('the chat page shows these texts', () => {
+	// The page has no component test for its composer; the three places it takes the texts from
+	// are read from its source, so a call that drops `keeps` or the notice keys fails here.
+	const view = readFileSync(fileURLToPath(new URL('../components/ChatView.svelte', import.meta.url)), 'utf-8');
+
+	it('reads the config into the view and builds the notice from it', () => {
+		expect(view).toContain('keep(readContainedView(r.ok, r.ok ? await r.json() : null));');
+		expect(view).toContain('const containedNotice = $derived(containedNoticeKeys(containedView));');
+	});
+
+	it('takes the bar and the notice from the view, not from fixed keys', () => {
+		expect(view).toContain("containedTextKeys('bar', threadContainedUnknown, containedView.keeps)");
+		expect(view).toContain("{t(containedNotice.title)}</strong> {containedNotice.body.map((k) => t(k)).join(' ')}");
+		expect(view).not.toContain("t('contained.notice_title')");
+		expect(view).not.toContain("t('contained.notice_body')");
+	});
+});

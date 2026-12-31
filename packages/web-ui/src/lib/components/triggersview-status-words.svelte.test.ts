@@ -122,6 +122,17 @@ describe('a run that refused a read', () => {
 		}
 	});
 
+	it('says the page was not read to someone the owner let in, who gets the cause without its hosts', async () => {
+		viewer = 'mandate';
+		rows = [
+			{ ...RUN, id: 'm-only', title: 'MOnly', blocked_reason: { kind: 'read_refused', only: true } },
+			{ ...RUN, id: 'm-also', title: 'MAlso', blocked_reason: { kind: 'read_refused' } },
+		];
+		await render('en');
+		expect(spanOf('MOnly')?.dataset['runShown']).toBe('page_not_read');
+		expect(spanOf('MAlso')?.dataset['runShown']).toBe('failed');
+	});
+
 	it('does not change a run that did not fail', async () => {
 		rows = [{ ...RUN, id: 'ok', title: 'Ok', last_run_status: 'success', blocked_reason: { ...REFUSED, only: true } }];
 		await render('en');
@@ -166,7 +177,107 @@ describe('a run that refused a read', () => {
 			"'tasks.run_page_not_read': { de: 'Seite nicht gelesen', en: 'page not read' },",
 			"'triggers.run_cause.read_refused_only': { de: 'Zum Lesen war ein Ja nötig: {hosts}', en: 'Reading needed a yes: {hosts}' },",
 			"'triggers.run_cause.read_refused_way': { de: 'Soll die Seite gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.', en: 'If the page should be read, ask lynox in the chat, and lynox will ask you.' },",
+			"'triggers.run_cause.read_refused_member': { de: 'Beim letzten Lauf wurde nicht alles gelesen, weil dafür ein Ja nötig war. Welche Seiten, sieht der Inhaber dieser Instanz.', en: 'At the last run, not everything was read, because it needed a yes. The owner of this instance sees which pages.' },",
+			"'triggers.run_cause.read_refused_only_member': { de: 'Zum Lesen war ein Ja nötig. Welche Seiten, sieht der Inhaber dieser Instanz.', en: 'Reading needed a yes. The owner of this instance sees which pages.' },",
 		]) expect(src).toContain(line);
+	});
+});
+
+describe('a run that held an overwrite', () => {
+	const RUN = { ...BASE, last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed' };
+	const HELD = { kind: 'overwrite_held', tables: ['products'], rows: 120 };
+	const line = (e: Element | undefined): string => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+	const spanOf = (id: string): HTMLElement | undefined => [...target.querySelectorAll<HTMLElement>('[data-run-status]')].find((e) => e.closest('[data-trigger-id], .group')?.textContent?.includes(id) === true);
+	const causeOf = (id: string): string => line([...target.querySelectorAll<HTMLElement>('[data-blocked-reason="overwrite_held"]')].find((e) => e.closest('.group')?.textContent?.includes(id) === true));
+
+	it.each(['en', 'de'] as const)('%s: says the rows were not written, in amber, only when the held overwrite alone kept the run from its work', async (locale) => {
+		rows = [
+			{ ...RUN, id: 'only', title: 'Only', blocked_reason: { ...HELD, only: true } },
+			{ ...RUN, id: 'also', title: 'Also', blocked_reason: HELD },
+		];
+		await render(locale);
+		expect(spanOf('Only')?.dataset['runShown']).toBe('rows_not_written');
+		expect(spanOf('Only')?.className).toBe('text-warning');
+		expect(spanOf('Also')?.dataset['runShown']).toBe('failed');
+	});
+
+	it.each([
+		['en', { only: true }, 'Writing needed a yes: the run would have overwritten at least 120 existing rows, in the table products.'],
+		['en', {}, 'Not written at the last run, because it needed a yes: the run would have overwritten at least 120 existing rows, in the table products.'],
+		['en', { rows: 1, tables: ['a', 'b'] }, 'Not written at the last run, because it needed a yes: the run would have overwritten at least 1 existing row, in the tables a b.'],
+		['de', { only: true, tables: ['products'], more: 3 }, 'Zum Schreiben war ein Ja nötig: Der Lauf hätte mindestens 120 bestehende Zeilen überschrieben, in den Tabellen products und 3 weiteren.'],
+		['de', { rows: 1 }, 'Beim letzten Lauf nicht geschrieben, weil dafür ein Ja nötig war: Der Lauf hätte mindestens 1 bestehende Zeile überschrieben, in der Tabelle products.'],
+	] as const)('%s %j: names the rows and tables in its sentence', async (locale, over, sentence) => {
+		rows = [{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, ...over } }];
+		await render(locale);
+		expect(causeOf('Held')).toBe(sentence);
+	});
+
+	it.each(['en', 'de'] as const)('%s: says nothing of a cause that names no table, rather than a sentence with a gap', async (locale) => {
+		rows = [{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, tables: [], more: 1 } }];
+		await render(locale);
+		expect(causeOf('Held')).toBe('');
+	});
+
+	it.each(['en', 'de'] as const)('%s: names the way through the chat to the owner, only where lynox would ask', async (locale) => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...HELD, only: true, asks: true } },
+			{ ...RUN, id: 'silent', title: 'Silent', blocked_reason: { ...HELD, only: true } },
+		];
+		await render(locale);
+		const ways = [...target.querySelectorAll<HTMLElement>('[data-overwrite-held-way]')];
+		expect(ways.map((e) => (e.textContent ?? '').trim())).toEqual([t('triggers.run_cause.overwrite_held_way')]);
+		expect(ways[0]?.closest('.group')?.textContent).toContain('Asks');
+	});
+
+	it.each([
+		['en', 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.'],
+		['de', 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.'],
+	] as const)('%s: says a spending limit also stopped the run, after the cause and before the way, only where it did', async (locale, sentence) => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'both', title: 'Both', blocked_reason: { ...HELD, asks: true, limitStopped: true } },
+			{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, asks: true } },
+		];
+		await render(locale);
+		const lines = [...target.querySelectorAll<HTMLElement>('[data-overwrite-held-limit-stopped]')];
+		expect(lines.map((e) => line(e))).toEqual([sentence]);
+		const card = lines[0]!.closest('.group')!;
+		expect(card.textContent).toContain('Both');
+		const cause = card.querySelector('[data-blocked-reason="overwrite_held"]')!;
+		const way = card.querySelector('[data-overwrite-held-way]')!;
+		expect(cause.compareDocumentPosition(lines[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(lines[0]!.compareDocumentPosition(way) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it('does not name the way to someone the owner let in', async () => {
+		viewer = 'mandate';
+		rows = [{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...HELD, only: true, asks: true } }];
+		await render('en');
+		expect(target.querySelectorAll('[data-overwrite-held-way]')).toHaveLength(0);
+	});
+
+	it('does not point to an error in the run under rows that were not written', async () => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'wf-only', title: 'WfOnly', effect: 'run_workflow', last_run_link: 'run-7', blocked_reason: { ...HELD, only: true } },
+			{ ...RUN, id: 'wf-also', title: 'WfAlso', effect: 'run_workflow', last_run_link: 'run-8', blocked_reason: HELD },
+		];
+		await render('en');
+		const links = [...target.querySelectorAll<HTMLElement>('[data-failed-run-link]')];
+		expect(links.map((e) => e.closest('.group')?.textContent?.includes('WfAlso'))).toEqual([true]);
+	});
+
+	it('words them as they are worded, in both languages', async () => {
+		const { readFileSync } = await import('node:fs');
+		const src = readFileSync(join(dirname(new URL(import.meta.url).pathname), '../i18n.svelte.ts'), 'utf8');
+		for (const l of [
+			"'tasks.run_rows_not_written': { de: 'Zeilen nicht geschrieben', en: 'rows not written' },",
+			"'triggers.run_cause.overwrite_held_more': { de: 'und {n} weiteren', en: 'and {n} more' },",
+			"'triggers.run_cause.overwrite_held_way': { de: 'Soll geschrieben werden, bitte lynox im Chat darum, dann fragt lynox dich vor dem Überschreiben.', en: 'If it should be written, ask lynox in the chat, and lynox will ask you before overwriting.' },",
+			"'triggers.run_cause.overwrite_held_limit_stopped': { de: 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.', en: 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.' },",
+		]) expect(src).toContain(l);
 	});
 });
 
@@ -225,5 +336,23 @@ describe('a next run whose time has passed', () => {
 		rows = [{ ...BASE, id: 'bad', title: 'Bad', next_run_at: 'not a date' }];
 		await render();
 		expect(target.querySelector<HTMLElement>('[data-next-run]')?.dataset['nextRun']).toBe('next');
+	});
+});
+
+describe('a workflow run a spending limit stopped', () => {
+	const STOP = { kind: 'limit_stop', limit: 'run', capUSD: 0.1205, spentUSD: 0.0035, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true };
+
+	it.each([
+		['en', 'stopped at the limit', 'Stopped after step 1 of 2: the next step would have gone over the limit per run of $0.12. Up to then the run cost less than $0.01. The result of step 1 is kept, lynox does not catch up on the other steps. You can change it under Settings → Limits, in the field “Per conversation or run”.'],
+		['de', 'am Limit angehalten', 'Nach Schritt 1 von 2 angehalten: Der nächste Schritt hätte die Grenze pro Lauf von $0.12 überschritten. Bis dahin hat der Lauf unter $0.01 gekostet. Das Ergebnis von Schritt 1 bleibt erhalten, die übrigen Schritte holt lynox nicht nach. Ändern lässt sie sich unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.'],
+	] as const)('%s: shows its own state in amber, with its word and its card', async (locale, word, card) => {
+		rows = [{ ...BASE, effect: 'run_workflow', id: 'p', title: 'Weekly report', last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'limit_stopped', blocked_reason: STOP }];
+		await render(locale);
+		const span = target.querySelector<HTMLElement>('[data-run-status="limit_stopped"]');
+		expect(span?.dataset['runShown']).toBe('limit_stopped');
+		expect(span?.className).toBe('text-warning');
+		expect((span?.textContent ?? '').replace(/\s+/g, ' ').trim()).toMatch(new RegExp(`· ${word}$`));
+		const reason = target.querySelector<HTMLElement>('[data-blocked-reason="limit_stop"]');
+		expect((reason?.textContent ?? '').trim()).toBe(card);
 	});
 });

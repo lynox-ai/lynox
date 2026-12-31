@@ -115,9 +115,17 @@ export interface TrailEvent {
    * The name of what a read or a refused read was about (a chat's title, a mail's subject, a
    * workflow's name, a contact, a file), resolved when the view is read, never stored in the row
    * (`nameReads`). Absent when the object is gone or the route names none: then the route's id is all.
-   * A bulk run's product read is named by the title its run stored for that product.
+   * A bulk run's product read is named by the title its run stored for that product; an image read
+   * of a Shopify image run by the title of its product its run's media list stored, with `image`.
    */
   readonly name?: string | undefined;
+  /**
+   * An image read of a Shopify image run: where the image sits among its product's images, as its
+   * run stored it (`targetImagesOf`), so the view names it in the target list's words:
+   * position, count where the list held all of them, and whether it hangs on other products too.
+   * Numbers only, resolved like `name`, never stored in the row.
+   */
+  readonly image?: TrailImage | undefined;
   /** The bulk run a `bulk:read` row belongs to, so its product can be named; absent on every other row. */
   readonly runId?: string | undefined;
 }
@@ -321,6 +329,8 @@ function planEndStatus(outcome: string | undefined): TrailStatus {
     case 'halted': return 'halted';
     // The spending cap or a check before the run kept it from starting: nothing of it ran.
     case 'not_run': return 'refused';
+    // A spending limit stopped it after some of its steps: it ended, it did not fail.
+    case 'limit_stopped': return 'ended';
     // `interrupted`, `unrecorded` (the end is known to have come, not how) and anything else.
     default: return 'interrupted';
   }
@@ -724,6 +734,13 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
   };
 }
 
+/** Where an image a bulk read was about sits ({@link TrailEvent.image}). */
+export interface TrailImage {
+  readonly n: number;
+  readonly of?: number | undefined;
+  readonly shared?: true | undefined;
+}
+
 /** What {@link nameReads} asks for a name; undefined when the store has no such object, or no store. */
 export interface TrailNames {
   /** An artifact's title. */
@@ -741,17 +758,20 @@ export interface TrailNames {
   mail(id: string): string | undefined;
   /** A workflow run, by its id or the start of it, with its full id and its name. */
   workflow(id: string): { readonly id: string; readonly name: string } | undefined;
-  /** The title a bulk run's read stored for one of its targets, by run id and target key. */
+  /** The title a bulk run's read stored for one of its targets, by run id and target key. For an
+   *  image target of a Shopify image run, the title of its product its run's media list stored. */
   bulkTarget?(runId: string, key: string): string | undefined;
+  /** Where an image target of a bulk run sits, by run id and target key; undefined for any other. */
+  bulkImage?(runId: string, key: string): TrailImage | undefined;
 }
 
 /**
  * The bulk reads whose target is named: a product's own read and the read of its metafields, both
- * of one product whose title the run stored. Their row is `POST <host><path> <form> <gid>`
- * (`graphqlRead`, bulk-external.ts); the list reads name no single product, and an image read's
- * target has no stored title.
+ * of one product whose title the run stored, and an image's read, by its product's title and its
+ * place as its run's media list stored them. Their row is `POST <host><path> <form> <gid>`
+ * (`graphqlRead`, bulk-external.ts); the list reads name no single product.
  */
-const NAMED_BULK_FORMS: ReadonlySet<string> = new Set(['shopify_product_read', 'shopify_metafield_read', 'shopify_metafield_value_read']);
+const NAMED_BULK_FORMS: ReadonlySet<string> = new Set(['shopify_product_read', 'shopify_metafield_read', 'shopify_metafield_value_read', 'shopify_media_read']);
 
 /**
  * The product key a bulk read's row names, or undefined for every other bulk read. A row whose
@@ -860,6 +880,20 @@ const decoded = (s: string): string | undefined => {
   try { return decodeURIComponent(s); } catch { return undefined; }
 };
 
+/** Where the image one bulk read was about sits, as plain numbers, or undefined for any other read. */
+function imageOf(action: string, target: string | null, names: TrailNames, runId?: string): TrailImage | undefined {
+  if (action !== BULK_READ || runId === undefined || target?.split(' ')[2] !== 'shopify_media_read') return undefined;
+  const key = bulkReadKey(target);
+  if (key === undefined) return undefined;
+  const got = names.bulkImage?.(runId, key);
+  if (got === undefined || !Number.isSafeInteger(got.n) || got.n < 1) return undefined;
+  return {
+    n: got.n,
+    ...(got.of !== undefined && Number.isSafeInteger(got.of) && got.of >= got.n ? { of: got.of } : {}),
+    ...(got.shared === true ? { shared: true as const } : {}),
+  };
+}
+
 /** The name of what one read was about, or undefined. */
 function nameOf(action: string, target: string | null, names: TrailNames, runId?: string): string | undefined {
   if (action === BULK_READ) {
@@ -912,12 +946,14 @@ export function nameReads(entries: readonly TrailEntry[], names: TrailNames): Tr
     mail: (id) => { try { return names.mail(id); } catch { return undefined; } },
     workflow: (id) => { try { return names.workflow(id); } catch { return undefined; } },
     bulkTarget: (runId, key) => { try { return names.bulkTarget?.(runId, key); } catch { return undefined; } },
+    bulkImage: (runId, key) => { try { return names.bulkImage?.(runId, key); } catch { return undefined; } },
     contact: (name) => { try { return names.contact?.(name) === true; } catch { return false; } },
   };
   const named = <E extends TrailStep | TrailEvent>(e: E): E => {
     if (e.kind !== 'event' || (e.phase !== 'read' && e.phase !== 'refused')) return e;
     const name = nameOf(e.action, e.target, safe, e.runId);
-    return name === undefined ? e : { ...e, name };
+    const image = imageOf(e.action, e.target, safe, e.runId);
+    return name === undefined && image === undefined ? e : { ...e, ...(name !== undefined ? { name } : {}), ...(image !== undefined ? { image } : {}) };
   };
   return entries.map((e) => (e.kind === 'plan' ? { ...e, entries: e.entries.map(named) } : e.kind === 'bulk' ? e : named(e)));
 }

@@ -10,7 +10,7 @@
  * `judgeSearchProbe` is pure: the caller runs the query and passes what came back.
  * `SearchProbeRunner` runs it on a timer and keeps the last verdict for the health body.
  */
-import { FallbackSearchProvider, hashQuery } from './search-provider.js';
+import { FallbackSearchProvider, hashQuery, NON_WEB_ENGINES, SearchDailyLimitError } from './search-provider.js';
 import type { SearchProvider, SearchResult, WebSearchEvent } from './search-provider.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { SearchProbeState } from '../../contract/http.js';
@@ -36,12 +36,6 @@ export const SEARCH_PROBE_EXPECTED_HOSTS: readonly string[] = ['stadt-zuerich.ch
 const PROVIDER_HOSTS: readonly string[] = [
   'google.com', 'bing.com', 'brave.com', 'search.brave.com', 'duckduckgo.com', 'qwant.com', 'mojeek.com', 'startpage.com',
 ];
-
-/**
- * Engines of the search sidecar that are not general web search: their hits say nothing about
- * whether web search still works. `<unattributed>` is a hit no engine was named for.
- */
-const NON_WEB_ENGINES: ReadonlySet<string> = new Set(['wikipedia', 'wikidata', 'currency', '<unattributed>']);
 
 /** Fewer general web engines with hits than this reads as a sidecar running on its last engine. */
 export const SEARCH_PROBE_MIN_WEB_ENGINES = 2;
@@ -201,6 +195,15 @@ export class SearchProbeRunner {
       const engines = v.webEngines === undefined ? '' : ` web_engines=${String(v.webEngines)} unresponsive=${String(observed.unresponsive.length)}`;
       log(`[lynox] search probe: ${v.status} provider=${this.deps.provider.name} results=${String(v.results)} matching=${String(v.matching)} empty_host=${String(v.emptyHost)}${engines}${v.reasons.length > 0 ? ` reasons=${v.reasons.join(',')}` : ''}`);
     } catch (err) {
+      // A spent daily bound on a shared key is not a failing backend: the probe sent nothing, and
+      // the monitor must not read the rest of the day as an outage. Only when the provider's last
+      // call that went out answered: failed calls spend the bound too, and a bound spent on a
+      // failing backend, or with no call seen since boot, stays degraded.
+      if (err instanceof SearchDailyLimitError && err.lastCallOk === true) {
+        this._state = 'limited';
+        log(`[lynox] search probe: limited provider=${this.deps.provider.name}`);
+        return this._state;
+      }
       this._state = 'degraded';
       log(`[lynox] search probe: degraded provider=${this.deps.provider.name} error=${err instanceof Error ? err.name : 'error'}`);
     } finally {

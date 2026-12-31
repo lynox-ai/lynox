@@ -1,5 +1,6 @@
 import type { LoadFailureSink } from './load-failed.js';
 import type { WayOut } from './stores/integrations/managed.svelte.js';
+import { containedLeftOutOf, stampedLeftOutOf, type ContainedLeftOut, type StampedLeftOut } from './backup-coverage.js';
 
 /**
  * The two backup keys this view actually controls, and the projection that
@@ -90,8 +91,12 @@ export async function fetchBackupConfig(apiBase: string, failed?: LoadFailureSin
  * `mismatch`: a signature is there and does not match, which is a stronger warning than none.
  */
 export type RestoreOutcome =
-	/** `skipped`: entries the restore did not write (archive paths); `backupPath`: the backup's folder on the server. */
-	| { kind: 'restored'; skipped: string[]; backupPath: string | null }
+	/**
+	 * `skipped`: entries the restore did not write (archive paths); `backupPath`: the backup's folder on the server;
+	 * `stampedLeftOut`: stamped data the restored backup left out, when its manifest says so;
+	 * `containedLeftOut`: contained content it left out, likewise.
+	 */
+	| { kind: 'restored'; skipped: string[]; backupPath: string | null; stampedLeftOut?: StampedLeftOut; containedLeftOut?: ContainedLeftOut }
 	| { kind: 'ask'; reason: string; mismatch: boolean }
 	/** Another restore is running on the engine (`restore_in_progress`): this one was not started. */
 	| { kind: 'running' }
@@ -111,16 +116,42 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
 		method: 'POST',
 		...(allowUnverified ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow_unverified: true }) } : {}),
 	});
-	const data = (await res.json()) as { success?: boolean; error?: string; code?: string; provenance?: string; skipped?: unknown; backup_path?: unknown };
+	const data = (await res.json()) as { success?: boolean; error?: string; code?: string; provenance?: string; skipped?: unknown; backup_path?: unknown; stamped_left_out?: unknown; contained_left_out?: unknown };
 	if (data.success === true) {
 		const skipped = Array.isArray(data.skipped) ? data.skipped.filter((p): p is string => typeof p === 'string') : [];
-		return { kind: 'restored', skipped, backupPath: typeof data.backup_path === 'string' ? data.backup_path : null };
+		const stamped = stampedLeftOutOf(data.stamped_left_out);
+		const contained = containedLeftOutOf(data.contained_left_out);
+		return { kind: 'restored', skipped, backupPath: typeof data.backup_path === 'string' ? data.backup_path : null, ...(stamped !== null ? { stampedLeftOut: stamped } : {}), ...(contained !== null ? { containedLeftOut: contained } : {}) };
 	}
 	if (data.code === 'unverified_backup' && !allowUnverified) return { kind: 'ask', reason: data.error ?? '', mismatch: data.provenance === 'mismatch' };
 	if (data.code === 'restore_in_progress') return { kind: 'running' };
 	if (data.code === 'import_in_progress') return { kind: 'import_running' };
 	if (data.code === 'restore_lock_unchecked') return { kind: 'lock_unchecked' };
 	return { kind: 'failed', error: data.error };
+}
+
+/**
+ * The stamped data the live data dir holds, which a restore takes away for good (its safety backup
+ * leaves it out): asked when the owner opens the restore's confirmation. `null` when it holds none;
+ * `'unknown'` when the engine could not tell, its answer does not read, or the request failed, and
+ * the confirmation then says it could not check.
+ */
+/** How long the confirmation waits for the preview before it counts as unknown; its button is locked meanwhile. */
+export const RESTORE_PREVIEW_TIMEOUT_MS = 10_000;
+
+export async function fetchRestorePreview(apiBase: string): Promise<StampedLeftOut | 'unknown' | null> {
+	try {
+		const res = await fetch(`${apiBase}/backups/restore-preview`, { signal: AbortSignal.timeout(RESTORE_PREVIEW_TIMEOUT_MS) });
+		if (!res.ok) return 'unknown';
+		const data = (await res.json()) as { live_stamped?: unknown } | null;
+		const live = data?.live_stamped;
+		const counts = stampedLeftOutOf(live);
+		if (counts !== null) return counts;
+		const none = typeof live === 'object' && live !== null && (live as { tables?: unknown }).tables === 0 && (live as { cards?: unknown }).cards === 0;
+		return none ? null : 'unknown';
+	} catch {
+		return 'unknown';
+	}
 }
 
 /** How many skipped paths the notice names before it says how many more there are. */

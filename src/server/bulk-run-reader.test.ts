@@ -34,6 +34,11 @@ describe('a bulk run as a reader other than the owner reads it', () => {
     expect(bulkRunForReader({ unsourced }, true)).toEqual({ unsourced });
   });
 
+  // A mandate reads the box over a run after an undo as the owner does, with the owner as the one who undoes it again.
+  it('gives any other reader whether an undo found the run\'s unclear targets as before', () => {
+    expect(bulkRunForReader({ sentUnknown: 1, undoFinished: true }, false)).toEqual({ sentUnknown: 1, undoFinished: true });
+  });
+
   it('names a field inside another only where that other is one the reader reads', () => {
     for (const field of Object.keys(BULK_RUN_MANDATE_NESTED_NEUTRAL)) expect(BULK_RUN_MANDATE_SEES.has(field), field).toBe(true);
   });

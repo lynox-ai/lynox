@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
+import { RUN_LEASE_LOST_RESULT, runLeaseHeld } from './run-lease-gate.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from './consent-ask.js';
 import { SECRET_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import { dialogToolHead } from '../tools/tool-words.js';
@@ -3152,13 +3153,25 @@ export class Agent implements IAgent {
   /**
    * Upper bounds that {@link _bookStoppedCall} added to the session counter (`sessionCounters.costUSD`,
    * the session cap) in the current run; reset at the start of each `send`. Read by `spawn.ts`
-   * only: a spawned child's session-cap share is the spawn's reservation, so once the child has
+   * (the workflow step spawns read {@link _stoppedCallUncountedUsd} instead): a spawned child's session-cap share is the spawn's reservation, so once the child has
    * settled the spawn takes these bounds back off the shared counter.
    */
   private _stoppedCallSessionUsd = 0;
 
   /** {@link _stoppedCallSessionUsd} for the run that just finished. */
   getStoppedCallSessionCostUsd(): number { return this._stoppedCallSessionUsd; }
+
+  /**
+   * The part of {@link _stoppedCallSessionUsd} for calls whose `turn_end` was never handed on:
+   * calls whose usage no stream consumer has seen. A call stopped after its `turn_end` went out
+   * is left out, because a consumer that counts turn-end usage already has that call in full.
+   * Reset at the start of each `send`. Read by the workflow step spawns, which book a step's
+   * spend from its turn-end usage plus this.
+   */
+  private _stoppedCallUncountedUsd = 0;
+
+  /** {@link _stoppedCallUncountedUsd} for the run that just finished. */
+  getStoppedCallUncountedCostUsd(): number { return this._stoppedCallUncountedUsd; }
 
   async send(
     userMessage: string | unknown[],
@@ -3192,6 +3205,7 @@ export class Agent implements IAgent {
     // the chip call (`Session.followUpsAfterRun`).
     this._helperCostUsd = 0;
     this._stoppedCallSessionUsd = 0;
+    this._stoppedCallUncountedUsd = 0;
     this._askedNobodyInRun = undefined;
     // F5: everything already in the buffer is a PREVIOUS turn — replace the
     // bodies of successfully saved artifacts with a reference (next-turn
@@ -4542,16 +4556,18 @@ export class Agent implements IAgent {
   ): void {
     let partial: PartialReply | undefined;
     let estimate: boolean;
+    let turnEndHandedOn = false;
     try {
       const answered = processor?.answered() === true;
       if (opts.onlyIfAnswered === true && !answered) return;
-      estimate = answered && !(this.turnEndUsageCounted && processor?.turnEnded() === true);
+      turnEndHandedOn = processor?.turnEnded() === true;
+      estimate = answered && !(this.turnEndUsageCounted && turnEndHandedOn);
       partial = processor?.partial();
     } catch {
       partial = undefined;
       estimate = false;
     }
-    this._bookStoppedCall(site, partial, request, { estimate });
+    this._bookStoppedCall(site, partial, request, { estimate, turnEndHandedOn });
   }
 
   /**
@@ -4569,14 +4585,17 @@ export class Agent implements IAgent {
     site: 'agent.tool_call_imitation' | 'agent.user_abort' | 'agent.stream_timeout' | 'agent.stream_error',
     partial: PartialReply | undefined,
     request: unknown,
-    opts: { estimate: boolean },
+    opts: { estimate: boolean; turnEndHandedOn?: boolean },
   ): void {
     try {
       const cost = abortedCallCost({ model: this.model, maxTokens: this.maxTokens, request, partial });
       this.costGuard?.recordCapOnlyCost(cost.upperBoundUsd);
       recordSessionCost(this.sessionCounters, cost.upperBoundUsd);
       // The same amount `recordSessionCost` just added (it adds only a finite figure above 0).
-      if (Number.isFinite(cost.upperBoundUsd) && cost.upperBoundUsd > 0) this._stoppedCallSessionUsd += cost.upperBoundUsd;
+      if (Number.isFinite(cost.upperBoundUsd) && cost.upperBoundUsd > 0) {
+        this._stoppedCallSessionUsd += cost.upperBoundUsd;
+        if (opts.turnEndHandedOn !== true) this._stoppedCallUncountedUsd += cost.upperBoundUsd;
+      }
       if (!opts.estimate) return;
       this._helperCostUsd += cost.estimateUsd;
       reportAbortedCall(site, this.model, cost);
@@ -5444,6 +5463,19 @@ export class Agent implements IAgent {
   }
 
   /**
+   * The input and error text a finished call puts on the `toolEnd` channel. A chat that read a
+   * store gets neither: the channel's readers (the debug log on stderr or in its file) are no sink
+   * the erasure of a connection reaches, and such a call's input or error can hold the store's data.
+   * `contained` says why they are missing. When it cannot be read whether the chat is contained,
+   * they are left out too.
+   */
+  private _toolEndText(text: { input: string; error?: string }): { input?: string; error?: string; contained?: true } {
+    let contained: boolean;
+    try { contained = chatIsContained(this); } catch { contained = true; }
+    return contained ? { contained: true } : text;
+  }
+
+  /**
    * Hand one finished tool call to the injected sink, stamped with the run this
    * agent is working under.
    *
@@ -6239,6 +6271,11 @@ export class Agent implements IAgent {
     return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(refusal.text), is_error: true };
   }
 
+  /** The result of a call the run's lease gate did not let go (`run-lease-gate.ts`). */
+  private static _leaseLostResult(tc: BetaToolUseBlock): BetaToolResultBlockParam {
+    return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(RUN_LEASE_LOST_RESULT), is_error: true };
+  }
+
   private async _executeOneInner(tc: BetaToolUseBlock): Promise<BetaToolResultBlockParam> {
     // Defense-in-depth: even if a prompt-injected tool_use block names an
     // excluded tool, refuse here. The LLM-facing tool list already strips
@@ -6262,6 +6299,11 @@ export class Agent implements IAgent {
         is_error: true,
       };
     }
+    // A scheduled run that no longer holds its run lease makes no further call: another process
+    // may have taken the run for lost and started the next one (`run-lease-gate.ts`). Asked here,
+    // before any check that asks or reads, and again after the last wait below, so a step after a
+    // stall does not go out twice. A call already running is not torn down by this.
+    if (!runLeaseHeld()) return Agent._leaseLostResult(tc);
     // A chat that read data through a store connection keeps it (`containment.ts`): only the
     // calls on its list run, read from the record on every call, since a child agent or a
     // workflow step of this chat may have contained it a moment ago. Before any prompt, so the
@@ -6681,6 +6723,9 @@ export class Agent implements IAgent {
     // handler starts under the answer read now.
     const containedNow = this._containedRefusalOf(tc, lockEntry);
     if (containedNow !== null) return this._refuseContained(tc, containedNow);
+    // The run's lease, asked again after the same last wait: the checks above may have waited on
+    // the owner or the network for longer than the lease lasts.
+    if (!runLeaseHeld()) return Agent._leaseLostResult(tc);
 
     // Saved for the review after every gate above, so a write that is refused or denied leaves
     // nothing in it, and what is saved is the file as it was just before this write, not before
@@ -6943,8 +6988,8 @@ export class Agent implements IAgent {
       this._recordToolCall(tc.name, safeInput, softMasked ?? '', duration, softMasked !== null, callSlot.connection, tc.id, this._factsOfCall(tc, callSlot));
       channels.toolEnd.publish(
         softMasked === null
-          ? { name: tc.name, agent: this.name, duration, success: true, input: safeInput, threadId: this.currentThreadId }
-          : { name: tc.name, agent: this.name, duration, success: false, error: softMasked, input: safeInput, threadId: this.currentThreadId },
+          ? { name: tc.name, agent: this.name, duration, success: true, ...this._toolEndText({ input: safeInput }), threadId: this.currentThreadId }
+          : { name: tc.name, agent: this.name, duration, success: false, ...this._toolEndText({ error: softMasked, input: safeInput }), threadId: this.currentThreadId },
       );
 
       if (this.onStream) {
@@ -7012,7 +7057,7 @@ export class Agent implements IAgent {
       // A failed call is recorded like a successful one — it consumed the same
       // budget and counts against the same rate limits.
       this._recordToolCall(tc.name, safeErrInput, ledgerMessage, duration, true, callSlot.connection, tc.id, this._factsOfCall(tc, callSlot));
-      channels.toolEnd.publish({ name: tc.name, agent: this.name, duration, success: false, error: ledgerMessage, input: safeErrInput, threadId: this.currentThreadId });
+      channels.toolEnd.publish({ name: tc.name, agent: this.name, duration, success: false, ...this._toolEndText({ error: ledgerMessage, input: safeErrInput }), threadId: this.currentThreadId });
 
       if (this.onStream) {
         // Tool-level error: surface inline via tool_result (UI renders it red on

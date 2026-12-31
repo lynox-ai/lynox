@@ -92,6 +92,31 @@ describe('the run result a trigger\'s owner reads', () => {
     expect(i18n).toContain("'workflow_library.sites_review': { de: 'Seiten prüfen', en: 'Review sites' }");
   });
 
+  it('names confirming the workflow as the owner\'s way when the owner can confirm its origin, for a page and for a send', () => {
+    const page = { targets: one('a.example.ch'), noun: 'page', origin: { kind: 'readContent' }, reason: 'originUnrecorded', originConfirmable: true } as const;
+    expect(originRunNotice('Bericht', page, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "a.example.ch" nicht gelesen: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt diese Adresse als nicht von dir genannt. Wähle unter Automation → Workflows bei diesem Workflow „Workflow bestätigen“. Danach läuft er wie ein Workflow, den du gespeichert hast. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
+    expect(originRunNotice('Bericht', page, 'en')).toBe(
+      'The trigger "Bericht" did not read the page on "a.example.ch": where its workflow comes from is not recorded, because it was saved before an update, so this address counts as not named by you. Choose “Confirm workflow” for this workflow under Automation → Workflows. After that it runs like a workflow you saved. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
+    const send = { targets: one('api.example.ch'), noun: 'host', origin: { kind: 'readContent' }, reason: 'originUnrecorded', originConfirmable: true } as const;
+    expect(originRunNotice('Bericht', send, 'de')).toBe(
+      'Der Trigger "Bericht" hat nicht an "api.example.ch" gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt diese Adresse als nicht von dir genannt. Wähle unter Automation → Workflows bei diesem Workflow „Workflow bestätigen“. Danach läuft er wie ein Workflow, den du gespeichert hast. Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.');
+    expect(originRunNotice('Bericht', send, 'en')).toBe(
+      'The trigger "Bericht" did not send to "api.example.ch": where its workflow comes from is not recorded, because it was saved before an update, so this address counts as not named by you. Choose “Confirm workflow” for this workflow under Automation → Workflows. After that it runs like a workflow you saved. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
+    // Control: without it, a page names the stamp's way and a send none.
+    const { originConfirmable: _p, ...pagePlain } = page;
+    const { originConfirmable: _s, ...sendPlain } = send;
+    expect(originRunNotice('Bericht', pagePlain, 'de')).toContain('Seiten prüfen');
+    for (const lang of ['de', 'en'] as const) {
+      expect(originRunNotice('Bericht', sendPlain, lang)).not.toMatch(/Workflow bestätigen|Confirm workflow/);
+      // A reader who is not the owner is told no way.
+      expect(originRunNotice(null, page, lang)).toBe(originRunNotice(null, pagePlain, lang));
+    }
+    // The button the notice names is the one the workflow library shows, in both languages.
+    const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
+    expect(i18n).toContain("'workflows.confirm_origin.button': { de: 'Workflow bestätigen', en: 'Confirm workflow' }");
+  });
+
   it('asks about a read whose headers carry data, in each language, for each kind and for one or more headers', () => {
     const t = one('api.example.ch');
     const ask = (lang: 'de' | 'en', data: 'long' | 'encoded', single: boolean): string =>

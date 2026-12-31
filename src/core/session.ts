@@ -505,6 +505,15 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * Created via engine.createSession().
  */
 /**
+ * Whether this instance can keep store data in tables and reports: only where its shell runs in
+ * the sidecar. Elsewhere every such write is refused (`stamp-write-rule.ts`, `no_isolation`), so
+ * the prompt does not say a chat that read a store can keep what it finds.
+ */
+export function keepsStoreData(engine: Pick<Engine, 'getToolContext'>): boolean {
+  return engine.getToolContext().shellIsolation.kind === 'sidecar';
+}
+
+/**
  * Whether an agent on `tier` (with a profile or a background slot, as a session holds them) may not
  * plan a bulk run (`bulk-plan-model-lock.ts`): bulk runs on and the endpoint its client gets, which
  * is a hybrid slot's own where the tier runs on another provider. One reading for the session's
@@ -1271,6 +1280,8 @@ export class Session {
       this._runConfirmedReadHosts = runOptions?.confirmedReadHosts !== undefined && runOptions.confirmedReadHosts.length > 0
         ? new Set(runOptions.confirmedReadHosts) : undefined;
       this._originRefusals.length = 0;
+      // The rows a run may overwrite before the owner is asked count from this run's start.
+      this._sessionCounters.dataStoreOverwrites = { count: 0 };
     }
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns
@@ -1640,7 +1651,7 @@ export class Session {
     basePrompt += languageOverrideSuffix(this.engine.config.language);
     const mirrorBulkOn = this.engine.getBulkLedger() !== null;
     const mirrorPlanLocked = this.agent?.bulkPlanModelLocked === true;
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked, mirrorBulkOn);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked, mirrorBulkOn, keepsStoreData(this.engine));
     basePrompt += bulkRunsPromptSuffix(mirrorBulkOn, mirrorPlanLocked);
     // Mirror the prompt-assembly that _createAgent uses so the hash and the
     // recorded snapshot reflect what the Agent actually sees (Fix C, v1.5.2).
@@ -2556,6 +2567,11 @@ export class Session {
   /** The sends the last run refused because the owner did not name the target, in order. */
   getOriginRefusals(): readonly import('./origin-notices.js').OriginRefusal[] {
     return [...this._originRefusals];
+  }
+
+  /** The current run's tally of overwritten table rows, with the calls it held (`OverwriteTally`). */
+  getOverwriteTally(): import('../types/index.js').OverwriteTally | undefined {
+    return this._sessionCounters.dataStoreOverwrites;
   }
 
   /** The conversation's owner-known targets, built on first use from the engine's stores. */
@@ -3572,7 +3588,7 @@ export class Session {
     const bulkPlanLocked = bulkPlanLockedFor(bulkRunsOn, agentApiBaseURL);
     // The Shopify preset, named only while the token exchange is switched on. Read here, at
     // each agent build, not at import: the switch is the exchange's own predicate.
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked, bulkRunsOn);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked, bulkRunsOn, keepsStoreData(engine));
     // What a bulk run is, and whether it is off: the switch moves the registry's version, so the
     // agent is rebuilt with the other sentence on the next turn.
     basePrompt += bulkRunsPromptSuffix(bulkRunsOn, bulkPlanLocked);

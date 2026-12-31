@@ -26,7 +26,7 @@
 import type { NoticeLanguage } from './notice-language.js';
 import type { AddressData, HeadersCap, ShownHeaders } from './url-data.js';
 import type { PromptText } from '../types/index.js';
-import { flattenPrompt, promptFrame, pv, singleLine } from './prompt-value.js';
+import { flattenPrompt, promptFrame, pv, shortLinePrompt, singleLine } from './prompt-value.js';
 import { wrapUntrustedData } from './data-boundary.js';
 
 /** Who set up a trigger, as far as its record says. */
@@ -182,6 +182,9 @@ export interface OriginRefusal {
    *  (`WorkflowStore.originUnrecorded`): the notice says so, and for a page names the owner's way
    *  to the sites it may read without asking. */
   readonly reason?: 'data' | 'headerData' | 'originUnrecorded' | undefined;
+  /** With `reason: 'originUnrecorded'`: the owner can confirm the workflow's origin
+   *  (`origin-confirm.ts`), so the notice names that way instead (`runNoticeText`). */
+  readonly originConfirmable?: true | undefined;
   /** A read of hosts in the one form a workflow's stamp lets through (`Agent._ownerKnownVerdict`):
    *  its address read, not carried on, and nothing in it that may carry data. Set by the agent, so a
    *  run's reason is said only where the stamp would help. */
@@ -681,9 +684,9 @@ export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, e
   const { head, yes, shown: addressShown } = readHead(list, countOf(targets) > 1, lang, every, address);
   const shown = pv`${addressShown}${headersLine(headers, lang)}`;
   if (lang === 'de') {
-    return pv`${head} In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“). Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. ${shown}${yes}`;
+    return pv`${head} ${shortLinePrompt(promptFrame('In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“).'))} Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. ${shown}${yes}`;
   }
-  return pv`${head} This address carries another address (an "http:" or "https:" in the path or after the "?"). The service can pass the request on, with everything the address holds, to that other address. Because this conversation contains content from outside, lynox asks about such addresses every time, even for a host you named. ${shown}${yes}`;
+  return pv`${head} ${shortLinePrompt(promptFrame('This address carries another address (an "http:" or "https:" in the path or after the "?").'))} The service can pass the request on, with everything the address holds, to that other address. Because this conversation contains content from outside, lynox asks about such addresses every time, even for a host you named. ${shown}${yes}`;
 }
 
 /**
@@ -767,8 +770,8 @@ export function originReplyAsk(sender: string, lang: NoticeLanguage): PromptText
  */
 export function originReplyToAsk(to: string, from: string, lang: NoticeLanguage): PromptText {
   return lang === 'de'
-    ? pv`Antwort auf Mail: Die Antwort geht an "${q(to)}", nicht an den Absender "${q(from)}". "${q(to)}" steht in der gelesenen Mail als Antwortadresse. Diese Adresse hast nicht du genannt. Trotzdem senden?\n\n${askOnce(lang)}`
-    : pv`Reply to email: the reply goes to "${q(to)}", not to the sender "${q(from)}". The mail lynox read gives "${q(to)}" as its reply address. You did not name this address. Send anyway?\n\n${askOnce(lang)}`;
+    ? pv`Antwort auf Mail: ${shortLinePrompt(pv`Die Antwort geht an "${q(to)}", nicht an den Absender "${q(from)}".`)} "${q(to)}" steht in der gelesenen Mail als Antwortadresse. Diese Adresse hast nicht du genannt. Trotzdem senden?\n\n${askOnce(lang)}`
+    : pv`Reply to email: ${shortLinePrompt(pv`the reply goes to "${q(to)}", not to the sender "${q(from)}".`)} The mail lynox read gives "${q(to)}" as its reply address. You did not name this address. Send anyway?\n\n${askOnce(lang)}`;
 }
 
 /** Said right after the question. */
@@ -1290,11 +1293,12 @@ export function originCardMail(origin: SendOrigin, lang: NoticeLanguage): string
   return lang === 'de' ? `Empfänger stammt aus ${from}.` : `Recipient comes from ${from}.`;
 }
 
-/** Added to the network question for `bash` once the conversation has read outside content. */
-export function originBashAfterForeign(lang: NoticeLanguage): string {
-  return lang === 'de'
-    ? 'Dieses Gespräch hat schon Inhalte von aussen gelesen (Mail, Seite oder Datei). Der Befehl könnte Daten daraus versenden.'
-    : 'This conversation has already read outside content (a mail, page or file). The command could send data from it.';
+/** Added to the network question for `bash` once the conversation has read outside content. lynox's
+ *  own words, so frame: spliced into the question as a value, it stood in a value box. */
+export function originBashAfterForeign(lang: NoticeLanguage): PromptText {
+  return promptFrame(lang === 'de'
+    ? 'Der Befehl könnte Daten aus der Mail, Seite oder Datei versenden, die dieses Gespräch gelesen hat.'
+    : 'The command could send data from the mail, page or file this conversation read.');
 }
 
 /** The run result its owner reads when a trigger's run did not send. */
@@ -1673,18 +1677,25 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
       : `${trigger} did not send to ${list}: the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.`;
   }
   // The owner's way is the workflow's stamp preview, whose confirm lists the sites its steps name.
+  // The owner can confirm the workflow as theirs (`origin-confirm.ts`): that way is named, for a page
+  // instead of the stamp's and for a send as its only way. Otherwise a page names the stamp's.
+  const confirmWayDe = 'Wähle unter Automation → Workflows bei diesem Workflow „Workflow bestätigen“. Danach läuft er wie ein Workflow, den du gespeichert hast.';
+  const confirmWayEn = 'Choose “Confirm workflow” for this workflow under Automation → Workflows. After that it runs like a workflow you saved.';
+  const confirmable = refusal.originConfirmable === true;
+  const pageWayDe = confirmable ? confirmWayDe : 'Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt.';
+  const pageWayEn = confirmable ? confirmWayEn : 'Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you.';
   if (refusal.reason === 'originUnrecorded' && noun === 'page') {
     return lang === 'de'
-      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt. ${tail}`
-      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you. ${tail}`;
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. ${pageWayDe} ${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. ${pageWayEn} ${tail}`;
   }
   // A send: the stamp lists only sites a run reads from, so no way is named here; a write a grant
   // withheld has its own line with the way (`unrecordedGrantNotice`).
   if (refusal.reason === 'originUnrecorded') {
     const recipient = isRecipientNoun(noun);
     return lang === 'de'
-      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${recipient ? (many ? 'gelten diese Empfänger' : 'gilt dieser Empfänger') : (many ? 'gelten diese Adressen' : 'gilt diese Adresse')} als nicht von dir genannt. ${tail}`
-      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${recipient ? (many ? 'these recipients count' : 'this recipient counts') : (many ? 'these addresses count' : 'this address counts')} as not named by you. ${tail}`;
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${recipient ? (many ? 'gelten diese Empfänger' : 'gilt dieser Empfänger') : (many ? 'gelten diese Adressen' : 'gilt diese Adresse')} als nicht von dir genannt. ${confirmable ? `${confirmWayDe} ` : ''}${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${recipient ? (many ? 'these recipients count' : 'this recipient counts') : (many ? 'these addresses count' : 'this address counts')} as not named by you. ${confirmable ? `${confirmWayEn} ` : ''}${tail}`;
   }
   const from = fromText(origin, lang);
   if (lang === 'de') {

@@ -1937,10 +1937,14 @@ describe('runSavedWorkflow', () => {
     mockRunManifest.mockResolvedValue(makeRunState());
     const stop = new AbortController();
     const abortScope = { members: new Set<{ abort: () => void }>() };
-    await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope });
+    const end = new AbortController();
+    await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope, endSignal: end.signal, endError: 'Ended so.' });
     const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(ctx['stopSignal']).toBe(stop.signal);
     expect(ctx['abortScope']).toBe(abortScope);
+    // And an end that is not the owner's, with its sentence (a scheduled run's lost lease).
+    expect(ctx['endSignal']).toBe(end.signal);
+    expect(ctx['endError']).toBe('Ended so.');
   });
 
   it('does not consume the template — a saved workflow stays re-runnable', async () => {
@@ -3263,6 +3267,42 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     expect(told[0]!.reason).toBe(reason);
   });
 
+  // Whether the owner can confirm the workflow as theirs is read from the stored row, on both paths a
+  // saved workflow runs by: a row nothing else marks can be, one the owner took over cannot.
+  const coverOf = (history: RunHistory, id: string): void => {
+    const engine = opened.find((o) => o.history === history)!.engine;
+    engine.getDb().prepare("UPDATE workflows SET covered_edited_by = 'owner' WHERE id = ?").run(id);
+  };
+  it.each([
+    ['a row nothing else marks', false, true],
+    ['a row the owner took over', true, undefined],
+  ] as const)('started by run_workflow, a refused page of %s says whether the owner can confirm it', async (_label, covered, confirmable) => {
+    const history = historyWith('wf-origin-confirm', undefined, 'Read https://news.example.org/today');
+    if (covered) coverOf(history, 'wf-origin-confirm');
+    expect(history.workflowOriginUnrecorded('wf-origin-confirm')).toBe(true);
+    const told: OriginRefusal[] = [];
+    const agent = agentWith(history, ConversationGrants.detached());
+    (agent as unknown as { onOriginRefused: (r: OriginRefusal) => void }).onOriginRefused = (r) => { told.push(r); };
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+      opts.runTaint.onOriginRefused?.({ targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true });
+      return makeRunState();
+    });
+    await runWorkflowTool.handler({ workflow_id: 'wf-origin-confirm' }, agent);
+    expect(told.map((r) => [r.reason, r.originConfirmable])).toEqual(Array.of(['originUnrecorded', confirmable]));
+  });
+
+  it.each([
+    ['a row nothing else marks', false, true],
+    ['a row the owner took over', true, undefined],
+  ] as const)('started from the library, the run of %s carries whether the owner can confirm it', async (_label, covered, confirmable) => {
+    const history = historyWith('wf-origin-lib', undefined, 'Read https://news.example.org/today');
+    if (covered) coverOf(history, 'wf-origin-lib');
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    await runSavedWorkflow('wf-origin-lib', history, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, startedVia: 'library:cookie:owner' });
+    const opts = mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint };
+    expect([opts.runTaint.unrecordedOrigin, opts.runTaint.originConfirmable]).toEqual([true, confirmable]);
+  });
+
   describe('the reason a run whose workflow has no recorded origin gives a refused page', () => {
     const HOSTS: ReadonlySet<string> = new Set(['news.example.org']);
     const page = (extra: Partial<OriginRefusal> = {}): OriginRefusal => ({ targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true, ...extra });
@@ -3277,6 +3317,18 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
       const { taint, told } = seeded();
       taint.onOriginRefused!(page());
       expect(told.map((r) => r.reason)).toEqual(['originUnrecorded']);
+    });
+
+    it('carries that the owner can confirm the workflow\'s origin, and only then', () => {
+      for (const confirmable of [true, false, undefined]) {
+        const told: OriginRefusal[] = [];
+        const taint: RunTaint = { seeded: 'none', earned: 'none', onOriginRefused: (r) => { told.push(r); } };
+        seedFromAuthor(taint, 'conversation', HOSTS, confirmable);
+        taint.onOriginRefused!(page());
+        // A refusal the reason is not given to carries no way either.
+        taint.onOriginRefused!(page({ reason: 'data' }));
+        expect(told.map((r) => [r.reason, r.originConfirmable])).toEqual(Array.of(['originUnrecorded', confirmable === true ? true : undefined], ['data', undefined]));
+      }
     });
 
     it('is not given once the run has read outside content of its own, though it had not when it started', () => {
@@ -3360,6 +3412,21 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
       const result = await start(true);
       expect(result.grantWithheldUnrecorded).toBe(true);
       expect(result.grantNote).toBe(UNRECORDED_GRANT_NOTE);
+      // Nothing else marks the row: the owner can confirm it, the narrower way the report names.
+      expect(result.grantWithheldOriginConfirmable).toBe(true);
+    });
+
+    it('says the owner cannot confirm a workflow the owner took over', async () => {
+      const history = historyWith('wf-grant-covered', undefined);
+      opened.find((o) => o.history === history)!.engine.getDb().prepare("UPDATE workflows SET covered_edited_by = 'owner' WHERE id = ?").run('wf-grant-covered');
+      mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+        opts.runTaint.unrecordedWithheld = true;
+        return makeRunState();
+      });
+      const result = await runSavedWorkflow('wf-grant-covered', history, mockConfig, undefined, {
+        principal: OWNER_PRINCIPAL, tools: mockTools, decideGrant: () => ({ contract, note: null, boundParams: {} }), startedVia: 'schedule:t1',
+      });
+      expect([result.grantWithheldUnrecorded, result.grantWithheldOriginConfirmable]).toEqual([true, undefined]);
     });
   });
 

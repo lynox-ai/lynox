@@ -8,6 +8,7 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { loginSession as webUiLoginSession } from '../../packages/web-ui/src/lib/server/auth.js';
 import type { Engine } from '../core/engine.js';
+import Database from 'better-sqlite3';
 
 /**
  * The backup plan on a real engine: only the owner's browser session sets it, a token cannot, an
@@ -180,6 +181,41 @@ describe('backup plan routes (real engine)', () => {
       } finally {
         delete process.env[marker];
       }
+    }
+  });
+  // The restore's confirmation asks what the restore would take away for good: the live stamped
+  // data, which the safety backup before it leaves out. Gated as the restore is.
+  it('the restore preview counts the live stamped collections and keyword cards, and is refused where the restore is', async () => {
+    const preview = async (): Promise<unknown> => {
+      const res = await withToken('GET', '/api/backups/restore-preview');
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { live_stamped: unknown }).live_stamped;
+    };
+    expect(await preview()).toEqual({ tables: 0, cards: 0 });
+    engine().getEngineDb()!.getDb().prepare(`INSERT INTO keyword_cards (id, thread_id, stamp_json, state, accepted_json, not_in_catalog_json, created_at)
+      VALUES ('card-p', 'shop-chat', '[]', 'proposed', '[]', '[]', '2026-12-26T00:00:00.000Z')`).run();
+    const store = new Database(join(dir, 'datastore.db'));
+    try {
+      store.pragma('busy_timeout = 5000');
+      // Stamp records alone, without their collections: the preview counts the records.
+      store.pragma('foreign_keys = OFF');
+      store.exec('CREATE TABLE IF NOT EXISTS collection_stamps (collection TEXT PRIMARY KEY, stamp_json TEXT NOT NULL)');
+      store.prepare("INSERT INTO collection_stamps (collection, stamp_json) VALUES ('shop_a', '[]'), ('shop_b', 'not a stamp')").run();
+    } finally {
+      store.close();
+    }
+    try {
+      expect(await preview()).toEqual({ tables: 2, cards: 1 });
+      process.env['LYNOX_BILLING_TIER'] = 'starter';
+      try {
+        expect((await withToken('GET', '/api/backups/restore-preview')).status).toBe(403);
+      } finally {
+        delete process.env['LYNOX_BILLING_TIER'];
+      }
+    } finally {
+      engine().getEngineDb()!.getDb().prepare("DELETE FROM keyword_cards WHERE id = 'card-p'").run();
+      const clean = new Database(join(dir, 'datastore.db'));
+      try { clean.prepare("DELETE FROM collection_stamps WHERE collection IN ('shop_a', 'shop_b')").run(); } finally { clean.close(); }
     }
   });
 });

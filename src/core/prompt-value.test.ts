@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { pv, promptValue, promptSegments, flattenPrompt, isPromptText, singleLine } from './prompt-value.js';
+import { pv, promptValue, promptSegments, flattenPrompt, isPromptText, singleLine, afterBlocks, onBoxBlock, offBoxPrompt } from './prompt-value.js';
 
 const LF = String.fromCharCode(0x0a);
 
@@ -455,5 +455,35 @@ describe('promptUser callers', () => {
     }
 
     expect(offenders).toEqual([]);
+  });
+});
+
+describe('afterBlocks — a sentence after a block', () => {
+  it('starts on the next line, its leading space dropped', () => {
+    const text = flattenPrompt(afterBlocks([pv`Allow?`, onBoxBlock('a = 1'), pv` It sets ${'X-Note'}.`]));
+    expect(text).toBe('Allow?\n\n```\na = 1\n```\nIt sets X-Note.');
+  });
+
+  it('leaves a part alone that starts a line already, or follows no block', () => {
+    expect(flattenPrompt(afterBlocks([onBoxBlock('a'), onBoxBlock('b')]))).toBe('\n\n```\na\n```\n\n```\nb\n```');
+    expect(flattenPrompt(afterBlocks([pv`Allow?`, pv` Once.`]))).toBe('Allow? Once.');
+  });
+
+  it('a value that ends in a fence closes nothing: no break after it', () => {
+    expect(flattenPrompt(afterBlocks([pv`Run ${'a\n```'}`, pv` now?`]))).toBe('Run a\n``` now?');
+  });
+
+  it('a fence of lynox\'s own words, not only an on-box block, gets the break', () => {
+    expect(flattenPrompt(afterBlocks([pv`\n\n\`\`\`\n${'x'}\n\`\`\``, pv` Run it?`]))).toBe('\n\n```\nx\n```\nRun it?');
+  });
+
+  it('breaks before a value too, and keeps it a value', () => {
+    const asked = afterBlocks([onBoxBlock('a'), pv`${'v'}`]);
+    expect(promptSegments(asked).slice(-2)).toEqual([{ kind: 'frame', text: '\n' }, { kind: 'value', text: 'v' }]);
+  });
+
+  it('the copy that leaves the instance keeps the sentence, without the block', () => {
+    const asked = afterBlocks([pv`Allow?`, onBoxBlock('secret'), pv` It sets X.`]);
+    expect(flattenPrompt(offBoxPrompt(asked))).toBe('Allow?\nIt sets X.');
   });
 });

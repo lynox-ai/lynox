@@ -142,6 +142,31 @@ export interface ResolveProviderApiKeyInput {
 }
 
 /**
+ * Does a request on the Anthropic wire with this base URL go to https://api.anthropic.com, on
+ * its default port? Without a base URL the SDK takes `ANTHROPIC_BASE_URL`, and without that
+ * api.anthropic.com. An empty base URL is judged by `ANTHROPIC_BASE_URL` too, although the SDK
+ * sends an empty one to api.anthropic.com: that can only withhold a key, never send one.
+ * This is the answer to "may the key be sent", so unlike
+ * `anthropicWireTargetsAnthropicApi`, which answers "must it be withheld", a URL that does not
+ * parse, plain http, another port or a user part in the URL count as no.
+ */
+function sendsToAnthropicApi(apiBaseURL: string | undefined): boolean {
+  const url = apiBaseURL !== undefined && apiBaseURL !== '' ? apiBaseURL : process.env['ANTHROPIC_BASE_URL'];
+  if (url === undefined || url === '') return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'https:'
+    && parsed.port === ''
+    && parsed.username === ''
+    && parsed.password === ''
+    && parsed.hostname.toLowerCase().replace(/\.+$/, '') === 'api.anthropic.com';
+}
+
+/**
  * Resolve the API key for the active LLM endpoint with priority
  * env > vault > config.api_key (legacy Anthropic-only fallback). On a pool tier
  * only the environment counts (see {@link poolSuppliesLLMKeys}).
@@ -166,7 +191,13 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
     : undefined;
   if (byEndpoint === null) return undefined;
 
-  const providerSlot = vaultSlotForProvider(provider);
+  // A config without `provider` is an Anthropic one: the client is built on the Anthropic wire
+  // and the settings page shows Anthropic. Its key is the Anthropic slot, but only on the way
+  // to https://api.anthropic.com. With an unset provider no catalog entry binds the endpoint,
+  // so toward any other base URL nothing is chosen, as before.
+  const providerSlot = provider === undefined
+    ? (sendsToAnthropicApi(apiBaseURL) ? ANTHROPIC_VAULT_SLOT : null)
+    : vaultSlotForProvider(provider);
   const slot = byEndpoint ?? providerSlot;
   if (!slot) return undefined;
 

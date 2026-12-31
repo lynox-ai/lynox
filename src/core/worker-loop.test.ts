@@ -3,15 +3,18 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { scheduledTaskTurn } from '../../packages/web-ui/src/lib/utils/scheduled-task-turn.js';
 import { OWNER_PRINCIPAL, principalFromTag, principalTag } from './request-principal.js';
 import { WORKER_NOTICES } from './worker-notices.js';
+import { grantRunNotice, originRunNotice } from './origin-notices.js';
 import { currentWorkerRunStart, type WorkerRunStart } from './worker-run-start.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
 import { onBoxBlock, pv } from './prompt-value.js';
 import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { BackupManager } from './backup.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload } from './prompt-store.js';
+import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentDoorOfPayload, consentLanguageOfPayload } from './prompt-store.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, TRAIL_FORM, newCorrelationId } from './audit-log.js';
@@ -2672,6 +2675,62 @@ describe('WorkerLoop', () => {
       expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
     });
 
+    it('a run that held an overwrite is booked failed with the tables and rows, not tried again', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 40, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, only: true, asks: true } }));
+    });
+
+    it.each([
+      ['held an overwrite', { count: 0, held: [{ table: 'products', rows: 120 }] }],
+      ['CONTROL: held nothing', { count: 0 }],
+    ] as const)('a run that %s and then threw is booked with what it held, not tried again', async (_how, tally) => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession(new Error('boom'));
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => tally;
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      if (tally.held === undefined) expect((record as { cause?: unknown } | undefined)?.cause).toBeUndefined();
+      else expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true } }));
+    });
+
+    it('a run a cap ended after it held an overwrite is booked with it, not as held alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect((record as { cause: unknown }).cause).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true });
+    });
+
+    it('a run refused a page that also held an overwrite is booked with the page, not as refused alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect((vi.mocked(tm.recordTaskRun).mock.calls[0]![3] as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    });
+
+    it('CONTROL: a run whose tally held nothing stays a success', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 90 });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('success');
+    });
+
     it('keeps the reason when the result is long enough to be truncated', async () => {
       // The reason is composed BEFORE the truncation so it survives a long result rather
       // than being the thing that gets cut. A mutant that truncates first and prefixes
@@ -3121,9 +3180,9 @@ describe('WorkerLoop', () => {
   });
 
   it.each([
-    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefused(true), { only: true, asks: true }],
-    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefused(false), { only: true }],
-  ] as const)('a page the run was refused (%s) books it failed, not again, with the host in the stored result and none in the push', async (_who, asksNoOne, sentence, flags) => {
+    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefusedNoAnswer(true), { only: true, asks: true }],
+    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefusedNoAnswer(false), { only: true }],
+  ] as const)('a page the run was refused (%s) books it failed, not again, with the host and the run\'s text in the stored result and neither in the push', async (_who, asksNoOne, sentence, flags) => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt.');
@@ -3145,19 +3204,39 @@ describe('WorkerLoop', () => {
     const pushed = vi.mocked(router.notify).mock.calls[0]![0] as { title: string; body: string; priority: string };
     expect(pushed.title).toBe('\u2717 Daily Report');
     expect(pushed.priority).toBe('high');
+    // The run's text can repeat the host the refusal named to the model: the push says where the answer is instead.
     expect(pushed.body.startsWith(`${sentence}\n\n`)).toBe(true);
     expect(pushed.body).not.toContain('source.example');
     expect(pushed.body, 'a refused send is still told in the push').toContain('did not send to "x@evil.example"');
-    expect(pushed.body).toMatch(/Bericht erstellt\.$/);
+    expect(pushed.body, 'without the run\'s text').not.toContain('Bericht erstellt');
+  });
+
+  it('the owner\'s push after a refused page leaves out the run\'s text that repeats the host, and says the answer is in the chat', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const REPLY = 'Bericht erstellt, source.example.net konnte ich nicht lesen.';
+    const session = makeSession(REPLY);
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const N = WORKER_NOTICES.en;
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
+      ['owner', N.taskReadRefusedNoAnswer(true)],
+    ]);
+    // The run keeps its text where it is recorded.
+    expect(String(vi.mocked(tm.recordTaskRun).mock.calls[0]![1])).toContain(REPLY);
   });
 
   it.each([
-    ['en', true, 'The run did not read a page. lynox needed your yes for that, and a scheduled run cannot ask you. The website is shown under Automation → Triggers. If the page should be read, ask lynox in the chat.'],
-    ['de', true, 'Der Lauf hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und ein geplanter Lauf kann dich nicht fragen. Die Website steht unter Automation → Trigger. Soll die Seite gelesen werden, bitte lynox im Chat darum.'],
-    ['en', false, 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. The website is shown under Automation → Triggers.'],
-    ['de', false, 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Die Website steht unter Automation → Trigger.'],
-  ] as const)('the sentence of a scheduled task refused a page (%s, the owner\'s run: %s) is lynox\'s own and fits a push', (lang, ownerAsked, said) => {
-    expect(WORKER_NOTICES[lang].taskReadRefused(ownerAsked)).toBe(said);
+    ['en', true, 'The run did not read a page: it needed your yes, and a scheduled run cannot ask. Its answer is in the chat, not here, as it can name the page. To have the page read, ask lynox in the chat.'],
+    ['de', true, 'Der Lauf hat eine Seite nicht gelesen: Er brauchte dein Ja, und ein geplanter Lauf kann nicht fragen. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann. Soll die Seite gelesen werden, bitte lynox im Chat darum.'],
+    ['en', false, 'The run did not read a page: in runs for a person with access, lynox reads no page that would need a yes. Its answer is in the chat, not here, as it can name the page.'],
+    ['de', false, 'Der Lauf hat eine Seite nicht gelesen: In Läufen für eine Person mit Zugang liest lynox keine Seite, die ein Ja bräuchte. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann.'],
+  ] as const)('the owner\'s sentence of a scheduled task refused a page (%s, the owner\'s run: %s) is lynox\'s own and fits a web push whole', (lang, ownerAsked, said) => {
+    expect(WORKER_NOTICES[lang].taskReadRefusedNoAnswer(ownerAsked)).toBe(said);
+    // A web push cuts its body at 240 (web-push-channel): the sentence is all the owner's push says of the run.
     expect(said.length).toBeLessThanOrEqual(240);
   });
 
@@ -3168,6 +3247,7 @@ describe('WorkerLoop', () => {
     expect(WORKER_NOTICES[lang].taskReadRefusedOwnerReport).toBe(said);
     expect(said.length).toBe(length);
   });
+
 
   it('a mandate\'s plan refused a page by a check that marks no one asked gets the access sentence, not a yes it could not have given', async () => {
     const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
@@ -3182,7 +3262,7 @@ describe('WorkerLoop', () => {
     // The owner reads the access sentence; the person the run is for reads why the report is the owner's.
     const sent = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string });
     expect(sent.map((m) => m.audience === 'owner')).toEqual([true, false]);
-    expect(sent[0]!.body.startsWith(WORKER_NOTICES.en.taskReadRefused(false))).toBe(true);
+    expect(sent[0]!.body.startsWith(WORKER_NOTICES.en.taskReadRefusedNoAnswer(false))).toBe(true);
     expect(sent[1]!.body).toBe(WORKER_NOTICES.en.taskReadRefusedOwnerReport);
     for (const { body } of sent) expect(body).not.toContain('source.example');
     // Its cause promises no question in the chat either: the run was not the owner's.
@@ -3211,13 +3291,13 @@ describe('WorkerLoop', () => {
     expect(body).not.toContain('source.example');
     expect(body, 'no line of its own for the page').not.toContain('A plan did not carry out a step.');
     expect(body, 'without the run\'s text').not.toContain('Bericht erstellt');
-    // The owner, whose run and refusal it is, reads the run's text.
+    // The owner reads where the answer is, not the run's text: it repeats the host, and a push lands on a lock screen.
     const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).find((m) => m.audience === 'owner')!;
-    expect(owner.body).toContain(REPLY);
-    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(false)}\n\n`)).toBe(true);
+    expect(owner.body).not.toContain('source.example');
+    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefusedNoAnswer(false)}\n\n`)).toBe(true);
   });
 
-  it('a contained run for a mandate refused a page: the person reads the sentence alone, not the chat sentence; the owner reads both', async () => {
+  it('a contained run for a mandate refused a page: the person reads the sentence alone; the owner reads it and where the answer is', async () => {
     const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt, source.example.net konnte ich nicht lesen.');
@@ -3228,7 +3308,7 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const N = WORKER_NOTICES.en;
     expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
-      ['owner', `${N.taskReadRefused(false)}\n\n${N.containedResult}`],
+      ['owner', N.taskReadRefusedNoAnswer(false)],
       ['mandates', N.taskReadRefusedOwnerReport],
     ]);
   });
@@ -3249,9 +3329,24 @@ describe('WorkerLoop', () => {
     const sent = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { title: string; body: string; audience?: string });
     const owner = sent.find((m) => m.audience === 'owner')!;
     expect(owner.title).toBe(`\u2717 ${task.title}`);
-    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(true)}\n\n`)).toBe(true);
+    expect(owner.body, 'the sentence, then the member line, without the run\'s text').toBe(`${WORKER_NOTICES.en.taskReadRefusedNoAnswer(true)}\n\u2022 ${LINE}`);
     expect(owner.body).not.toContain('source.example');
     expect(sent.find((m) => m.audience === 'all_mandates')!.body).toBe(WORKER_NOTICES.en.memberEndForMandates('failed'));
+  });
+
+  it('a run that met a member\'s connection and held an overwrite is told, even after a run that halted on the same line', async () => {
+    const { noteMemberConnection } = await import('./member-connection-notes.js');
+    const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';
+    const task = makeTask({ last_run_status: 'halted', last_run_result: 'All done.', last_run_member_notes: [LINE] });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('All done.');
+    vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection(LINE); return 'All done.'; });
+    (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+    const router = makeNotificationRouter();
+    await new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000).tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { title: string; audience?: string }).find((m) => m.audience === 'owner');
+    expect(owner?.title).toBe(`\u2717 ${task.title}`);
   });
 
   it('a run that throws after it was refused a page is booked with the page\'s cause and not tried again', async () => {
@@ -3298,7 +3393,8 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(call[2]).toBe('failed');
-    expect(call[3]).toBeUndefined();
+    // No cause and no "not again": only the refused send's lines go with the record (`runEndFor`).
+    expect(Object.keys(call[3] ?? {})).toEqual(['refused']);
   });
 
   it('CONTROL: a run refused only a send stays a success and is tried as before', async () => {
@@ -3311,7 +3407,134 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(call[2]).toBe('success');
-    expect(call[3]).toBeUndefined();
+    expect(Object.keys(call[3] ?? {})).toEqual(['refused']);
+  });
+
+  // A plan a person with access set up: its run is for their grant.
+  const grantTask = (): TriggerRecord => makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+
+  it('a refused send is recorded with the owner\'s block as the result holds it, the lines a person with access reads in its place, and the grant the run was for', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = originRunNotice('Daily Report', refusal, 'en');
+    expect(record).toEqual({ refused: { owner, named: grantRunNotice('Daily Report', refusal, 'en'), hidden: grantRunNotice(null, refusal, 'en'), forMandate: 'TEST-GRANT-EVA' } });
+    expect(String(recorded)).toBe(`${owner}\n\nBericht erstellt.`);
+    expect(record?.refused?.named).toContain('x@evil.example');
+    expect(record?.refused?.hidden).not.toContain('x@evil.example');
+  });
+
+  it('CONTROL: an owner\'s plan records no grant, and the nameless lines as the named ones', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const hidden = grantRunNotice(null, refusal, 'en');
+    expect(record).toEqual({ refused: { owner: originRunNotice('Daily Report', refusal, 'en'), named: hidden, hidden } });
+    expect(record?.refused).not.toHaveProperty('forMandate');
+  });
+
+  it('a contained run records the nameless lines for the person it runs for too, as its push names no target', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session, containment: { isContained: () => true } as never }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    // Positive control: the run is for the grant, so only containment takes the names.
+    expect(record?.refused?.forMandate).toBe('TEST-GRANT-EVA');
+    expect(record?.refused?.named).toBe(grantRunNotice(null, refusal, 'en'));
+    expect(record?.refused?.named).not.toContain('x@evil.example');
+  });
+
+  it('a run for the grant on a plan hidden from them records the nameless lines for that person, as its push names neither plan nor target', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const engine = makeEngine({ taskManager: tm, session });
+    // No history to read: the plan counts as hidden from the grant (`planChatUnreadable` fails closed).
+    (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => null;
+    const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const hidden = grantRunNotice(null, refusal, 'en');
+    // Positive control: the run is for the grant and not contained, so only the hidden plan takes the names.
+    expect(record?.refused?.forMandate).toBe('TEST-GRANT-EVA');
+    expect(record?.refused?.hidden).toBe(hidden);
+    expect(record?.refused?.named).toBe(hidden);
+    expect(record?.refused?.named).not.toContain('x@evil.example');
+    expect(record?.refused?.named).not.toContain(task.title);
+  });
+
+  it('a page the run was refused is recorded as read, with the lines of its other refusals only', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const page = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } } as const;
+    const mail = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [page, mail];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = [originRunNotice('Daily Report', page, 'en'), originRunNotice('Daily Report', mail, 'en')].join('\n');
+    expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
+    expect(record?.refused).toEqual({ owner, named: grantRunNotice('Daily Report', mail, 'en'), hidden: grantRunNotice(null, mail, 'en'), read: true, forMandate: 'TEST-GRANT-EVA' });
+    expect(JSON.stringify({ named: record?.refused?.named, hidden: record?.refused?.hidden })).not.toContain('source.example.net');
+  });
+
+  it('a run that fails after a refused send records the owner\'s block before the error, and only the nameless lines, with no grant', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = originRunNotice('Daily Report', refusal, 'en');
+    expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
+    const hidden = grantRunNotice(null, refusal, 'en');
+    // A failure's push carries no refusal lines: the run's grant reads the nameless ones too.
+    expect(record?.refused).toEqual({ owner, named: hidden, hidden });
+    expect(record?.refused).not.toHaveProperty('forMandate');
+    expect(record?.refused?.named).not.toContain('x@evil.example');
+  });
+
+  it('a run that fails after a refused page records it as read, with the lines of its other refusals only', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    const page = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } } as const;
+    const mail = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [page, mail];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = [originRunNotice('Daily Report', page, 'en'), originRunNotice('Daily Report', mail, 'en')].join('\n');
+    expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
+    const hidden = grantRunNotice(null, mail, 'en');
+    expect(record?.refused).toEqual({ owner, named: hidden, hidden, read: true });
+    expect(JSON.stringify({ named: record?.refused?.named, hidden: record?.refused?.hidden })).not.toContain('source.example.net');
   });
 
   it('a send the run tried again shows its refusal once; another target gets its own line', async () => {
@@ -3447,7 +3670,7 @@ describe('WorkerLoop', () => {
       ['#workflowQuestions', 'executeReminder', 'executeStandard', 'executeStandard'],
     );
     expect(marks.filter((m) => m.mark === 'own').map((m) => m.method).sort()).toEqual(
-      ['#endOperatorStop', '#holdForLockedSlot', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
+      ['#endOperatorStop', '#holdForLockedSlot', '#recordLimitStop', '#recordLimitStop', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
     );
     expect(marks.filter((m) => m.mark === 'forwarded').map((m) => m.method)).toEqual(['#notify']);
     // The reading itself: a literal or an alias in place of the mark is unknown, not a pass.
@@ -4601,6 +4824,39 @@ describe('WorkerLoop', () => {
       expect(consentActionOfPayload(row.payload_json)).toBe('delete');
       // and the language it is worded in, for the card it is answered on.
       expect(consentLanguageOfPayload(row.payload_json)).toBe('de');
+      loop.stop();
+    } finally {
+      history.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A door is treated like other writes only from the owner's browser session, so a notification
+  // never offers that yes: the door question goes out with the plain two, and the door stays stored.
+  it('a door question asked from a task goes out without the yes that treats the door like other writes', async () => {
+    vi.useRealTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wl-consent-door-'));
+    const history = new RunHistory(join(dir, 'history.db'));
+    vi.spyOn(history, 'workflowStampState').mockImplementation((p) => (p.confirmedAt ? 'holds' : 'unconfirmed'));
+    const store = new PromptStore(history.getDb());
+    const door = { host: 'shop.example.com', door: 'rest', name: 'acme-pay/v1' };
+    try {
+      const session = {
+        sessionId: 'thread-consent-door',
+        _recreateAgent: vi.fn(),
+        promptUser: undefined as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>) | undefined,
+        run: vi.fn(async () => { await session.promptUser!('POST shop.example.com', ['allow', 'allow-door', 'deny'], { consent: 'guard-door', consentDoor: door, consentLanguage: 'en' }); return 'Done.'; }),
+      };
+      const task = makeTask();
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: session as unknown as Session, promptStore: store });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      for (let i = 0; i < 200 && !store.getPending('thread-consent-door'); i++) await new Promise((r) => setTimeout(r, 5));
+      expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ inquiry: { question: 'POST shop.example.com', options: ['Allow', 'Deny'] } }));
+      const row = store.getPending('thread-consent-door')!;
+      expect(consentOfPayload(row.payload_json)).toBe('guard-door');
+      expect(consentDoorOfPayload(row.payload_json)).toEqual(door);
       loop.stop();
     } finally {
       history.close();
@@ -6280,6 +6536,29 @@ describe('WorkerLoop', () => {
     }
   });
 
+  it('a scheduled backup while a store connection\'s data is being erased is refused and booked failed, and nothing is written', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const { storeErasureBackupRefusal } = await import('./containment-erasure.js');
+    const Database = (await import('better-sqlite3')).default;
+    const { readdirSync } = await import('node:fs');
+    const root = mkdtempSync(join(tmpdir(), 'lynox-sched-backup-'));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const db = new Database(join(root, 'engine.db'));
+    db.exec('CREATE TABLE containment_erasures (released_at TEXT); INSERT INTO containment_erasures VALUES (NULL)');
+    db.close();
+    const backupDir = join(root, 'backups');
+    const manager = new BackupManager(root, { backupDir, retentionDays: 30, encrypt: false }, null);
+    const tm = makeTaskManager([]);
+    const engine = makeEngine({ taskManager: tm });
+    Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 0 })) });
+    const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+    await expect((loop as unknown as { executeBackup: (t: TriggerRecord) => Promise<void> }).executeBackup(makeTask({ id: 'b-erasing', effect: 'backup' }))).rejects.toThrow(storeErasureBackupRefusal());
+    const booked = JSON.stringify((tm.recordTaskRun as unknown as { mock: { calls: unknown[][] } }).mock.calls);
+    expect(booked).toContain(JSON.stringify(`Backup failed: ${storeErasureBackupRefusal()}`));
+    expect(booked).toContain('"failed"');
+    expect(readdirSync(root)).not.toContain('backups');
+  });
+
   it('a failed backup of the backup plan reaches the owner, and a successful one does not', async () => {
     for (const success of [false, true]) {
       const task = makeTask({ id: `plan-${String(success)}`, title: 'Daily backup', description: undefined, effect: 'backup', schedule_cron: '0 3 * * *' });
@@ -6302,6 +6581,28 @@ describe('WorkerLoop', () => {
         expect(toOwner[0]!.body).toContain('disk full');
       }
     }
+  });
+
+  it('a scheduled backup whose copy cannot be stripped of stamped data fails loudly: the owner is told, no backup is kept', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lynox-wl-strip-'));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    mkdirSync(join(dataDir, 'memory'));
+    const store = new Database(join(dataDir, 'datastore.db'));
+    store.exec("CREATE TABLE ds_collections (name TEXT); CREATE VIEW collection_stamps AS SELECT 'orders' AS collection;");
+    store.close();
+    const backupDir = join(dataDir, 'backups');
+    const manager = new BackupManager(dataDir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    const task = makeTask({ id: 'plan-strip', title: 'Daily backup', effect: 'backup', schedule_cron: '0 3 * * *' });
+    const engine = makeEngine({ taskManager: makeTaskManager([task]) });
+    Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 30 })) });
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(engine, router, 60_000);
+    await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+    const toOwner = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage).filter((m) => m.audience === 'owner');
+    expect(toOwner).toHaveLength(1);
+    expect(toOwner[0]!.title).toContain('\u2717');
+    expect(toOwner[0]!.body).toContain('not a plain table');
+    expect(readdirSync(backupDir)).toEqual([]);
   });
 
   // ---- run-now (manual off-schedule dispatch, the Triggers-home control) ----

@@ -28,6 +28,9 @@
 	import { visibleText } from '../visible-text.js';
 	import { clockTime, isCustomSchedule, localSchedule, monthDay } from '../utils/cron-human.js';
 	import { planTextHeading } from '../utils/text-heading.js';
+	import { stateBadgeKey, webhookRefusalText, webhookTypeLabel, type WebhookView } from '../utils/webhook-trigger.js';
+	import WebhookTriggerPanel from './WebhookTriggerPanel.svelte';
+	import WebhookTriggerDetails from './WebhookTriggerDetails.svelte';
 
 	// Why a new plan on a completed, paused plan's workflow would be refused (`GET /api/triggers`).
 	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'chat_unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
@@ -86,6 +89,10 @@
 		last_escalation_chat?: { threadId: string; kind: string };
 		// Whether that escalation was a run's question or an alert, kept when its chat is gone.
 		last_escalation_kind?: string;
+		// The question this trigger's run is parked on: its chat when the reader may read it, and,
+		// for a question only a person's test run by hand may answer, whose answer it waits for
+		// (`who` for the owner only; null when the address is not shown).
+		open_question?: { thread_id?: string; hand_test?: { who: string | null } };
 		// Whether a run of this trigger is in flight right now, and whether a stop can end it
 		// (`GET /api/triggers`; a mandate is told only about its own runs). Snapshots from
 		// the last load: the stop route still answers a run that ended since.
@@ -125,6 +132,9 @@
 		// A confirmed plan whose words name hosts its stamp does not carry, so its runs ask before
 		// reading from them (`GET /api/triggers`, the owner's only, sent only where it holds).
 		hosts_unconfirmed?: boolean;
+		// A webhook trigger's subscription as its page shows it: topic, state, connection, counts and the
+		// failure alarm (`GET /api/triggers`, the owner's only). No address, token or subscription id.
+		webhook?: WebhookView;
 	}
 
 	// A bulk run's trigger is titled with its run id, which the model reads; the list names it by
@@ -423,6 +433,15 @@
 		if (!window.confirm(t('triggers.delete_confirm'))) return;
 		busy[trigger.id] = true;
 		try {
+			// A webhook trigger goes through its own route, which removes its subscription at the store
+			// first; the task delete refuses one that still holds a subscription. Chosen by the source,
+			// so a row whose webhook view could not be read is still deleted through it.
+			if (trigger.source === 'webhook' || trigger.webhook !== undefined) {
+				const res = await fetch(`${getApiBase()}/triggers/webhook/${trigger.id}`, { method: 'DELETE' });
+				if (!res.ok) addToast(webhookRefusalText(await res.json().catch(() => undefined)), 'error');
+				await loadTriggers();
+				return;
+			}
 			const res = await fetch(`${getApiBase()}/tasks/${trigger.id}`, { method: 'DELETE' });
 			ensureOk(res);
 			await loadTriggers();
@@ -439,6 +458,13 @@
 	// Not at a bulk run: no helper set one up (U-039). The route answers the same.
 	function offersTakeover(trigger: Trigger): boolean {
 		return viewer === 'owner' && pausedOpen(trigger) && !(trigger.effect ?? '').startsWith('bulk_');
+	}
+
+	// What the row of a run parked on a question says: whose answer it waits for when only a
+	// person's test run by hand may answer, else that it waits for an answer.
+	function waitingLabel(q: NonNullable<Trigger['open_question']>): string {
+		if (q.hand_test === undefined) return t('triggers.waiting_answer');
+		return q.hand_test.who ? tf('triggers.waiting_answer_from', { who: q.hand_test.who }) : t('triggers.waiting_answer_test_run');
 	}
 
 	// A completed plan keeps its pause (reopened, it would need the takeover still), but nothing is
@@ -714,7 +740,8 @@
 	function typeLabel(trigger: Trigger): string {
 		// Label from the clean effect·source axes (S3-behaviour-a). effect='run_workflow'
 		// covers an FK-nulled workflow trigger too (pipeline_id undefined but effect kept),
-		// which the old pipeline_id check mislabeled.
+		// which the old pipeline_id check mislabeled. A webhook trigger names its event instead.
+		if (trigger.webhook !== undefined) return webhookTypeLabel(trigger.webhook);
 		switch (trigger.effect) {
 			case 'run_workflow': return t('triggers.type_workflow');
 			case 'backup': return t('triggers.type_backup');
@@ -766,12 +793,17 @@
 		// A run the refused page alone kept from its work: lynox chose not to read, nothing broke.
 		// Amber, as a run that did not start, never the danger colour.
 		page_not_read: 'text-warning',
+		// A run the held overwrite alone kept from its work: lynox chose not to write, nothing broke.
+		rows_not_written: 'text-warning',
+		// A spending limit stopped a workflow run after some of its steps: they did their work, the
+		// rest did not run. Not a failure: amber, as a run that did not start.
+		limit_stopped: 'text-warning',
 	};
 	// Colour alone does not tell these apart from the rest (and not at all to a reader
 	// who does not see colour), so every run that did not succeed carries a word. `stopped`
 	// and `halted` share the muted colour, which makes the word the only thing that
 	// separates them; `failed` and `timeout` share the danger colour.
-	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read'> = {
+	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read' | 'tasks.run_rows_not_written' | 'tasks.run_limit_stopped'> = {
 		failed: 'tasks.run_failed',
 		timeout: 'tasks.run_timeout',
 		halted: 'tasks.run_halted',
@@ -779,13 +811,18 @@
 		stopped: 'tasks.run_stopped',
 		not_run: 'tasks.run_not_run',
 		page_not_read: 'tasks.run_page_not_read',
+		rows_not_written: 'tasks.run_rows_not_written',
+		limit_stopped: 'tasks.run_limit_stopped',
 	};
 	// The engine stores a run that refused a read as failed, and its cause beside it. Where the cause
 	// says the refused page was all that kept the run from its work (`only`), the card shows the run
 	// by it; a run that also failed for something else stays failed.
 	function shownRunStatus(trigger: Trigger): string {
 		const reason = trigger.blocked_reason;
-		return trigger.last_run_status === 'failed' && reason?.kind === 'read_refused' && reason.only === true ? 'page_not_read' : trigger.last_run_status ?? '';
+		if (trigger.last_run_status !== 'failed' || reason === undefined || reason === null) return trigger.last_run_status ?? '';
+		if (reason.kind === 'read_refused' && reason.only === true) return 'page_not_read';
+		if (reason.kind === 'overwrite_held' && reason.only === true) return 'rows_not_written';
+		return trigger.last_run_status;
 	}
 
 	$effect(() => { void loadTriggers(); void loadSettingsViewer(); /* both catch their errors */ });
@@ -807,6 +844,7 @@
 		<button onclick={createInChat} class="rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">+ {t('triggers.create_in_chat')}</button>
 	</div>
 	<p class="text-xs text-text-subtle mb-4">{t('triggers.subtitle')}</p>
+	<WebhookTriggerPanel owner={viewer === 'owner'} oncreated={() => void loadTriggers(true)} />
 
 	{#if error}
 		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">{error}</div>
@@ -840,7 +878,10 @@
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
 								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
 								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_') && !isBackupPlan(trigger)}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
-								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
+								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted" data-trigger-type>{typeLabel(trigger)}</span>
+								{#if trigger.webhook !== undefined && stateBadgeKey(trigger.webhook.state) !== null}
+									<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] px-1.5 py-0.5 {trigger.webhook.state === 'active' ? 'bg-success/10 text-success' : 'bg-warning/15 text-warning'}" data-webhook-state={trigger.webhook.state}>{t(stateBadgeKey(trigger.webhook.state)!)}</span>
+								{/if}
 								<!-- The backup plan: only the Backups page writes it, so it has no pause, chat or delete here. -->
 								{#if managedOnBackupsPage(trigger)}
 									<span class="shrink-0 text-[10px] text-text-muted" data-trigger-backup-plan>{t('triggers.managed_by_backups')}</span>
@@ -855,7 +896,17 @@
 								{#if held(trigger) && stampable(trigger)}
 									<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-warning/15 px-1.5 py-0.5 text-warning" data-trigger-held>{t('triggers.awaiting_confirmation')}</span>
 								{/if}
-								{#if trigger.running === true}
+								<!-- A run parked on a question is in flight but does nothing until it is answered:
+								     the row says what it waits for, and leads to the question where the reader may
+								     read its chat. "Running" would read as work going on. -->
+								{#if trigger.open_question}
+									{@const waitLabel = waitingLabel(trigger.open_question)}
+									{#if trigger.open_question.thread_id}
+										<a class="min-w-0 max-w-[16rem] truncate text-[10px] rounded-[var(--radius-sm)] bg-warning/15 px-1.5 py-0.5 text-warning underline" href={`/app?thread=${encodeURIComponent(trigger.open_question.thread_id)}`} title={waitLabel} data-trigger-waiting>{waitLabel}</a>
+									{:else}
+										<span class="min-w-0 max-w-[16rem] truncate text-[10px] rounded-[var(--radius-sm)] bg-warning/15 px-1.5 py-0.5 text-warning" title={waitLabel} data-trigger-waiting>{waitLabel}</span>
+									{/if}
+								{:else if trigger.running === true}
 									<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-accent/10 px-1.5 py-0.5 text-accent-text" data-trigger-running>{t('triggers.running')}</span>
 								{/if}
 								{#if pausedOpen(trigger)}
@@ -882,6 +933,9 @@
 							{/each}
 							<!-- A helper has no takeover button: who lets the plan run again is said here,
 							     visibly. A bulk run never reaches this pause (it has no helper's mark). -->
+							{#if trigger.webhook !== undefined}
+								<WebhookTriggerDetails triggerId={trigger.id} view={trigger.webhook} {fmtDate} onchanged={() => void loadTriggers(true)} />
+							{/if}
 							{#if viewer === 'mandate' && pausedOpen(trigger) && !(trigger.effect ?? '').startsWith('bulk_')}
 								<p class="mt-1 text-xs text-text-muted" data-trigger-paused-owner>{t('triggers.paused_owner_takes_over')}</p>
 							{/if}
@@ -940,11 +994,22 @@
 								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'read_refused' && trigger.blocked_reason.asks === true}
 								<p class="mt-1 text-xs text-text-muted break-words" data-read-refused-way>{t('triggers.run_cause.read_refused_way')}</p>
 								{/if}
+								<!-- A run that held an overwrite and was also stopped by a spending limit says so after the cause:
+								     the held overwrite is the cause named, and without this line the limit is told nowhere
+								     (a run started by hand opens no thread). The engine sends it to the owner only. -->
+								{#if trigger.blocked_reason.kind === 'overwrite_held' && trigger.blocked_reason.limitStopped === true}
+								<p class="mt-1 text-xs text-text-muted break-words" data-overwrite-held-limit-stopped>{t('triggers.run_cause.overwrite_held_limit_stopped')}</p>
+								{/if}
+								<!-- The same for a held overwrite: a run on its own is held again; in the chat lynox asks the
+								     owner before it overwrites. -->
+								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'overwrite_held' && trigger.blocked_reason.asks === true}
+								<p class="mt-1 text-xs text-text-muted break-words" data-overwrite-held-way>{t('triggers.run_cause.overwrite_held_way')}</p>
+								{/if}
 							{/if}
 							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
 							     line points to the run, where it is shown. Only where the engine named a run the reader
 							     may open. -->
-							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read'}
+							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read' && shownRunStatus(trigger) !== 'rows_not_written'}
 								{@const runHref = failedRunLink(trigger)!}
 								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>
 							{/if}

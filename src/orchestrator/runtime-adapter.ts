@@ -148,6 +148,9 @@ export interface RunTaint {
    *  unrecorded origin (`IAgent.noteUnrecordedWithheld`): the run's report then names the way.
    *  Nothing a step reads or returns sets it. */
   unrecordedWithheld?: true | undefined;
+  /** With `unrecordedOrigin`: the owner can confirm the workflow as theirs (`origin-confirm.ts`), so
+   *  the run's report names that way for writes the grant withheld. Never taken from a calling agent. */
+  originConfirmable?: true | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -982,6 +985,9 @@ export async function spawnViaAgent(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1164,6 +1170,8 @@ export async function spawnViaAgent(
     // tag), so an isDangerous guard decision during this step is stamped onto
     // the append-only audit with the run it occurred in.
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     // The engine's context, as for an inline step. Without it the Agent builds an empty
     // one: its guard decisions reach no audit trail, its helper model calls go unmetered,
     // and it sees no API profiles. (The definition's own tools are called with their input
@@ -1237,9 +1245,9 @@ export async function spawnViaAgent(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
@@ -1488,6 +1496,9 @@ export async function spawnInline(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1747,6 +1758,8 @@ export async function spawnInline(
     durableMemoryEnabled: config.durable_memory_enabled === true,
     // A2: stamp guard decisions during this inline step onto the audit (see spawnViaAgent).
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     toolContext: parentToolContext,
     // The step runs the parent's task and memory tools, which filter by `agent.activeScopes`:
     // inherit the calling session's scopes so a step sees no more than its caller.
@@ -1842,15 +1855,59 @@ export async function spawnInline(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
     // Deregister + backstop fold — see spawnViaAgent's finally.
     taintWiring.release(agent);
   }
+}
+
+/** What a step's agent had spent when its spawn threw, by the error it threw. */
+interface SpendOnThrow {
+  /** Tokens of the turns that answered in full (the turn-end events the spawn counted). */
+  tokensIn: number;
+  tokensOut: number;
+  /** The upper bound of a call cut off mid-stream before its turn end was counted (the agent's
+   *  stopped-call booking), already priced; 0 when no such call was cut. */
+  stoppedCallUsd: number;
+}
+const spentWhenThrown = new WeakMap<object, SpendOnThrow>();
+
+/**
+ * What the agent booked to its caps for calls it cut off mid-stream (a timeout, the owner's stop, a
+ * provider error after the provider answered) and whose turn end the spawn never counted: their
+ * upper bound. A call cut off after its turn end is in the spawn's tokens already and adds nothing.
+ * 0 when it cannot be read.
+ */
+function stoppedCallUsd(agent: { getStoppedCallUncountedCostUsd?: () => number }): number {
+  try {
+    const usd = typeof agent.getStoppedCallUncountedCostUsd === 'function' ? agent.getStoppedCallUncountedCostUsd() : 0;
+    return Number.isFinite(usd) && usd > 0 ? usd : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Mark `err` with what a step's agent had spent when its spawn ended in a throw (a timeout, the
+ * owner's stop, a provider error after some turns answered): the tokens of the turns that answered,
+ * and the upper bound of a call cut off mid-stream. Returns `err` unchanged, so the runner can still
+ * stamp and book what the step cost; the error keeps its type and message.
+ */
+export function withStepSpend<E>(err: E, tokensIn: number, tokensOut: number, stoppedCallUsdValue = 0): E {
+  if (typeof err === 'object' && err !== null && (tokensIn > 0 || tokensOut > 0 || stoppedCallUsdValue > 0)) {
+    spentWhenThrown.set(err, { tokensIn, tokensOut, stoppedCallUsd: stoppedCallUsdValue });
+  }
+  return err;
+}
+
+/** What {@link withStepSpend} marked on `err`, or `undefined` when it carries nothing. */
+export function stepSpendOnThrow(err: unknown): SpendOnThrow | undefined {
+  return typeof err === 'object' && err !== null ? spentWhenThrown.get(err) : undefined;
 }
 
 /**
@@ -1922,6 +1979,11 @@ export async function spawnPipeline(
   /** The source of the run that holds this step. Last, for the reason given above; absent = a run
    *  of no saved workflow. */
   parentSource?: RunSource | undefined,
+  /** The holding run's stop and end, handed to the nested run so it starts no further step once
+   *  either is aborted (`RunManifestOptions.stopSignal`, `endSignal`, `endError`). The abort scope
+   *  ends the step agents in flight only: a later phase's agent joins the scope after its abort.
+   *  Last, for the reason given above; absent = the nested run reads neither. */
+  parentEnd?: { stopSignal?: AbortSignal | undefined; endSignal?: AbortSignal | undefined; endError?: string | undefined } | undefined,
 ): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number }> {
   const { runManifest } = await import('./runner.js');
 
@@ -1997,6 +2059,10 @@ export async function spawnPipeline(
     // pipeline's agents reachable by nothing, which is the shape the scoping is meant to
     // remove rather than relocate.
     abortScope,
+    // …and it ends with the run that holds it: a stop or an end of that run starts no further sub-step.
+    stopSignal: parentEnd?.stopSignal,
+    endSignal: parentEnd?.endSignal,
+    endError: parentEnd?.endError,
     // The nested run's steps are built for the same principal as this one (absent = the owner, 1173).
     principal: principal ?? OWNER_PRINCIPAL,
     // …and with the same ToolContext, so they run under the engine's egress policy.

@@ -127,6 +127,7 @@ const FUNNEL_CALLERS: Record<string, string> = {
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(chat)': 'attachChatReadCredential: the chat a catalog read is made for',
   'core/worker-loop.ts|attachStoredCredential|{ bulkRunId: run.id }': 'the bulk worker: the run it reads or writes for',
   'server/http-api.ts|attachStoredCredential|{ bulkRunId: runId }': 'the bulk reach check: the run it checks',
+  'core/engine.ts|attachStoredCredential|{ bulkRunId: `webhook-subscription:${connectionId}` }': 'a webhook subscription call: a container of its own per connection',
 };
 
 describe('every caller of the credential funnel names its container', () => {
@@ -234,9 +235,9 @@ describe('the exchange pass is minted in one place, for the connect callback alo
     expect(callers).toEqual(['core/contained-providers.ts', 'core/session.ts', 'core/store-token-refresh.ts', 'tools/builtin/http.ts']);
     const session = readFileSync(join(SRC, 'core/session.ts'), 'utf-8');
     // The second argument is the plan lock, true when the turn's model may not plan a bulk run: the run
-    // mirror's and the agent's, by name.
-    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), mirrorPlanLocked, mirrorBulkOn\)/g) ?? []).toHaveLength(1);
-    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), bulkPlanLocked, bulkRunsOn\)/g) ?? []).toHaveLength(1);
+    // mirror's and the agent's, by name. The last says whether the instance can keep store data.
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), mirrorPlanLocked, mirrorBulkOn, keepsStoreData\(this\.engine\)\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), bulkPlanLocked, bulkRunsOn, keepsStoreData\(engine\)\)/g) ?? []).toHaveLength(1);
     expect(session.match(/shopifyPresetSuffix\(/g) ?? []).toHaveLength(2);
   });
 

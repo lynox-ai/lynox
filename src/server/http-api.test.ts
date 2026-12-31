@@ -378,6 +378,7 @@ vi.mock('../core/engine.js', () => ({
     this.getMandateEnds = vi.fn().mockReturnValue(null);
     this.getLegacyMemoryReason = vi.fn().mockReturnValue(null);
     this.getSearchProbeState = vi.fn().mockReturnValue('unconfigured');
+    this.getBackupRetentionState = vi.fn().mockReturnValue('ok');
     this.getSecretReleases = vi.fn().mockReturnValue(null);
     // Each vault secret bound as the boot migration binds it, over whatever store the test swaps
     // in (`tests/helpers/vault-bindings.ts`). The callback tests' token endpoint comes from the
@@ -482,6 +483,8 @@ vi.mock('../core/engine.js', () => ({
       workflowMandateShaped: vi.fn().mockReturnValue(false),
       // A workflow here was saved by a chat that read nothing from outside: its preview marks no site.
       workflowReadsForeign: vi.fn().mockReturnValue(false),
+      // ...and records where it came from: nothing for the owner to confirm (`origin-confirm.ts`).
+      workflowOriginConfirmable: vi.fn().mockReturnValue(false),
       workflowStampDigest: vi.fn().mockReturnValue('digest-1'),
       getWorkflowExact: vi.fn().mockReturnValue(undefined),
       getTask: vi.fn().mockReturnValue({ id: 'sched-1', enabled: 0 }),
@@ -540,6 +543,9 @@ vi.mock('../core/engine.js', () => ({
     this.getOwnerSessions = vi.fn().mockReturnValue(null);
     this.liveOwnerGeneration = vi.fn().mockReturnValue(0);
     this.getApiStore = mockGetApiStore;
+    // Before a connection goes, the engine deletes its webhook triggers' subscriptions; none here.
+    this.beforeConnectionRemoved = vi.fn().mockResolvedValue(undefined);
+    this.getWebhookSubscriptions = vi.fn().mockResolvedValue(null);
     // R2b subject-graph surface — null by default (flag off); route tests swap in.
     // getSubjectStore is also read by GET /api/config (has_subject_graph capability).
     this.getSubjectStore = vi.fn().mockReturnValue(null);
@@ -1114,6 +1120,27 @@ describe('LynoxHTTPApi', () => {
         const fixtureStructure = dropOptional(structure(fixture) as Record<string, unknown>);
         if (fixtureStructure['build_sha'] === 'string') fixtureStructure['build_sha'] = 'null|string';
         expect(liveStructure, `live /health diverges from fixtures/${name}`).toEqual(fixtureStructure);
+      }
+    });
+  });
+
+  describe('boot log: a proxy interface the engine cannot use', () => {
+    // With it, every request keys on the proxy's own address, so all clients share one window.
+    // Its own instance, so the line is written by this start and counted from it.
+    it('says so once at start when LYNOX_TRUSTED_PROXY_INTERFACE is set but blank', async () => {
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = ' ';
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const own = new LynoxHTTPApi();
+      try {
+        await own.init();
+        await own.start(0);
+        const lines = stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('client address:'));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatch(/all clients share one rate limit/);
+      } finally {
+        stderr.mockRestore();
+        delete process.env['LYNOX_TRUSTED_PROXY_INTERFACE'];
+        await own.shutdown();
       }
     });
   });
@@ -1885,6 +1912,111 @@ describe('LynoxHTTPApi', () => {
           expect(await rowsFor({ cookie: `lynox_session=${webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token}` })).toEqual([['old-1', false], ['own-1', false], ['remind-1', false]]);
         } finally { [ref['getTaskManager'], ref['getWorkerLoop']] = saved; }
       });
+    });
+
+    describe('confirm a workflow\'s origin', () => {
+      const OLD = { id: 'wf-old', name: 'Bericht', goal: 'Send the weekly report', steps: [{ id: 's1', task: 'send the report', tool: 'send_email', input_template: { to: 'anna@firma.ch' } }], parameters: [{ name: 'month', description: '', type: 'string', defaultValue: 'May' }] };
+      const SHOWN = 'a'.repeat(64);
+      const withHistory = async <T>(shown: { expect: string } | 'not_confirmable' | undefined, outcome: string, run: (confirmed: Array<[string, string]>) => Promise<T>): Promise<T> => {
+        const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const saved = ref['getRunHistory'];
+        const confirmed: Array<[string, string]> = [];
+        ref['getRunHistory'] = () => ({
+          getWorkflowExact: (id: string) => (id === OLD.id ? OLD : undefined),
+          workflowOriginConfirmExpect: () => shown,
+          confirmWorkflowOrigin: (id: string, expect: string) => { confirmed.push([id, expect]); return outcome; },
+        });
+        try { return await run(confirmed); } finally { ref['getRunHistory'] = saved; }
+      };
+      const post = (headers: Record<string, string>, body: unknown, id = OLD.id): Promise<Response> => fetch(`${baseUrl}/api/workflows/${id}/confirm-origin`, {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const owner = (): Record<string, string> => ({ cookie: `lynox_session=${webUiLoginSession(TEST_SECRET, null)!.token}` });
+
+      it('the owner\'s browser session sees the steps and confirms what the preview showed', async () => {
+        repayRateWindow();
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          const res = await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: owner() });
+          expect(res.status).toBe(200);
+          const shown = await res.json() as { name: string; goal: string; steps: Array<{ task: string; tool: unknown; inputTemplate: unknown }>; parameters: unknown; expect: string };
+          // The goal the run takes, and each step's recorded call: what the owner confirms is what runs.
+          expect([shown.name, shown.goal, shown.expect]).toEqual(['Bericht', 'Send the weekly report', SHOWN]);
+          expect(shown.steps.map((st) => [st.task, st.tool, st.inputTemplate])).toEqual(Array.of(['send the report', 'send_email', { to: 'anna@firma.ch' }]));
+          expect(shown.parameters).toEqual(Array.of({ name: 'month', default: 'May' }));
+          const ok = await post(owner(), { expect: shown.expect });
+          expect(ok.status).toBe(200);
+          expect(await ok.json()).toEqual({ confirmed: true });
+          expect(confirmed).toEqual(Array.of([OLD.id, SHOWN]));
+        });
+      });
+
+      it('a token is refused, the owner\'s own included, and nothing is confirmed', async () => {
+        repayRateWindow();
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          const res = await post(authHeaders(), { expect: SHOWN });
+          expect(res.status).toBe(403);
+          expect(((await res.json()) as { code?: string }).code).toBe('session_only');
+          expect(confirmed).toEqual([]);
+        });
+      });
+
+      it('a mandate\'s session is refused for the preview and the confirmation, and nothing is confirmed', async () => {
+        repayRateWindow();
+        const member = { cookie: `lynox_session=${webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token}` };
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          expect((await post(member, { expect: SHOWN })).status).toBe(403);
+          expect((await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: member })).status).toBe(403);
+          expect(confirmed).toEqual([]);
+        });
+      });
+
+      it('without "expect" nothing is confirmed', async () => {
+        repayRateWindow();
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          const res = await post(owner(), {});
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { code?: string }).code).toBe('expect_required');
+          expect(confirmed).toEqual([]);
+        });
+      });
+
+      it('answers what the store decided: changed, not confirmable, not found', async () => {
+        repayRateWindow();
+        for (const [outcome, status, code] of Array.of(['changed', 409, 'changed'] as const, ['not_confirmable', 409, 'not_confirmable'] as const, ['not_found', 404, undefined] as const)) {
+          await withHistory({ expect: SHOWN }, outcome, async () => {
+            const res = await post(owner(), { expect: SHOWN });
+            expect(res.status).toBe(status);
+            expect(((await res.json()) as { code?: string }).code).toBe(code);
+          });
+        }
+        // A workflow the confirmation does not accept has no preview either, and no row none at all.
+        await withHistory('not_confirmable', 'confirmed', async () => {
+          const res = await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: owner() });
+          expect(res.status).toBe(409);
+          expect(((await res.json()) as { code?: string }).code).toBe('not_confirmable');
+        });
+        await withHistory(undefined, 'confirmed', async (confirmed) => {
+          expect((await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: owner() })).status).toBe(404);
+          expect((await post(owner(), { expect: SHOWN }, 'wf-none')).status).toBe(404);
+          expect(confirmed).toEqual([]);
+        });
+      });
+    });
+
+    it('no tool reaches the route that confirms a workflow\'s origin', () => {
+      const hits: string[] = [];
+      const walk = (dir: string): void => {
+        for (const name of readdirSync(dir)) {
+          const path = join(dir, name);
+          if (statSync(path).isDirectory()) { walk(path); continue; }
+          if (!path.endsWith('.ts') || path.endsWith('.test.ts')) continue;
+          const text = readFileSync(path, 'utf8');
+          if (text.includes('confirm-origin') || text.includes('confirmWorkflowOrigin') || text.includes('confirmOwnerOrigin')) hits.push(path.slice(path.indexOf('src/')));
+        }
+      };
+      walk(join(import.meta.dirname, '..'));
+      // Positive control: the scan finds the route and the store.
+      expect(hits.sort()).toEqual(['src/core/run-history.ts', 'src/core/workflow-store.ts', 'src/server/http-api.ts']);
     });
 
     it('no tool reaches the route that confirms a trigger\'s recipients', () => {
@@ -3211,6 +3343,24 @@ describe('LynoxHTTPApi', () => {
           ref.getMandateEnds = origEnds;
         }
       });
+    });
+
+    it('says in `done` whether the run\'s documents may show in a frame, read after the run', async () => {
+      const eng = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const orig = eng['getToolContext'] as () => Record<string, unknown>;
+      let contained = false;
+      eng['getToolContext'] = () => ({ ...orig(), containment: { threadStates: (ids: string[]) => ({ contained: new Set(contained ? ids : []), unknown: new Set<string>() }) } });
+      // The run reads a store: the chat is contained from then on.
+      mockSessionRun.mockImplementation(async () => { contained = true; return 'done'; });
+      try {
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'read the shop' }) });
+        const text = await res.text();
+        const done = text.split('\n\n').find((e) => e.startsWith('event: done'));
+        expect(done, 'positive control: the run finished').toBeDefined();
+        expect(JSON.parse(done!.split('data: ')[1]!)['frames']).toBe('contained');
+      } finally {
+        eng['getToolContext'] = orig;
+      }
     });
 
     it('streams SSE events for a run', async () => {
@@ -5907,8 +6057,16 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        // Read now, asserted once the second message is sent: a throw before that would leave its
+        // queued run implementation to the next test.
+        const firstHeld = held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
+        expect(firstHeld, 'positive control: the first message held the thread').toBe(true);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
         expect(slots.has(sid), 'positive control: no slot set').toBe(false);
         openA();
@@ -5966,8 +6124,16 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        // Read now, asserted once the second message is sent: a throw before that would leave its
+        // queued run implementation to the next test.
+        const firstHeld = held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
+        expect(firstHeld, 'positive control: the first message held the thread').toBe(true);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
         openA();
         await wait(() => finishA !== undefined);
@@ -19022,6 +19188,27 @@ describe('LynoxHTTPApi', () => {
       ]);
     });
 
+    it('GET /api/workflows/library flags a workflow whose origin the owner can confirm, for the owner only', async () => {
+      mockHistoryGetPlannedPipelines.mockReturnValue([
+        { id: 'wf-old', manifest_name: 'Old', manifest_json: JSON.stringify({ template: true, name: 'Old', steps: [{ id: 's1', task: 't' }] }), step_count: 1, started_at: '2026-05-21T00:00:00Z' },
+        { id: 'wf-new', manifest_name: 'New', manifest_json: JSON.stringify({ template: true, name: 'New', steps: [{ id: 's1', task: 't' }] }), step_count: 1, started_at: '2026-05-21T00:00:00Z' },
+      ]);
+      const history = (api as unknown as { engine: { getRunHistory: () => { workflowOriginConfirmable: ReturnType<typeof vi.fn> } } }).engine.getRunHistory();
+      history.workflowOriginConfirmable.mockImplementation((id: string) => id === 'wf-old');
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      const flags = async (): Promise<Array<[string, unknown]>> =>
+        ((await (await jsonFetch('/api/workflows/library')).json()) as { workflows: Array<{ id: string; originConfirmable?: unknown }> }).workflows.map((w) => [w.id, w.originConfirmable]);
+      try {
+        expect(await flags()).toEqual(Array.of(['wf-old', true], ['wf-new', undefined]));
+        api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'ida@kanzlei.example', mandateId: 'grant-ida' }));
+        expect(await flags()).toEqual(Array.of(['wf-old', undefined], ['wf-new', undefined]));
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
+        history.workflowOriginConfirmable.mockReturnValue(false);
+      }
+    });
+
     it('GET /api/workflows/library drops malformed steps, keeps raw step_count', async () => {
       mockHistoryGetPlannedPipelines.mockReturnValue([
         { id: 'wf-m', manifest_name: 'Mixed', manifest_json: JSON.stringify({
@@ -30480,7 +30667,7 @@ describe('mandate stance of every user route', () => {
 
     it('refuses a mandate at an owner-only GET when it comes as HEAD, which runs the GET handler', async () => {
       const closed = users().filter(r => r.method === 'GET' && r.stance?.kind === 'owner-only');
-      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/keyword-settings', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
+      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/keyword-settings', 'GET /api/plugin-door-allows', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/triggers/webhook/stance-probe/events', 'GET /api/workflows/stance-probe/confirm-origin-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
       api.setPrincipalResolverForTesting(() => MANDATE);
       for (const r of closed) {
         const res = await jsonFetch(concrete(r.path), { method: 'HEAD' });
@@ -33760,5 +33947,312 @@ describe('POST /api/api-profiles/:id/release: the owner releases a saved connect
   it('for a profile that does not exist it answers 404', async () => {
     await harness(base('crm'));
     expect((await release(ownerSessionFetch, 'nope')).status).toBe(404);
+  });
+});
+
+// The plugin doors the owner lets be treated like other writes (`plugin-door-allow.ts`): listed for
+// the owner, taken back only in the owner's browser session, each change recorded before it is made.
+describe('/api/plugin-door-allows: the plugin doors treated like other writes', () => {
+  const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'recipient@example.invalid', mandateId: 'TEST-MANDATE-1' };
+  const DOOR = { host: 'shop.example.com', door: 'rest', name: 'acme-pay/v1' } as const;
+  const path = (d: { host: string; door: string; name: string } = DOOR): string =>
+    `/api/plugin-door-allows/${encodeURIComponent(d.host)}/${encodeURIComponent(d.door)}/${encodeURIComponent(d.name)}`;
+
+  /** A real store on its own engine.db, and an audit log that keeps its rows, swapped in for one test. */
+  async function doors() {
+    const { PluginDoorAllowStore } = await import('../core/plugin-door-allow.js');
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-plugin-doors-'));
+    const edb = new EngineDb(join(dir, 'engine.db'));
+    const store = new PluginDoorAllowStore(edb.getDb());
+    const rows: Array<Record<string, unknown>> = [];
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    const origDoors = engineRef['getPluginDoorAllows'];
+    const origLog = engineRef['getAuditLog'];
+    engineRef['getPluginDoorAllows'] = () => store;
+    engineRef['getAuditLog'] = () => ({ record: (e: Record<string, unknown>): void => { rows.push(e); } });
+    onTestFinished(() => {
+      engineRef['getPluginDoorAllows'] = origDoors;
+      engineRef['getAuditLog'] = origLog;
+      api.setPrincipalResolverForTesting(() => OWNER_PRINCIPAL);
+      edb.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    return { store, rows, engineRef };
+  }
+
+  beforeEach(() => { repayRateWindow(); vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET); });
+
+  it('lists each door for the owner with the route it reads as', async () => {
+    const { store } = await doors();
+    store.add(DOOR, 'owner');
+    store.add({ host: 'shop.example.com', door: 'wc_ajax', name: 'acme_x' }, 'owner');
+    const res = await ownerSessionFetch('/api/plugin-door-allows');
+    expect(res.status).toBe(200);
+    const body = await res.json() as { allows: Array<{ route: string; host: string }> };
+    expect(body.allows.map((a) => `${a.route} ${a.host}`).sort()).toEqual(['acme-pay/v1 shop.example.com', 'wc-ajax=acme_x shop.example.com']);
+  });
+
+  it('takes a door back in the owner\'s browser session, and records it before and after', async () => {
+    const { store, rows } = await doors();
+    store.add(DOOR, 'owner');
+    const res = await ownerSessionFetch(path(), { method: 'DELETE' });
+    expect(res.status).toBe(200);
+    expect(store.list()).toEqual([]);
+    expect(rows.map((r) => [r['action'], r['target'], r['phase']])).toEqual([
+      ['DELETE /api/plugin-door-allows/:host/:door/:name', 'shop.example.com rest acme-pay/v1', 'attempt'],
+      ['DELETE /api/plugin-door-allows/:host/:door/:name', 'shop.example.com rest acme-pay/v1', 'done'],
+    ]);
+    expect(rows[0]!['principal']).toEqual(OWNER_PRINCIPAL);
+    expect(rows[0]!['correlationId']).toBe(rows[1]!['correlationId']);
+    // Taken back already: nothing to take back.
+    expect((await ownerSessionFetch(path(), { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('with a token, the owner\'s included, takes nothing back (403 session_only)', async () => {
+    const { store, rows } = await doors();
+    store.add(DOOR, 'owner');
+    const res = await jsonFetch(path(), { method: 'DELETE' });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code?: string }).code).toBe('session_only');
+    expect(store.list()).toHaveLength(1);
+    expect(rows).toEqual([]);
+  });
+
+  it('is the owner\'s alone: a mandate neither sees the list nor takes a door back', async () => {
+    const { store, rows } = await doors();
+    store.add(DOOR, 'owner');
+    api.setPrincipalResolverForTesting(() => MANDATE);
+    expect((await ownerSessionFetch('/api/plugin-door-allows')).status).toBe(403);
+    expect((await ownerSessionFetch(path(), { method: 'DELETE' })).status).toBe(403);
+    expect(store.list()).toHaveLength(1);
+    // Only the mandate's refused attempt is recorded: no change was tried.
+    expect(rows.filter((r) => r['action'] === 'DELETE /api/plugin-door-allows/:host/:door/:name').map((r) => r['phase'])).toEqual(['refused']);
+  });
+
+  it.each([
+    ['there is no audit log', 'log', () => null],
+    ['the audit log refuses the row', 'log', () => ({ record: (): void => { throw new Error('disk full'); } })],
+    ['the row cannot be removed', 'store', null],
+  ] as const)('when %s it changes nothing (503)', async (_what, part, log) => {
+    const { store, engineRef } = await doors();
+    store.add(DOOR, 'owner');
+    if (part === 'log') engineRef['getAuditLog'] = log;
+    const refuse = part === 'store' ? vi.spyOn(store, 'remove').mockImplementation(() => { throw new Error('SQLITE_FULL'); }) : undefined;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const res = await ownerSessionFetch(path(), { method: 'DELETE' });
+    stderr.mockRestore();
+    refuse?.mockRestore();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { code?: string }).code).toBe('door_unsaved');
+    expect(store.list()).toHaveLength(1);
+  });
+
+  // The door question's second yes (`guard-door`'s `allow-door`): it stores the door the engine
+  // stored with its question, for the owner in the browser session alone, once per question.
+  describe('the yes at the door question', () => {
+    liveMandateEnds();
+    async function questions() {
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-door-reply-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore } = await import('../core/prompt-store.js');
+      const ps = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const orig = engineRef['getPromptStore'];
+      engineRef['getPromptStore'] = () => ps;
+      onTestFinished(() => { engineRef['getPromptStore'] = orig; history.close(); rmSync(dir, { recursive: true, force: true }); });
+      return ps;
+    }
+    const ask = (ps: import('../core/prompt-store.js').PromptStore, sid: string, door: unknown = DOOR, kind: 'guard-door' | 'guard' = 'guard-door', principal?: RequestPrincipal): string =>
+      ps.insertAskUser(sid, 'POST https://shop.example.com/wp-json/acme-pay/v1/express/order', kind === 'guard-door' ? ['allow', 'allow-door', 'deny'] : ['allow', 'deny'], false, undefined, undefined, undefined, principal ? { principal } : undefined, kind, undefined, undefined, door as never);
+    const reply = (fetcher: typeof jsonFetch, sid: string, promptId: string, answer: string, headers: Record<string, string> = {}): Promise<Response> =>
+      fetcher(`/api/sessions/${sid}/reply`, { method: 'POST', body: JSON.stringify({ promptId, answer }), headers });
+    const doorRows = (rows: Array<Record<string, unknown>>): unknown[] => rows.filter((r) => r['action'] === 'plugin-door:allow').map((r) => [r['target'], r['phase']]);
+
+    it('in the owner\'s browser session stores the door the question names, records it, then answers', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door');
+      // The door comes back with the question on a reload.
+      const open = await (await ownerSessionFetch('/api/sessions/s-door/pending-prompt')).json() as { consent?: string; consentDoor?: unknown };
+      expect(open).toMatchObject({ consent: 'guard-door', consentDoor: DOOR });
+      const res = await reply(ownerSessionFetch, 's-door', id, 'allow-door');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(store.list().map((r) => [r.host, r.door, r.name])).toEqual([[DOOR.host, DOOR.door, DOOR.name]]);
+      expect(ps.getById(id)?.answer).toBe('allow-door');
+      expect(doorRows(rows)).toEqual([['shop.example.com rest acme-pay/v1', 'attempt'], ['shop.example.com rest acme-pay/v1', 'done']]);
+      // One answer per question: a second one stores nothing and records nothing.
+      store.remove(DOOR);
+      const again = await reply(ownerSessionFetch, 's-door', id, 'allow-door');
+      expect(((await again.json()) as { idempotent?: boolean }).idempotent).toBe(true);
+      expect(store.list()).toEqual([]);
+      expect(doorRows(rows)).toHaveLength(2);
+    });
+
+    it('with a token, the owner\'s included, stores nothing, records nothing, and the question stays open (403)', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-token');
+      const res = await reply(jsonFetch, 's-door-token', id, 'allow-door');
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe('owner_session_only');
+      expect(store.list()).toEqual([]);
+      expect(ps.getById(id)?.status).toBe('pending');
+      expect(ps.getById(id)?.answer ?? null).toBeNull();
+      expect(rows).toEqual([]);
+      // CONTROL: the plain yes still answers through the token.
+      expect((await reply(jsonFetch, 's-door-token', id, 'allow')).status).toBe(200);
+      expect(ps.getById(id)?.answer).toBe('allow');
+      expect(store.list()).toEqual([]);
+    });
+
+    it('for a mandate in the browser, at its own question, stores nothing, records nothing, and the question stays open (403)', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      // The mandate's own run asked it, so the mandate may answer it at all.
+      const id = ask(ps, 's-door-mandate', DOOR, 'guard-door', MANDATE);
+      api.setPrincipalResolverForTesting(() => MANDATE);
+      const res = await reply(ownerSessionFetch, 's-door-mandate', id, 'allow-door');
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe('owner_session_only');
+      expect(store.list()).toEqual([]);
+      expect(ps.getById(id)?.status).toBe('pending');
+      // Its request is in the trail, as every request of a mandate is; no answer and no door are.
+      expect(rows.filter((r) => r['action'] === 'plan:answer' || r['action'] === 'plugin-door:allow')).toEqual([]);
+      // CONTROL: the mandate's plain yes to its own question is taken, and recorded as an answer.
+      expect((await reply(ownerSessionFetch, 's-door-mandate', id, 'allow')).status).toBe(200);
+      expect(ps.getById(id)?.answer).toBe('allow');
+      expect(rows.filter((r) => r['action'] === 'plan:answer')).toHaveLength(1);
+      expect(store.list()).toEqual([]);
+    });
+
+    it('reads the kind from the engine\'s marker, never from the options: elsewhere the same word stores nothing', async () => {
+      const { store } = await doors();
+      const ps = await questions();
+      // A question the model wrote, with the word as an option: an ordinary answer.
+      const plain = ps.insertAskUser('s-door-plain', 'Which?', ['allow-door', 'deny']);
+      expect(await (await reply(ownerSessionFetch, 's-door-plain', plain, 'allow-door')).json()).toEqual({ ok: true });
+      // The plain guard question: the word is no key of it.
+      const guard = ask(ps, 's-door-guard', DOOR, 'guard');
+      expect(((await (await reply(ownerSessionFetch, 's-door-guard', guard, 'allow-door')).json()) as { refused?: string }).refused).toBe('unrecognised_answer');
+      expect(store.list()).toEqual([]);
+    });
+
+    it('stores nothing for a question that is closed or in another session', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-closed');
+      expect((await reply(ownerSessionFetch, 's-door-other', id, 'allow-door')).status).toBe(409);
+      // Withdrawn, as a deleted thread withdraws its question.
+      expect(ps.withdrawForDeletedThread('s-door-closed')).toBe(1);
+      expect((await reply(ownerSessionFetch, 's-door-closed', id, 'allow-door')).status).toBe(410);
+      // Expired.
+      const late = ask(ps, 's-door-expired');
+      expect(ps.expirePrompt(late, 'timed_out')).toBe(true);
+      expect((await reply(ownerSessionFetch, 's-door-expired', late, 'allow-door')).status).toBe(410);
+      expect(store.list()).toEqual([]);
+      // Not even for a moment: no change was tried.
+      expect(doorRows(rows)).toEqual([]);
+    });
+
+    it('when the door cannot be stored, nothing is answered and the question stays open (503)', async () => {
+      const { store, engineRef } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-503');
+      engineRef['getAuditLog'] = () => ({ record: (): void => { throw new Error('disk full'); } });
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const res = await reply(ownerSessionFetch, 's-door-503', id, 'allow-door');
+      stderr.mockRestore();
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as { code?: string }).code).toBe('door_unsaved');
+      expect(store.list()).toEqual([]);
+      expect(ps.getById(id)?.status).toBe('pending');
+      // The same when the row itself cannot be written.
+      engineRef['getAuditLog'] = () => ({ record: (): void => {} });
+      const refuse = vi.spyOn(store, 'add').mockImplementation(() => { throw new Error('SQLITE_FULL'); });
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      expect((await reply(ownerSessionFetch, 's-door-503', id, 'allow-door')).status).toBe(503);
+      err.mockRestore();
+      refuse.mockRestore();
+      expect(ps.getById(id)?.status).toBe('pending');
+      // And with no store at all.
+      engineRef['getPluginDoorAllows'] = () => null;
+      expect((await reply(ownerSessionFetch, 's-door-503', id, 'allow-door')).status).toBe(503);
+      expect(ps.getById(id)?.status).toBe('pending');
+    });
+
+    const takeBackRows = (rows: Array<Record<string, unknown>>): unknown[] => rows.filter((r) => r['action'] === 'plugin-door:take-back').map((r) => [r['target'], r['phase']]);
+
+    it('takes back a door it stored when the question could no longer be answered, and records that', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-late');
+      const late = vi.spyOn(ps, 'answerUser').mockReturnValue(false);
+      const res = await reply(ownerSessionFetch, 's-door-late', id, 'allow-door');
+      late.mockRestore();
+      expect(res.status).toBe(410);
+      expect(store.list()).toEqual([]);
+      // The trail holds the yes and its take-back, each with its outcome.
+      expect(doorRows(rows)).toEqual([['shop.example.com rest acme-pay/v1', 'attempt'], ['shop.example.com rest acme-pay/v1', 'done']]);
+      expect(takeBackRows(rows)).toEqual([['shop.example.com rest acme-pay/v1', 'attempt'], ['shop.example.com rest acme-pay/v1', 'done']]);
+      // CONTROL: a door stored before stays when the answer fails, and nothing is taken back.
+      rows.length = 0;
+      store.add(DOOR, 'owner');
+      const again = vi.spyOn(ps, 'answerUser').mockReturnValue(false);
+      await reply(ownerSessionFetch, 's-door-late', id, 'allow-door');
+      again.mockRestore();
+      expect(store.list()).toHaveLength(1);
+      expect(takeBackRows(rows)).toEqual([]);
+    });
+
+    it('stores no door for a question still marked open whose time has run out', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-ran-out');
+      // Its time is up, and no sweep has marked it yet.
+      const real = ps.getById.bind(ps);
+      const ranOut = vi.spyOn(ps, 'getById').mockImplementation((promptId: string) => {
+        const row = real(promptId);
+        return row === undefined ? row : { ...row, expires_at: new Date(Date.now() - 1000).toISOString() };
+      });
+      const res = await reply(ownerSessionFetch, 's-door-ran-out', id, 'allow-door');
+      ranOut.mockRestore();
+      expect(res.status).toBe(410);
+      expect(store.list()).toEqual([]);
+      // Not stored for a moment either: no change was tried, so nothing is taken back.
+      expect(doorRows(rows)).toEqual([]);
+      expect(takeBackRows(rows)).toEqual([]);
+    });
+
+    it('records a take-back that fails as failed, and the door stays listed', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-late-fail');
+      const late = vi.spyOn(ps, 'answerUser').mockReturnValue(false);
+      const stuck = vi.spyOn(store, 'remove').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const res = await reply(ownerSessionFetch, 's-door-late-fail', id, 'allow-door');
+      stderr.mockRestore();
+      stuck.mockRestore();
+      late.mockRestore();
+      expect(res.status).toBe(410);
+      expect(store.list()).toHaveLength(1);
+      expect(takeBackRows(rows)).toEqual([['shop.example.com rest acme-pay/v1', 'attempt'], ['shop.example.com rest acme-pay/v1', 'failed']]);
+    });
+
+    it('with no door stored beside the question stores nothing (409)', async () => {
+      const { store } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-none', { host: 'shop.example.com', door: 'other', name: 'x' });
+      expect((await reply(ownerSessionFetch, 's-door-none', id, 'allow-door')).status).toBe(409);
+      expect(store.list()).toEqual([]);
+      expect(ps.getById(id)?.status).toBe('pending');
+    });
+  });
+
+  it('refuses what is not a door', async () => {
+    await doors();
+    expect((await ownerSessionFetch(path({ host: 'shop.example.com', door: 'other', name: 'x' }), { method: 'DELETE' })).status).toBe(400);
+    expect((await ownerSessionFetch('/api/plugin-door-allows/shop.example.com/rest/%E0%A4%A', { method: 'DELETE' })).status).toBe(400);
   });
 });

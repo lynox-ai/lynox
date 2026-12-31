@@ -12,7 +12,7 @@ import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { ThreadStore } from '../../core/thread-store.js';
 import { Containment } from '../../core/containment.js';
-import { WORKER_NOTICES } from '../../core/worker-notices.js';
+import { WORKER_NOTICES, endForMandates } from '../../core/worker-notices.js';
 import { MandateEnds } from '../../core/mandate-ends.js';
 import { ACCESS_ENDED_RESULT, pausedDoneModelText, setPlanPauseForTests } from '../../core/plan-pause.js';
 
@@ -93,6 +93,78 @@ describe('task_list shows a mandate another mandate\'s schedules without their v
   it('lists every value to the owner', async () => {
     const out = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
     for (const value of ['owner-value', 'ida-value', 'ole-value']) expect(out).toContain(value);
+  });
+
+  // Another person's plan, read by a person with access: lynox's sentence and lines in place of
+  // the run's result are lynox's own and stay on the line; the result itself is withheld.
+  describe('a refused run of another person\'s plan, read by a person with access', () => {
+    const BLOCK = 'owner block naming ida-host.example.invalid';
+    const HIDDEN = 'nameless line for t-ida';
+    const n = WORKER_NOTICES.en;
+    const ended = (refused: { owner: string; named: string | null; hidden: string | null; read?: true }, result: string, lines: string[] = []): void => {
+      history.updateTriggerRunResult('t-ida', { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: result, lastRunStatus: 'halted', lastRunCause: null, lastRunMemberNotes: lines, lastRunRefused: refused });
+    };
+    const listed = async (): Promise<string> => {
+      const out = await taskListTool.handler({}, agent(OLE));
+      return out.split(/\n(?=\S)/).find((l) => l.startsWith('t-ida ')) ?? '';
+    };
+
+    it('with member lines: the sentence and their lines, not withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN }, `run text of t-ida ${BLOCK}`, ['member line of t-ida']);
+      const line = await listed();
+      expect(line).toContain(endForMandates(n, history.getTrigger('t-ida')!));
+      expect(line).toContain(`• ${HIDDEN}`);
+      expect(line).not.toContain('does not repeat that text');
+      expect(line).not.toContain('run text of t-ida');
+      expect(line).not.toContain('member line of t-ida');
+    });
+
+    it('after a refused page: the sentence the push said and their lines, not withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN, read: true }, `run text of t-ida ${BLOCK}`);
+      const line = await listed();
+      expect(line).toContain(n.taskReadRefusedOwnerReport.slice(0, 40));
+      expect(line).toContain(HIDDEN);
+      expect(line).not.toContain('does not repeat that text');
+      expect(line).not.toContain('run text of t-ida');
+    });
+
+    it('after a refused page, the person the run is for: their named line carries a recipient from what the run read, withheld; another person with access reads the nameless line', async () => {
+      const RECIPIENT = 'recipient-from-page@far.example.invalid';
+      const NAMED = `named line for t-ida naming ${RECIPIENT}`;
+      history.updateTriggerRunResult('t-ida', {
+        lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: `run text of t-ida ${BLOCK}`, lastRunStatus: 'halted', lastRunCause: null, lastRunMemberNotes: [],
+        lastRunRefused: { owner: BLOCK, named: NAMED, hidden: HIDDEN, read: true, forMandate: 'G-IDA' },
+      });
+      const lineAs = async (p: RequestPrincipal): Promise<string> => (await taskListTool.handler({}, agent(p))).split(/\n(?=\S)/).find((l) => l.startsWith('t-ida ')) ?? '';
+      // Ida's own plan, the run was for her grant: her line would read `named`.
+      const ida = await lineAs(IDA);
+      expect(ida).toContain('it recorded text that lynox does not repeat here, see the note below');
+      expect(ida).not.toContain(RECIPIENT);
+      expect(ida).not.toContain('run text of t-ida');
+      // Control: a grant the run was not for reads the sentence and the nameless line, shown as lynox's.
+      const ole = await lineAs(OLE);
+      expect(ole).toContain(n.taskReadRefusedOwnerReport.slice(0, 40));
+      expect(ole).toContain(HIDDEN);
+      expect(ole).not.toContain(RECIPIENT);
+      expect(ole).not.toContain('does not repeat that text');
+      expect(ole).not.toContain('lynox does not repeat here');
+    });
+
+    it('the owner\'s block not found once: the fixed sentence, not withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN }, 'run text of t-ida, cut short');
+      const line = await listed();
+      expect(line).toContain(endForMandates(n, history.getTrigger('t-ida')!));
+      expect(line).not.toContain('does not repeat that text');
+      expect(line).not.toContain('run text of t-ida');
+    });
+
+    it('the result with the owner\'s block replaced by their lines is the run\'s text: withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN }, `run text of t-ida\n${BLOCK}`);
+      const line = await listed();
+      expect(line).toContain('it recorded text that lynox does not repeat here, see the note below');
+      expect(line).not.toContain('run text of t-ida');
+      expect(line).not.toContain(HIDDEN);
+    });
   });
 });
 
@@ -228,6 +300,35 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     expect(owner).toContain('member line of t-closed');
   });
 
+  it('lists a person with access no refused steps stored with such a plan\'s last run: no lines, no read or fixed sentence, and a stop lynox made stays lynox\'s; the owner reads the result', async () => {
+    const block = 'owner block of t-closed naming refused-host.example.invalid';
+    const hidden = 'hidden grant line of t-closed naming refused-recipient.example.invalid';
+    history.updateTriggerRunResult('t-closed', {
+      lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: ACCESS_ENDED_RESULT, lastRunStatus: 'stopped', lastRunCause: null,
+      lastRunRefused: { owner: block, named: null, hidden, read: true },
+    });
+    const stored = history.getTriggers().find((t) => t.id === 't-closed');
+    // The fixture stores the refused steps: the row as read from the store carries them.
+    expect(stored?.last_run_refused?.hidden).toBe(hidden);
+    const line = lineOf(await taskListTool.handler({}, agent(IDA)), 't-closed');
+    expect(line).toContain(`t-closed ${NOTICE}`);
+    // Read with the refused steps, the stop would read as a member's end, not lynox's sentence.
+    expect(line).toContain('last run STOPPED BY LYNOX (2026-01-05T09:00)');
+    expect(line).not.toContain('STOPPED BY ITS OWNER');
+    expect(line).not.toContain('refused-recipient.example.invalid');
+    expect(line).not.toContain('refused-host.example.invalid');
+    for (const n of Array.of(WORKER_NOTICES.en, WORKER_NOTICES.de)) {
+      expect(line).not.toContain(n.taskReadRefusedOwnerReport);
+      expect(line).not.toContain(endForMandates(n, stored ?? {}));
+    }
+    // The control: the owner reads the stop as lynox's, with its stored sentence.
+    const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-closed');
+    expect(owner).toContain('Words of t-closed');
+    expect(owner).toContain(`last run STOPPED BY LYNOX (2026-01-05T09:00): ${ACCESS_ENDED_RESULT.slice(0, 40)}`);
+    // The row itself, as the line reads it: without the refused steps.
+    expect(forChatReader(agent(IDA), stored!).last_run_refused).toBeUndefined();
+  });
+
   it('lists a person with access a stop lynox made on such a plan as lynox\'s, not its owner\'s, still without its text', async () => {
     const stopped = (id: string, result: string): void => {
       history.updateTriggerRunResult(id, {
@@ -303,7 +404,9 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     const owner = lineOf(ownerList, 't-wf');
     expect(owner).toContain('t-wf Words of t-wf');
     expect(owner).toContain('wf-value');
-    expect(ownerList).toContain('result of t-wf');
+    // The completion made it a plan ida changed: its run's result is withheld from the owner too,
+    // and the owner still reads the run's connection lines, in a block of their own.
+    expect(ownerList).not.toContain('result of t-wf');
     expect(ownerList).toContain('member line of t-wf');
   });
 

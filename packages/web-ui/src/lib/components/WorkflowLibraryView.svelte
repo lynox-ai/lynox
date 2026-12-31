@@ -17,6 +17,7 @@
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
+	import OriginConfirm from './OriginConfirm.svelte';
 	import { CONTRACT_OFF_KEY, contractOffState, awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, sitesUnconfirmedLine, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 
 	// The card actions show on hover only where there is room beside the name AND a pointer that
@@ -62,6 +63,9 @@
 		// The owner's own workflow whose stamp holds but does not list every site its steps name: how
 		// many, and whether every run starts as having read outside content. Read by `sitesUnconfirmedLine`.
 		sitesUnconfirmed?: unknown;
+		// Saved before its origin was recorded, and only the owner had a hand in it: the owner can
+		// confirm it as theirs (`OriginConfirm`). Sent to the owner only.
+		originConfirmable?: boolean;
 		// Whom Run runs it as, when that is a person the owner let in (1055): the email, and whether
 		// their access ended, which refuses the run. Sent to the owner only; absent for the owner's own.
 		/** `undetermined`: the mark carries no grant id, so whose access it was cannot be told. */
@@ -111,6 +115,7 @@
 	let editingId = $state<string | null>(null);
 	let editName = $state('');
 	let expandedCards = $state<Set<string>>(new Set());
+	let confirmingOrigin = $state<Record<string, boolean>>({});
 
 	// Run-time parameter modal (only opened for workflows that declare params).
 	let paramModalWf = $state<SavedWorkflow | null>(null);
@@ -587,7 +592,7 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ expect: shown.expect }),
 			});
-			const body = (await res.json().catch(() => null)) as { code?: string; stillOff?: unknown } | null;
+			const body = (await res.json().catch(() => null)) as { code?: string; stillOff?: unknown; sitesOnly?: unknown } | null;
 			if (opening !== stampOpening) return;
 			const outcome = confirmOutcome(res.status, body?.code);
 			if (outcome.kind === 'changed') {
@@ -619,9 +624,10 @@
 			// likely to have such plans.
 			const once = stillOffLine(body?.stillOff);
 			stampOnceLine = once ? tf(once.key, { n: String(once.n) }) : '';
-			// Over a stamp that held when the preview was shown, the confirm moved only its sites (a
-			// stamp that broke since is refused above as changed): say that, not that plans can run it now.
-			notice = t(shown.stampedAt !== null ? 'workflow_library.stamp.sites_confirmed' : 'workflow_library.stamp.stamped');
+			// The confirm's answer says whether the stamp held before it, and so moved only its sites:
+			// then say that, not that plans can run it now. Not the preview: an edit of the goal alone
+			// between the two clears the stamp, and the confirm writes a new one.
+			notice = t(body?.sitesOnly === true ? 'workflow_library.stamp.sites_confirmed' : 'workflow_library.stamp.stamped');
 			const listed = await loadWorkflows();
 			// Another view opened meanwhile is the one on screen now, and the dialog stays shut. The
 			// cards are hidden while a list loads, but a rename or delete answered meanwhile reloads
@@ -927,6 +933,19 @@
 										<!-- Only while the steps name sites the stamp does not list: no badge that stays. -->
 										<p data-testid="sites-unconfirmed" class="mt-1 text-xs text-warning break-words">{tf(sites.key, { n: String(sites.n) })}</p>
 									{/if}
+								{/if}
+								{#if ownerActs && wf.originConfirmable === true}
+									<!-- Saved before its origin was recorded: every run starts as after outside content,
+									     and no save changes that. The hint leads to the button; the button opens the
+									     workflow to confirm. Gone once it is confirmed. -->
+									<div class="mt-1 text-xs" data-origin-unconfirmed={wf.id}>
+										<p class="text-warning break-words">{t('workflows.confirm_origin.hint')}</p>
+										{#if confirmingOrigin[wf.id]}
+											<OriginConfirm id={wf.id} onconfirmed={() => { confirmingOrigin[wf.id] = false; void loadWorkflows(); }} onclose={() => (confirmingOrigin[wf.id] = false)} />
+										{:else}
+											<button onclick={() => (confirmingOrigin[wf.id] = true)} class="mt-1 rounded-[var(--radius-sm)] border border-border bg-bg {actionSize} text-text-muted hover:text-text" data-origin-open>{t('workflows.confirm_origin.button')}</button>
+										{/if}
+									</div>
 								{/if}
 								{#if expandedCards.has(wf.id)}
 									<div class="space-y-1 mt-2">

@@ -456,10 +456,19 @@ export interface HealthBody {
      */
     audit_retention?: AuditRetentionState | undefined;
     /**
+     * Whether local backups keep the age limit of an instance the hosting provisioned: `ok`;
+     * `stalled` when one is past it and still there, when the fresh backup that is due shortly
+     * before the limit failed or is held back by an open erasure, or when the hourly check cannot run or has not run through for hours.
+     * The control plane alerts its operator on `stalled`. One word, no reason: the route answers without auth. Absent from engines older
+     * than this field and from an instance the hosting did not provision.
+     */
+    backup_retention?: BackupRetentionState | undefined;
+    /**
      * Whether web search still returns useful results, from a fixed query the engine runs itself
      * every few hours: `ok`; `degraded` when it came back empty, with a link that names no host,
      * with no hit on the expected site, or when fewer than two web engines of the search sidecar
-     * answered;
+     * answered; `limited` when the instance's daily bound on a shared search key was spent before
+     * the probe's call, so no call went out (not an outage; the next UTC day probes again);
      * `pending` before the first run; `unconfigured` without a search backend of its own. One word,
      * no provider and no counts: this route answers without auth. Absent from older engines.
      */
@@ -491,8 +500,11 @@ export type DurableMemoryState = 'on' | 'off' | 'not_loaded';
 /** The `engine.audit_retention` word of {@link HealthBody}. */
 export type AuditRetentionState = 'ok' | 'stalled';
 
+/** The `engine.backup_retention` word of {@link HealthBody}. */
+export type BackupRetentionState = 'ok' | 'stalled';
+
 /** The `engine.search` word of {@link HealthBody}. */
-export type SearchProbeState = 'ok' | 'degraded' | 'unconfigured' | 'pending';
+export type SearchProbeState = 'ok' | 'degraded' | 'limited' | 'unconfigured' | 'pending';
 
 // === Magic-link verify — POST /internal/auth/verify-magic (engine → CP) ===
 

@@ -132,6 +132,10 @@ export async function runGuardedSavedWorkflow(
      *  See `RunManifestOptions.stopSignal`. */
     stopSignal?: AbortSignal | undefined;
     abortScope?: AbortScope | undefined;
+    /** An end that is not the owner's, and the sentence the run ends with on it (the worker's
+     *  scheduled run, for a lease it no longer holds). See `RunManifestOptions.endSignal`. */
+    endSignal?: AbortSignal | undefined;
+    endError?: string | undefined;
     /** The question channel of a scheduled run and the state the runner reads off it (PRD 3b-2
      *  §4.1). See `runSavedWorkflow`. */
     parentPrompt?: SubAgentPromptHandles | undefined;
@@ -266,6 +270,8 @@ async function runAdmittedWorkflow(
     // protected secrets and its writes carry its name.
     principal: opts.principal,
     stopSignal: opts?.stopSignal,
+    endSignal: opts?.endSignal,
+    endError: opts?.endError,
     abortScope: opts?.abortScope,
     parentPrompt: opts?.parentPrompt,
     questionWait: opts?.questionWait,

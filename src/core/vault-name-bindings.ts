@@ -331,15 +331,16 @@ export function hasInvisibleCharacters(value: string): boolean {
 /**
  * The question the owner answers before `name` may go to more destinations. Built only from
  * stored and validated state: the vault name from the profile being saved, `bound` from the
- * stored binding, `added` from {@link credentialEndpoints} of that profile.
+ * stored binding, `added` from {@link credentialEndpoints} of that profile, `held` from the store
+ * (`false` only where it knows no value under `name` at all; `undefined` where it cannot say).
  *
  * Customer-visible copy (the English is the text the business owner approved), in the language of
  * the session that asks
  * (`language`, from the agent's `dialogLanguage`, never from the profile or the model).
  */
-export function bindingQuestion(name: string, bound: readonly string[], added: readonly string[], language: DialogLanguage): PromptText {
+export function bindingQuestion(name: string, bound: readonly string[], added: readonly string[], language: DialogLanguage, held?: boolean): PromptText {
   // The placeholder of a name whose every destination went is no address to show: it says the
   // name goes nowhere now.
   const shown = bound.filter((e) => e !== ERASED_DESTINATION);
-  return shown.length === 0 && bound.length > 0 ? BINDING_DIALOG[language].questionNowhere(name, added) : BINDING_DIALOG[language].question(name, shown, added);
+  return shown.length === 0 && bound.length > 0 ? BINDING_DIALOG[language].questionNowhere(name, added) : BINDING_DIALOG[language].question(name, shown, added, held);
 }

@@ -219,12 +219,16 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
         ...storeWithSlot(), base_url: `https://${name}.myshopify.com/admin/api/${PINNED}`,
         auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: name } } },
       } as ApiProfile);
+      /** The id the store connection was saved under: a new one, not the written "shop". */
+      const savedId = (store: ApiStore): string => store.getAll().find((p) => p.base_url.includes('acme.myshopify.com'))!.id;
 
       it('an update that names the store as Acme keeps the stored scope and token slot', async () => {
         const store = new ApiStore();
         ok((await save(store, 'create', storeWithSlot())).result);
-        ok((await save(store, 'update', named('Acme'))).result);
-        const oauth = store.storedProfile('shop')?.auth?.oauth;
+        const id = savedId(store);
+        expect(id).toMatch(/^store-[0-9a-f]{12}$/);
+        ok((await save(store, 'update', { ...named('Acme'), id })).result);
+        const oauth = store.storedProfile(id)?.auth?.oauth;
         expect(oauth?.preset_params).toEqual({ shop: 'acme' });
         expect(oauth?.scope).toBe('read_products');
         expect(oauth?.refresh_token_key).toBe('SHOP_RT');
@@ -253,8 +257,9 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
       it('control: an update to another store keeps neither', async () => {
         const store = new ApiStore();
         ok((await save(store, 'create', storeWithSlot())).result);
-        ok((await save(store, 'update', named('Other'))).result);
-        const oauth = store.storedProfile('shop')?.auth?.oauth;
+        const id = savedId(store);
+        ok((await save(store, 'update', { ...named('Other'), id })).result);
+        const oauth = store.storedProfile(id)?.auth?.oauth;
         expect(oauth?.preset_params).toEqual({ shop: 'other' });
         expect(oauth?.scope).toBeUndefined();
         expect(oauth?.refresh_token_key).toBeUndefined();

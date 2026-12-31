@@ -361,18 +361,18 @@
 			{:else if selected.type === 'mermaid'}
 				<div class="p-6 overflow-auto h-full">
 					{#await linkPolicyOfArtifact(selected)}
-						<MarkdownRenderer links={NO_KNOWN_TARGETS} content={'```mermaid\n' + selected.content + '\n```'} />
+						<MarkdownRenderer links={NO_KNOWN_TARGETS} stamped={selected.stamped === true} content={'```mermaid\n' + selected.content + '\n```'} />
 					{:then policy}
-						<MarkdownRenderer links={policy} content={'```mermaid\n' + selected.content + '\n```'} />
+						<MarkdownRenderer links={policy} stamped={selected.stamped === true} content={'```mermaid\n' + selected.content + '\n```'} />
 					{/await}
 				</div>
 			{:else if selected.type === 'markdown'}
 				<div class="p-6 overflow-auto h-full bg-bg">
 					<article class="max-w-3xl mx-auto">
 						{#await linkPolicyOfArtifact(selected)}
-							<MarkdownRenderer links={NO_KNOWN_TARGETS} content={selected.content} />
+							<MarkdownRenderer links={NO_KNOWN_TARGETS} stamped={selected.stamped === true} content={selected.content} />
 						{:then policy}
-							<MarkdownRenderer links={policy} content={selected.content} />
+							<MarkdownRenderer links={policy} stamped={selected.stamped === true} content={selected.content} />
 						{/await}
 					</article>
 				</div>

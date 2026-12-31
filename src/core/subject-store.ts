@@ -114,6 +114,13 @@ export interface SubjectColumnBridge {
    * one id — see {@link makeSubjectColumnBridge}.
    */
   findAll(name: string, kind: string): string[];
+  /**
+   * The subject {@link resolve} would bind this name to, without creating one: the read half of
+   * the same lookup (`SubjectStore.resolveForCreate`), its normalized fallback included. `null`
+   * when `resolve` would create a subject or the name is ambiguous. Absent on a bridge that has
+   * no such lookup; the caller then falls back to {@link findAll}.
+   */
+  existing?(name: string, kind: string): string | null;
   name(id: string): string | null;
 }
 
@@ -152,6 +159,10 @@ export function makeSubjectColumnBridge(subjectStore: SubjectStore): SubjectColu
       const canonical = subjectStore.findCanonical(name, k);
       if (canonical) return [canonical.id];
       return subjectStore.findByAliasResolved(name, k).ids;
+    },
+    existing: (name, kind) => {
+      const r = subjectStore.resolveForCreate({ kind: narrow(kind), name });
+      return r.ambiguous ? null : r.row?.id ?? null;
     },
     name: (id) => subjectStore.getSubject(id)?.name ?? null,
   };

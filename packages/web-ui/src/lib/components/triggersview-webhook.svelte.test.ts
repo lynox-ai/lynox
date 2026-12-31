@@ -1,0 +1,342 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { setLocale, getLocale, t } from '../i18n.svelte.js';
+import { alarmLines, webhookRefusalText } from '../utils/webhook-trigger.js';
+
+// `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
+// for the client, so it is mounted with the client entry, loaded by path.
+const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
+type SvelteClient = {
+	mount: (c: unknown, o: { target: Element }) => Record<string, unknown>;
+	unmount: (c: Record<string, unknown>) => void;
+	flushSync: () => void;
+	tick: () => Promise<void>;
+};
+const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+// The webhook triggers on the trigger page: the owner's form behind the instance's switch, and per
+// webhook row its type, state, alarm, events and the routes its buttons use.
+
+let target: HTMLElement;
+let component: Record<string, unknown> | undefined;
+let rows: Record<string, unknown>[] = [];
+let viewer: 'owner' | 'mandate' = 'owner';
+let switchOn = true;
+let createAnswer: { status: number; body: unknown } = { status: 201, body: { id: 'w-new' } };
+let events: Record<string, unknown>[] = [];
+const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+const before = getLocale();
+
+const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+const WEBHOOK_ROW = { id: 'w-1', title: 'Produkte', status: 'open', effect: 'run_workflow', source: 'webhook', pipeline_id: 'wf-1', enabled: 1, confirmed_at: '2026-01-01T00:00:00.000Z' };
+const view = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+	topic: 'products/update', state: 'active', connection_id: 'shop-a', connection_name: 'Shop A', waiting: 0, failed: 0, alarm: null, ...over,
+});
+
+beforeEach(() => {
+	calls.length = 0;
+	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+		const u = String(url);
+		const method = init?.method ?? 'GET';
+		calls.push({ method, url: u, ...(init?.body !== undefined ? { body: JSON.parse(String(init.body)) as unknown } : {}) });
+		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer });
+		if (u.endsWith('/config')) return json(200, { inbound_webhooks: { on: switchOn }, viewer });
+		if (u.includes('/workflows/library')) return json(200, { workflows: [{ id: 'wf-1', name: 'Produkte prüfen' }] });
+		if (u.endsWith('/api-profiles')) return json(200, { profiles: [{ id: 'plain', name: 'CRM', built_in_provider: null }, { id: 'shop-a', name: 'Shop A', built_in_provider: 'Shopify' }, { id: 'g', name: 'Google', built_in_provider: 'Google' }] });
+		if (u.endsWith('/triggers/webhook') && method === 'POST') return json(createAnswer.status, createAnswer.body);
+		if (u.endsWith('/events') && method === 'GET') return json(200, { events, waiting: 0 });
+		return json(200, {});
+	}));
+	target = document.createElement('div');
+	document.body.appendChild(target);
+});
+
+afterEach(() => {
+	if (component) unmount(component);
+	component = undefined;
+	target.remove();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+	setLocale(before);
+	viewer = 'owner';
+	switchOn = true;
+	createAnswer = { status: 201, body: { id: 'w-new' } };
+	events = [];
+	rows = [];
+});
+
+async function settle(): Promise<void> {
+	for (let i = 0; i < 10; i++) {
+		await new Promise((r) => setTimeout(r, 0));
+		await tick();
+		flushSync();
+	}
+}
+
+async function render(lang: 'de' | 'en' = 'de'): Promise<void> {
+	setLocale(lang);
+	const { default: TriggersView } = await import('./TriggersView.svelte');
+	component = mount(TriggersView, { target });
+	await settle();
+}
+
+const q = (sel: string): HTMLElement | null => target.querySelector(sel);
+const all = (sel: string): HTMLElement[] => [...target.querySelectorAll<HTMLElement>(sel)];
+
+async function openForm(): Promise<void> {
+	q('[data-webhook-create]')!.click();
+	await settle();
+}
+
+async function fill(title: string): Promise<void> {
+	const input = q('[data-webhook-title]') as HTMLInputElement;
+	input.value = title;
+	input.dispatchEvent(new Event('input'));
+	const topic = q('[data-webhook-topic]') as HTMLSelectElement;
+	topic.value = 'products/delete';
+	topic.dispatchEvent(new Event('change'));
+	await settle();
+}
+
+async function submit(): Promise<void> {
+	(q('[data-webhook-form]') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+	await settle();
+}
+
+describe('the form to set up a webhook trigger', () => {
+	it('is shown to the owner where the switch is on', async () => {
+		await render();
+		expect(q('[data-webhook-create]')?.textContent).toContain(t('triggers.webhook.create'));
+	});
+
+	it('is not shown with the switch off', async () => {
+		switchOn = false;
+		await render();
+		expect(q('[data-trigger-title]') === null && q('h1') !== null, 'positive control: the page rendered').toBe(true);
+		expect(q('[data-webhook-panel]')).toBeNull();
+	});
+
+	it('is not shown to a person with access, even with the switch on', async () => {
+		viewer = 'mandate';
+		await render();
+		expect(q('h1'), 'positive control: the page rendered').not.toBeNull();
+		expect(q('[data-webhook-panel]')).toBeNull();
+	});
+
+	it('offers only Shopify connections and sends exactly the title, workflow, connection and event', async () => {
+		await render();
+		await openForm();
+		const options = [...(q('[data-webhook-connection]') as HTMLSelectElement).options].map((o) => o.value);
+		expect(options).toEqual(['shop-a']);
+		expect(q('[data-webhook-no-write]')?.textContent).toBe(t('triggers.webhook.form.no_write'));
+		await fill('Neue Produkte');
+		await submit();
+		const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/triggers/webhook'));
+		expect(post?.body).toEqual({ title: 'Neue Produkte', pipelineId: 'wf-1', connectionId: 'shop-a', topic: 'products/delete' });
+		expect(q('[data-webhook-form]'), 'closed after it was created').toBeNull();
+	});
+
+	it('says a refusal by its code: the self-hosting hint for an ORIGIN that is not public', async () => {
+		createAnswer = { status: 409, body: { code: 'origin_not_public', error: 'Webhook triggers need ORIGIN to be …' } };
+		await render();
+		await openForm();
+		await fill('Neue Produkte');
+		await submit();
+		const text = q('[data-webhook-refusal]')?.textContent ?? '';
+		expect(text).toBe(t('triggers.webhook.refusal.self_host'));
+		expect(text).toContain('ORIGIN');
+		expect(text).toContain('LYNOX_HTTP_SECRET');
+		expect(text).toContain('LYNOX_ALLOWED_IPS');
+	});
+
+	it('says each known code in its own words, and an unknown code by the server\'s text', async () => {
+		createAnswer = { status: 409, body: { code: 'topic_taken', error: 'server words' } };
+		await render();
+		await openForm();
+		await fill('Neue Produkte');
+		await submit();
+		expect(q('[data-webhook-refusal]')?.textContent).toBe(t('triggers.webhook.refusal.topic_taken'));
+		createAnswer = { status: 409, body: { code: 'something_new', error: 'A sentence from the engine.' } };
+		await submit();
+		expect(q('[data-webhook-refusal]')?.textContent).toBe('A sentence from the engine.');
+	});
+
+	it('says a workflow that needs a person by its own sentence, not the one for a malformed request', () => {
+		setLocale('de');
+		const text = webhookRefusalText({ code: 'workflow_needs_person', error: 'Cannot bind pipeline' });
+		expect(text).toBe(t('triggers.webhook.refusal.workflow_needs_person'));
+		expect(text).not.toBe(t('triggers.webhook.refusal.invalid'));
+		expect(text).toContain('im Chat');
+	});
+});
+
+describe('a webhook trigger\'s row', () => {
+	it('names its event as its type and shows its state', async () => {
+		rows = [{ ...WEBHOOK_ROW, webhook: view() }];
+		await render();
+		expect(q('[data-trigger-type]')?.textContent).toBe('Webhook · Produkt geändert');
+		expect(q('[data-webhook-state="active"]')?.textContent).toBe('Aktiv');
+	});
+
+	it('offers "Turn on again" only where Shopify removed the subscription', async () => {
+		rows = [
+			{ ...WEBHOOK_ROW, id: 'w-r', webhook: view({ state: 'removed_by_provider' }) },
+			{ ...WEBHOOK_ROW, id: 'w-c', webhook: view({ state: 'connection_removed', topic: 'products/create' }) },
+			{ ...WEBHOOK_ROW, id: 'w-a', webhook: view({ topic: 'products/delete' }) },
+		];
+		await render();
+		expect(all('[data-webhook-details]'), 'positive control: three rows').toHaveLength(3);
+		const buttons = all('[data-webhook-reenable]');
+		expect(buttons).toHaveLength(1);
+		expect(buttons[0]!.closest('.group')?.querySelector('[data-webhook-state]')?.getAttribute('data-webhook-state')).toBe('removed_by_provider');
+		expect(q('[data-webhook-removed]')?.textContent).toContain('Ereignisse, die Shopify in der Zwischenzeit nicht gesendet hat, holt lynox nicht nach.');
+		expect(q('[data-webhook-connection-removed]')?.textContent).toBe(t('triggers.webhook.connection_removed_note'));
+		buttons[0]!.click();
+		await settle();
+		expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/triggers/webhook/w-r/enable'))).toBe(true);
+	});
+
+	it('is deleted through the webhook trigger route, not the task route', async () => {
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		rows = [{ ...WEBHOOK_ROW, webhook: view() }];
+		await render();
+		q('[data-trigger-delete]')!.click();
+		await settle();
+		const deletes = calls.filter((c) => c.method === 'DELETE');
+		expect(deletes.map((c) => c.url)).toEqual(['/api/triggers/webhook/w-1']);
+	});
+
+	it('a webhook trigger whose view could not be read is still deleted through the webhook trigger route', async () => {
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		rows = [{ ...WEBHOOK_ROW }];
+		await render();
+		q('[data-trigger-delete]')!.click();
+		await settle();
+		expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual(['/api/triggers/webhook/w-1']);
+	});
+
+	it('a plain plan is still deleted through the task route (control)', async () => {
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		rows = [{ ...WEBHOOK_ROW, id: 'p-1', source: 'cron', schedule_cron: '0 9 * * 1' }];
+		await render();
+		q('[data-trigger-delete]')!.click();
+		await settle();
+		expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual(['/api/tasks/p-1']);
+	});
+
+	it('shows no alarm block without an alarm', async () => {
+		rows = [{ ...WEBHOOK_ROW, webhook: view() }];
+		await render();
+		expect(q('[data-webhook-details]'), 'positive control').not.toBeNull();
+		expect(q('[data-webhook-alarm]')).toBeNull();
+	});
+
+	for (const lang of ['de', 'en'] as const) {
+		it(`says the alarm in its bound words, one and many, the repeats only when there were any (${lang})`, async () => {
+			rows = [
+				{ ...WEBHOOK_ROW, id: 'w-one', webhook: view({ alarm: { window_start: '2026-12-28T08:00:00.000Z', failures: 1, duplicates: 0 } }) },
+				{ ...WEBHOOK_ROW, id: 'w-many', webhook: view({ topic: 'products/create', alarm: { window_start: '2026-12-28T08:00:00.000Z', failures: 3, duplicates: 2 } }) },
+				{ ...WEBHOOK_ROW, id: 'w-rep', webhook: view({ topic: 'products/delete', alarm: { window_start: '2026-12-28T08:00:00.000Z', failures: 2, duplicates: 1 } }) },
+			];
+			await render(lang);
+			const blocks = all('[data-webhook-alarm]').map((b) => [...b.querySelectorAll('[data-webhook-alarm-line]')].map((l) => l.textContent));
+			const way = lang === 'de'
+				? 'lynox prüft jede Lieferung mit dem Client-Secret deiner Shopify-App. Wurde es in Shopify geändert oder ist es in lynox nicht eingetragen, trag das aktuelle unter Einstellungen → API-Verbindungen ein, in der Shopify-Verbindung unter „App-Zugang für Shopify“.'
+				: 'lynox checks each delivery with the Client Secret of your Shopify app. If it was changed in Shopify or is not entered in lynox, enter the current one under Settings → API connections, in the Shopify connection under “App credentials for Shopify”.';
+			const stops = lang === 'de'
+				? 'Ändert sich nichts, kann Shopify nach mehreren Stunden mit Fehlern aufhören, diese Ereignisse zu senden.'
+				: 'If nothing changes, Shopify may stop sending these events after several hours of failures.';
+			if (lang === 'de') {
+				expect(blocks).toEqual([
+					['Innerhalb einer Stunde ist bei 1 Lieferung die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden.', way, stops],
+					['Innerhalb einer Stunde ist bei 3 Lieferungen die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden.', '2 Lieferungen kamen ein weiteres Mal an. lynox hat diese Wiederholungen übergangen.', way, stops],
+					['Innerhalb einer Stunde ist bei 2 Lieferungen die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden.', '1 Lieferung kam ein weiteres Mal an. lynox hat die Wiederholung übergangen.', way, stops],
+				]);
+			} else {
+				expect(blocks).toEqual([
+					['Within one hour, 1 delivery failed the signature check and no new delivery passed it.', way, stops],
+					['Within one hour, 3 deliveries failed the signature check and no new delivery passed it.', '2 deliveries came in again. lynox skipped these repeats.', way, stops],
+					['Within one hour, 2 deliveries failed the signature check and no new delivery passed it.', '1 delivery came in again. lynox skipped the repeat.', way, stops],
+				]);
+			}
+		});
+	}
+
+	it('the alarm lines are built the same way outside the view', () => {
+		setLocale('en');
+		expect(alarmLines({ window_start: '', failures: 4, duplicates: 0 })).toHaveLength(3);
+		expect(alarmLines({ window_start: '', failures: 4, duplicates: 3 })[1]).toBe('3 deliveries came in again. lynox skipped these repeats.');
+	});
+
+	it('lists its events on demand and offers "Run again" only where the engine allows it, after a confirmation', async () => {
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+		rows = [{ ...WEBHOOK_ROW, webhook: view({ waiting: 2, failed: 1 }) }];
+		events = [
+			{ id: 'e-f', state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Der Workflow-Lauf wurde nicht abgeschlossen.', runs_again: true },
+			{ id: 'e-s', state: 'failed', received_at: '2026-12-27T09:00:00.000Z', ended_at: '2026-12-27T09:01:00.000Z', reason: 'Angehalten.', runs_again: false },
+			{ id: 'e-d', state: 'dropped', received_at: '2026-12-27T08:00:00.000Z', ended_at: '2026-12-27T08:00:00.000Z', reason: 'Der Trigger nimmt keine Ereignisse an.' },
+		];
+		await render();
+		expect(q('[data-webhook-counts]')?.textContent).toBe('2 warten · 1 fehlgeschlagen');
+		expect(q('[data-webhook-events]')).toBeNull();
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		const items = all('[data-webhook-event]');
+		expect(items.map((i) => i.getAttribute('data-webhook-event'))).toEqual(['failed', 'failed', 'dropped']);
+		expect(items.map((i) => i.querySelector('[data-webhook-event-retry]') !== null)).toEqual([true, false, false]);
+		const eventReads = (): number => calls.filter((c) => c.method === 'GET' && c.url.endsWith('/triggers/webhook/w-1/events')).length;
+		expect(eventReads()).toBe(1);
+		const runs = (): number => calls.filter((c) => c.method === 'POST' && c.url.endsWith('/triggers/webhook/w-1/events/e-f/run')).length;
+		// Declined: nothing is sent.
+		(q('[data-webhook-event-retry]') as HTMLButtonElement).click();
+		await settle();
+		expect(confirm).toHaveBeenCalledWith(t('triggers.webhook.events.retry_confirm'));
+		expect(runs()).toBe(0);
+		// Confirmed: the start goes out, and the list is read again.
+		confirm.mockReturnValue(true);
+		(q('[data-webhook-event-retry]') as HTMLButtonElement).click();
+		await settle();
+		expect(runs()).toBe(1);
+		expect(eventReads()).toBe(2);
+	});
+
+	it('says under the reason that lynox does not start the event by itself, only where the button stands, and names a needed change where the reason does', async () => {
+		rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 3 }) }];
+		events = [
+			{ id: 'e-f', state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Der Workflow-Lauf wurde nicht abgeschlossen.', runs_again: true, after_change: false },
+			{ id: 'e-m', state: 'failed', received_at: '2026-12-28T07:00:00.000Z', ended_at: '2026-12-28T07:01:00.000Z', reason: 'Nicht ausgeführt: …', runs_again: true, after_change: true },
+			{ id: 'e-s', state: 'failed', received_at: '2026-12-27T09:00:00.000Z', ended_at: '2026-12-27T09:01:00.000Z', reason: 'Angehalten.', runs_again: false, after_change: true },
+		];
+		await render();
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		const items = all('[data-webhook-event]');
+		expect(items.map((i) => i.querySelector('[data-webhook-event-retry-note]')?.textContent ?? null)).toEqual([
+			t('triggers.webhook.events.retry_note'), t('triggers.webhook.events.retry_note_after_change'), null,
+		]);
+		// Below the reason, above the button.
+		const first = items[0]!;
+		const order = [...first.children].map((c) => c.hasAttribute('data-webhook-event-reason') ? 'reason' : c.hasAttribute('data-webhook-event-retry-note') ? 'note' : c.hasAttribute('data-webhook-event-retry') ? 'button' : 'other');
+		expect(order.filter((o) => o !== 'other')).toEqual(['reason', 'note', 'button']);
+	});
+
+	it('the line under the reason, in both languages and both forms', () => {
+		setLocale('de');
+		expect(t('triggers.webhook.events.retry_note')).toBe('Von selbst führt lynox es nicht noch einmal aus. Du kannst es hier von Hand starten.');
+		expect(t('triggers.webhook.events.retry_note_after_change')).toBe('Von selbst führt lynox es nicht noch einmal aus. Sobald du das geändert hast, kannst du es hier von Hand starten.');
+		setLocale('en');
+		expect(t('triggers.webhook.events.retry_note')).toBe('lynox does not run it again by itself. You can start it here by hand.');
+		expect(t('triggers.webhook.events.retry_note_after_change')).toBe('lynox does not run it again by itself. Once you have changed that, you can start it here by hand.');
+	});
+
+	it('the confirmation says what happens, then what to check first, in both languages', () => {
+		setLocale('de');
+		expect(t('triggers.webhook.events.retry_confirm')).toBe('lynox führt dieses Ereignis noch einmal mit denselben Werten aus. Hat der erste Lauf schon etwas bewirkt, kann es ein zweites Mal geschehen. Prüf das zuerst.');
+		setLocale('en');
+		expect(t('triggers.webhook.events.retry_confirm')).toBe('lynox runs this event again with the same values. If the first run already did something, it can happen a second time. Check that first.');
+	});
+});

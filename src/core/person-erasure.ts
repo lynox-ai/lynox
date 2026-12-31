@@ -101,6 +101,7 @@ export const PERSON_ERASURE_REACH: Readonly<Record<string, ReadonlyArray<'covere
   'untrusted-cause.jsonl': ['measurement_logs'],
   'config.json': { none: 'the instance settings' },
   'provider-reset.json': { none: 'which provider the engine moved this instance off, and when' },
+  '.backup-fresh-owed': { none: 'a technical note that a fresh backup is owed; it names no person' },
   'vault.db': { none: 'the instance credentials' },
   'secrets.json': { none: 'the instance credentials' },
   'push-subscriptions.db': { none: 'the devices that receive this instance\'s notifications' },
@@ -216,7 +217,7 @@ export interface PersonErasureResult {
 }
 
 /** Forms shorter than this are not searched in text: two letters match nearly everything. */
-const MIN_FORM_LENGTH = 3;
+export const MIN_FORM_LENGTH = 3;
 
 function parseAliases(raw: string): string[] {
   try {

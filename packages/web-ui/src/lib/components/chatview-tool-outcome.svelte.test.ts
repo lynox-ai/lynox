@@ -97,7 +97,17 @@ describe('ChatView tool rows after a reload', () => {
 		const rows = [...target.querySelectorAll('div.border-l-2')] as HTMLElement[];
 		expect(rows.length).toBe(3);
 		const [soft, hard, done] = rows as [HTMLElement, HTMLElement, HTMLElement];
-		expect(soft.textContent).toContain(t('chat.tool.unsuccessful'));
+		// A noun says nothing either way, so the soft failure's row shows the words.
+		expect(rowText(soft)).toBe(`${t('tool.api_profiles')}: shop`);
+		expect([...soft.querySelectorAll('span:not(.sr-only)')].some((el) => el.textContent === t('chat.tool.unsuccessful'))).toBe(true);
+		// Where the words follow the subject (md and up) a separator stands before them; on a narrow
+		// screen they sit at the row's end and need none.
+		const word = [...soft.querySelectorAll('span:not(.sr-only)')].find((el) => el.textContent === t('chat.tool.unsuccessful'))!;
+		expect(word.previousElementSibling?.textContent).toBe('·');
+		expect(word.previousElementSibling?.className).toContain('hidden md:inline');
+		expect(word.previousElementSibling?.getAttribute('aria-hidden'), 'not read out').toBe('true');
+		expect(hard.textContent, 'an error row has no separator').not.toContain('·');
+		expect(done.textContent, 'a done row has none either').not.toContain('·');
 		expect(soft.textContent).not.toContain('✓');
 		expect(soft.textContent).not.toContain('✗');
 		expect(soft.className).not.toContain('border-danger');
@@ -108,7 +118,7 @@ describe('ChatView tool rows after a reload', () => {
 		expect(done.textContent).not.toContain(t('chat.tool.unsuccessful'));
 	});
 
-	it('one unsuccessful call in a folded row makes the row say so', async () => {
+	it('keeps a call that came back without success on its own row, in its failed form', async () => {
 		serve((url) => url.endsWith('/threads/t1/messages')
 			? json({ messages: [message([
 				{ name: 'read_file', input: { path: 'a.md' }, result: 'a', status: 'done' },
@@ -117,8 +127,103 @@ describe('ChatView tool rows after a reload', () => {
 			: undefined);
 		await openThenRender('t1');
 		const rows = [...target.querySelectorAll('div.border-l-2')] as HTMLElement[];
-		expect(rows.length).toBe(1);
-		expect(rows[0]!.textContent).toContain(t('chat.tool.unsuccessful'));
-		expect(rows[0]!.textContent).not.toContain('✓');
+		expect(rows.map(rowText)).toEqual([
+			`${t('tool.file_read')}: a.md`,
+			`${t('tool.file_read_failed')}: b.md`,
+		]);
+		expect(rows[0]!.textContent).toContain('✓');
+		// The failed form says it already: the words stay for a screen reader only, so soft and hard
+		// still differ there.
+		expect(rows[1]!.querySelector('.sr-only')?.textContent).toBe(t('chat.tool.unsuccessful'));
+		expect([...rows[1]!.querySelectorAll('span:not(.sr-only)')].some((el) => el.textContent === t('chat.tool.unsuccessful'))).toBe(false);
+		// Nor a separator: it would stand alone at the row's end.
+		expect(rows[1]!.textContent).not.toContain('·');
+		expect(rows[1]!.textContent).not.toContain('✓');
+	});
+
+	it('shows a failed write and the write that worked after it as two rows, each with its own status', async () => {
+		serve((url) => url.endsWith('/threads/t1/messages')
+			? json({ messages: [message([
+				{ name: 'write_file', input: { path: '/workspace/labels.txt' }, result: 'EACCES', status: 'error' },
+				{ name: 'write_file', input: { path: '/workspace/labels.txt' }, result: 'Written to /workspace/labels.txt', status: 'done' },
+			])] })
+			: undefined);
+		await openThenRender('t1');
+		expectFailedThenWritten();
+	});
+
+	it('keeps a call without a subject visible next to one with a subject', async () => {
+		serve((url) => url.endsWith('/threads/t1/messages')
+			? json({ messages: [message([
+				{ name: 'api_setup', input: { action: 'list' }, result: '[]', status: 'done' },
+				{ name: 'api_setup', input: { action: 'view', id: 'shop' }, result: '{}', status: 'done' },
+			])] })
+			: undefined);
+		await openThenRender('t1');
+		const rows = [...target.querySelectorAll('div.border-l-2')] as HTMLElement[];
+		expect(rows.map(rowText)).toEqual([
+			t('tool.api_profiles'),
+			`${t('tool.api_profiles')}: shop`,
+		]);
+	});
+});
+
+/** The words a tool row reads: its first plain span, without the marks and the screen-reader words. */
+function rowText(row: HTMLElement): string | undefined {
+	return row.querySelector('span:not(.sr-only):not([aria-hidden])')?.textContent ?? undefined;
+}
+
+function expectFailedThenWritten(): void {
+	const rows = [...target.querySelectorAll('div.border-l-2')] as HTMLElement[];
+	expect(rows.length).toBe(2);
+	const [failed, written] = rows as [HTMLElement, HTMLElement];
+	expect(rowText(failed)).toBe(`${t('tool.file_written_failed')}: labels.txt`);
+	expect(failed.textContent).toContain('✗');
+	expect(failed.textContent).not.toContain('✓');
+	expect(rowText(written)).toBe(`${t('tool.file_written')}: labels.txt`);
+	expect(written.textContent).toContain('✓');
+	expect(written.textContent).not.toContain('✗');
+}
+
+function sseStream(): { body: ReadableStream<Uint8Array>; send: (type: string, data: unknown) => void; close: () => void } {
+	const enc = new TextEncoder();
+	let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+	const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+	return {
+		body,
+		send: (type, data) => ctrl.enqueue(enc.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)),
+		close: () => ctrl.close(),
+	};
+}
+
+describe('ChatView tool rows in a live turn', () => {
+	it('shows a failed write and the write that worked after it as two rows, each with its own status', async () => {
+		const run = sseStream();
+		serve((url) => {
+			if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
+			if (url.endsWith('/sessions/t1/run')) return new Response(run.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+			if (url.endsWith('/threads/t1')) return json({ thread: null });
+			if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
+			return undefined;
+		});
+		const { default: ChatView } = await import('./ChatView.svelte');
+		component = svelte.mount(ChatView, { target });
+		const turn = store.sendMessage('write the labels');
+		await settle();
+		run.send('tool_call', { name: 'write_file', input: { path: '/workspace/labels.txt' }, agent: 'lynox' });
+		await settle();
+		run.send('tool_result', { name: 'write_file', agent: 'lynox', result: 'EACCES', isError: true });
+		await settle();
+		run.send('tool_call', { name: 'write_file', input: { path: '/workspace/labels.txt' }, agent: 'lynox' });
+		await settle();
+		run.send('tool_result', { name: 'write_file', agent: 'lynox', result: 'Written to /workspace/labels.txt' });
+		await settle();
+		svelte.flushSync();
+		expectFailedThenWritten();
+		run.send('done', { agent: 'lynox' });
+		run.close();
+		await turn; await settle();
+		svelte.flushSync();
+		expectFailedThenWritten();
 	});
 });

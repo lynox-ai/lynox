@@ -98,9 +98,11 @@ jobs:
     # The suite spawns subprocesses (the cross-repo convention pins run workflow shell against a
     # stubbed curl). Their own timeout signals the shell it started, not that shell's own
     # children: an orphaned grandchild outlives it. Without a job ceiling such a process would
-    # burn the runner's 6h default instead of failing. A part runs about a quarter of the suite
-    # (29 min in one job), so 25 sits well above a part's own time.
-    timeout-minutes: 25
+    # burn the runner's 6h default instead of failing. A part runs about a quarter of the suite.
+    # The parts are split by file count, not by time, so they differ: in late December 2026 part 4
+    # ran up to 25 min on main, and the 25 min ceiling cancelled parts 3 and 4 on main and on PRs.
+    # 35 holds until the parts are balanced by measured time. release.yml runs the same split.
+    timeout-minutes: 35
     strategy:
       # Every part runs to its end: a failure in one must not hide the others' results.
       fail-fast: false

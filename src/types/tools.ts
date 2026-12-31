@@ -10,6 +10,7 @@ import type { CallApiCost, CallConnection, CallContract, CallFiled, GrantLift } 
 import type { ContainedRefusalReason } from '../core/containment.js';
 import type { SendTarget } from '../core/send-target.js';
 import type { HostPolicyContext } from '../core/network-guard.js';
+import type { ToolContext } from '../core/tool-context.js';
 
 export type ToolHandler<TInput = unknown> =
   (input: TInput, agent: IAgent, call?: ToolCallContext) => Promise<string>;
@@ -345,9 +346,12 @@ export interface ToolEntry<TInput = unknown> {
    * `secret:` references are resolved: where the handler would see another value, it returns
    * `null`. The text is the tool's own wording, written by its code, never a value of the input
    * taken as a whole. `run` is the calling run's autonomy, for a refusal that depends on whether
-   * anybody watches it.
+   * anybody watches it. It may also refuse a call no answer should send, with the form that would
+   * pass named in its text, so the model sends that form instead of a question being raised
+   * (`http_request`: a read of a connected store on another API version). `ctx.apiStore` is the
+   * connections store where the run has one; a refusal that needs it returns `null` without it.
    */
-  refusesUnasked?: ((input: TInput, ctx: HostPolicyContext, run: { readonly autonomy: AutonomyLevel | undefined }) => string | null) | undefined;
+  refusesUnasked?: ((input: TInput, ctx: HostPolicyContext & Partial<Pick<ToolContext, 'apiStore'>>, run: { readonly autonomy: AutonomyLevel | undefined }) => string | null) | undefined;
   /**
    * The address a call SAVES for later credentialed sends, exactly as the input names it: the
    * token endpoint a profile the call saves will post a client ID and client secret to (`api_setup`
@@ -482,8 +486,10 @@ export type StreamEvent =
   // whether it finished, failed, or was aborted — a child that died halfway
   // still spent what it spent. It is already counted in the turn's aggregate;
   // this breaks that aggregate down to where the money went.
+  // `refused`: set only with `ok: true`, when the child made at least one tool call and every
+  // one was refused because the chat read data through a store connection (`contained`).
   | { type: 'spawn_child_done'; spawnId: string; subAgent: string; subAgentId: string;
-      ok: boolean; elapsedS: number; costUsd: number;              agent: string }
+      ok: boolean; elapsedS: number; costUsd: number;              agent: string; refused?: true | undefined }
   | { type: 'turn_end';    stop_reason: string; usage: BetaUsage;  model?: string | undefined; contextWindow?: number | undefined; agent: string }
   // `fatal` separates two meanings this channel used to carry under one name:
   // `the run is dead` (agent.ts, iteration limit) and `something went wrong and
