@@ -13,6 +13,7 @@ import { bodyOverrideUnread, effectiveWriteMethod, isOutboundEffectFieldWrite, i
 import { maskSecretPatterns } from './secret-store.js';
 import { currentCallMask } from './call-connection.js';
 import { repairStrayCloseTag } from '../tools/builtin/model-json-body.js';
+import { presetReadPost } from './preset-read-post.js';
 
 /** Start of the line that names a write an unattended run was not granted. */
 export const UNGRANTED_WRITE_PREFIX = 'Not granted for an unattended run:';
@@ -417,7 +418,8 @@ export function headlessRefusalNote(toolName: string, input: unknown, afterUntru
     : {};
   const body = typeof req.body === 'string' ? req.body : undefined;
   const gated = effectiveWriteMethod(sent, headers, req.url, body);
-  if (isReadMethod(gated)) return '';
+  // A provider's search sent as a POST is no write (`presetReadPost`).
+  if (isReadMethod(gated) || presetReadPost({ url: req.url, method: typeof req.method === 'string' ? req.method : undefined, headers, body })) return '';
   const shown = gated === null
     ? 'a write whose method or method override is not an HTTP method, to'
     : bodyOverrideUnread(sent, headers, req.url, body)

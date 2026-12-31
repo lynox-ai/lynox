@@ -61,6 +61,33 @@ export function headersCarryData(headers: Readonly<Record<string, unknown>>): Ad
   return null;
 }
 
+/**
+ * The data shape a read's body carries, or `null`: the body of a read sent as a `POST` (a provider's
+ * search, `ToolEntry.readBody`), read by the same shapes as its address and headers. `long` over the
+ * whole body as sent, as for the headers together. `encoded` on two forms: the body as sent, and each
+ * key and string value of it as JSON reads it, since a `\u` escape splits a run in the form as sent.
+ * A body that does not read as JSON counts as carrying data.
+ */
+export function bodyCarriesData(body: string): AddressData | null {
+  if (body.length > ADDRESS_PART_MAX_CHARS) return 'long';
+  if (hasBase64ShapedRun(body)) return 'encoded';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return 'encoded';
+  }
+  // A body this short nests a few hundred levels at most.
+  const texts: string[] = [];
+  const walk = (value: unknown): void => {
+    if (typeof value === 'string') texts.push(value);
+    else if (Array.isArray(value)) value.forEach(walk);
+    else if (typeof value === 'object' && value !== null) for (const [key, inner] of Object.entries(value)) { texts.push(key); walk(inner); }
+  };
+  walk(parsed);
+  return texts.some((text) => hasBase64ShapedRun(text)) ? 'encoded' : null;
+}
+
 /** Every header as name and value, a value that is not text read as text: the check and the shown
  *  headers read the same entries. */
 export function headerEntries(headers: Readonly<Record<string, unknown>>): [string, string][] {
@@ -106,6 +133,27 @@ export function shownAddress(url: string, mask: (text: string) => string, lang: 
     shown += part;
   }
   return `${parsed.host}${shown}`;
+}
+
+/**
+ * The body a read sends, as a question shows it to the owner: credentials masked (`mask`), every
+ * value of {@link SHOWN_RUN_MIN} or more characters cut to its start and its length, at most
+ * {@link SHOWN_MAX_CHARS} characters, the last mark then giving the length as sent; as
+ * {@link shownAddress} shows a path and a query.
+ */
+export function shownBody(body: string, mask: (text: string) => string, lang: 'de' | 'en'): string {
+  const chars = (n: number): string => (lang === 'de' ? `…(${String(n)} Zeichen)` : `…(${String(n)} characters)`);
+  const pieces = mask(body).split(new RegExp(`([^\\s"'{}\\[\\],:]{${SHOWN_RUN_MIN},})`));
+  let shown = '';
+  for (const [i, piece] of pieces.entries()) {
+    const part = i % 2 === 1 ? `${piece.slice(0, SHOWN_RUN_KEEP)}${chars(piece.length)}` : piece;
+    if (shown.length + part.length > SHOWN_MAX_CHARS) {
+      if (i % 2 === 0) shown += part.slice(0, SHOWN_MAX_CHARS - shown.length);
+      return `${shown}${chars(body.length)}`;
+    }
+    shown += part;
+  }
+  return shown;
 }
 
 /** The headers a read sends, as a question shows them: one entry per header, and what the cap did

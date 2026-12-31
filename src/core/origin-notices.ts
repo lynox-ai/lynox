@@ -175,13 +175,13 @@ export interface OriginRefusal {
    *  happens. Only a run known to be watched by no one counts such a refusal: a trigger's own run does, a
    *  workflow's steps leave it out (`watchRefusedReads`). */
   readonly reader?: true | undefined;
-  /** The read was refused for the data its address (`data`) or its headers (`headerData`) may carry,
+  /** The read was refused for the data its address (`data`), its headers (`headerData`) or its body (`bodyData`) may carry,
    *  not for where its host comes from: the notice says so, and does not say the owner did not name
    *  the host (`runNoticeText`). `originUnrecorded`: a page read, or a send, in a run that counts
    *  as after outside content only because nothing records where its saved workflow came from
    *  (`WorkflowStore.originUnrecorded`): the notice says so, and for a page names the owner's way
    *  to the sites it may read without asking. */
-  readonly reason?: 'data' | 'headerData' | 'originUnrecorded' | undefined;
+  readonly reason?: 'data' | 'headerData' | 'bodyData' | 'originUnrecorded' | undefined;
   /** With `reason: 'originUnrecorded'`: the owner can confirm the workflow's origin
    *  (`origin-confirm.ts`), so the notice names that way instead (`runNoticeText`). */
   readonly originConfirmable?: true | undefined;
@@ -699,10 +699,11 @@ export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, e
  * knows, because the host is not the point: whoever sees its requests sees the address. It shows
  * the address, masked, and has no way out but the answer.
  */
-export function originDataAsk(targets: OriginTargets, data: AddressData, address: string | null, lang: NoticeLanguage, every: number | null = null, headers?: SentHeaders, inHeaders = false): PromptText {
+export function originDataAsk(targets: OriginTargets, data: AddressData, address: string | null, lang: NoticeLanguage, every: number | null = null, headers?: SentHeaders, inHeaders: boolean | 'body' = false, body: string | null = null): PromptText {
   const list = targetListText(targets, lang, true);
   const { head, yes, shown: addressShown } = readHead(list, countOf(targets) > 1, lang, every, address);
-  const shown = pv`${addressShown}${headersLine(headers, lang)}`;
+  const shown = pv`${addressShown}${headersLine(headers, lang)}${bodyLine(body, lang)}`;
+  if (inHeaders === 'body') return bodyDataAsk(head, data, shown, yes, lang);
   if (inHeaders) return headerDataAsk(head, data, shown, yes, lang);
   // Wording U-840.
   if (lang === 'de') {
@@ -725,6 +726,24 @@ function headerDataAsk(head: PromptText, data: AddressData, shown: PromptText, y
   }
   const what = promptFrame(data === 'long' ? 'A header of this request is unusually long.' : 'A header of this request holds a long run of encoded characters.');
   return pv`${head} ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. ${shown}${yes}`;
+}
+
+/** The question for a read whose body carries data (`bodyCarriesData`). */
+function bodyDataAsk(head: PromptText, data: AddressData, shown: PromptText, yes: PromptText, lang: NoticeLanguage): PromptText {
+  if (lang === 'de') {
+    const what = promptFrame(data === 'long' ? 'Der Text, den diese Anfrage mitschickt, ist auffällig lang.' : 'Im Text, den diese Anfrage mitschickt, steht eine lange Folge codierter Zeichen.');
+    return pv`${head} ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. ${shown}${yes}`;
+  }
+  const what = promptFrame(data === 'long' ? 'The text this request sends along is unusually long.' : 'The text this request sends along holds a long run of encoded characters.');
+  return pv`${head} ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. ${shown}${yes}`;
+}
+
+/** The body a read sends, as its question shows it (`shownBody`): in typographic quotes, since the body itself holds straight ones. */
+function bodyLine(body: string | null, lang: NoticeLanguage): PromptText {
+  if (body === null || body === '') return promptFrame('');
+  return lang === 'de'
+    ? pv`Der mitgeschickte Text, Zugangsdaten verdeckt und lange Werte gekürzt: „${body}“. `
+    : pv`The text sent along, with credentials masked and long values shortened: “${body}”. `;
 }
 
 /** The headers a read sends, as its question shows them (`shownHeaders`), and whether it is one. */
@@ -1014,6 +1033,28 @@ export function originHeaderDataDenied(targets: OriginTargets, withHeld = true):
   return `Not read: lynox asked the user whether to read the page on ${modelTargetList(targets, 'page')}, whose headers ${DATA_CARRIED}, and they said no. `
     + 'Do not read this again, and do not put this data into another header, an address or a body. '
     + `Tell the user that it was not read because its headers may carry data. ${NOT_A_POLICY}` + (withHeld ? heldTargets(targets, 'page') : '');
+}
+
+/** To the model, after the owner said no to a read whose body carries data. */
+export function originBodyDataDenied(targets: OriginTargets, withHeld = true): string {
+  return `Not read: lynox asked the user whether to read the page on ${modelTargetList(targets, 'page')}, whose request body ${DATA_CARRIED}, and they said no. `
+    + 'Do not read this again, and do not put this data into another body, a header or an address. '
+    + `Tell the user that it was not read because its request body may carry data. ${NOT_A_POLICY}` + (withHeld ? heldTargets(targets, 'page') : '');
+}
+
+/** To the model, in a run nobody watches, for a read whose body carries data. */
+export function originBodyDataUnattended(targets: OriginTargets): string {
+  return `Not read: the body of the request for the page on ${modelTargetList(targets, 'page')} ${DATA_CARRIED}. This run has no reader, so lynox cannot ask the owner and does not read it. `
+    + 'Do not read this again, and do not put this data into another body, a header or an address. Do not ask anyone to allow it; no one can answer in this run. '
+    + 'In your result, state that it was not read because its request body may carry data. '
+    + `Add: if it should be read, the owner can ask lynox in the chat, and lynox will ask them there. ${NOT_A_POLICY}` + heldTargets(targets, 'page');
+}
+
+/** To the model, in a session of someone the owner let in, for a read whose body carries data. */
+export function originBodyDataMandate(targets: OriginTargets): string {
+  return `Not read: the body of the request for the page on ${modelTargetList(targets, 'page')} ${DATA_CARRIED}. In this session lynox does not make such a read after content from outside and cannot ask. `
+    + 'Do not read this again, and do not put this data into another body, a header or an address. Do not ask the user to allow it; they cannot. '
+    + `Tell the user that it was not read because its request body may carry data. Only the owner can read this, from their own chat. ${NOT_A_POLICY}` + heldTargets(targets, 'page');
 }
 
 /** To the model, in a run nobody watches, for a read whose headers carry data. */
@@ -1680,6 +1721,11 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
   const many = countOf(targets) > 1;
   // Said with the send wording; `namedRunNotice` turns it into the page wording, as for any refused read.
   // Before the old-trigger text: confirming recipients does not let a read that carries data through.
+  if (refusal.reason === 'bodyData') {
+    return lang === 'de'
+      ? `${trigger} hat nicht an ${list} gesendet: Der Text, den diese Anfrage mitschickt, kann Daten aus diesem Lauf an alle tragen, die die Anfragen an ${many ? 'diese Hosts' : 'diesen Host'} sehen. ${tail}`
+      : `${trigger} did not send to ${list}: the text this request sends along may carry data from this run to whoever sees the requests to ${many ? 'these hosts' : 'its host'}. ${tail}`;
+  }
   if (refusal.reason === 'headerData') {
     return lang === 'de'
       ? `${trigger} hat nicht an ${list} gesendet: Die Header dieser Anfrage können Daten aus diesem Lauf an alle tragen, die die Anfragen an ${many ? 'diese Hosts' : 'diesen Host'} sehen. ${tail}`

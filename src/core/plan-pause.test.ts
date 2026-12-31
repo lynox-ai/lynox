@@ -7,7 +7,7 @@ import { EngineDb } from './engine-db.js';
 import { BulkTriggerLockedError, TaskManager } from './task-manager.js';
 import { MandateEnds } from './mandate-ends.js';
 import { TriggerStore } from './trigger-store.js';
-import { ADVANCE_WARNING_S, PAUSE_NOTICE_BODY_MAX, PAUSE_NOTICE_TITLE_MAX, advanceWarning, claimAdvanceWarnings, deliveredWarning, markWarningsDelivered, pauseNotice, pausePlanNow, type PausedFor } from './plan-pause.js';
+import { ADVANCE_WARNING_S, PAUSE_NOTICE_BODY_MAX, PAUSE_NOTICE_TITLE_MAX, advanceWarning, claimAdvanceWarnings, deliveredWarning, markWarningsDelivered, pauseNotice, pauseNoticeCovers, pausePlanNow, type PausedFor } from './plan-pause.js';
 import {
   claimPauseNotices, pauseEndedPlans, pausedDoneModelText, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedForOf, planEndedMembers, rowPlanMembers, setPlanPauseForTests,
   writePause, PLAN_PAUSE_DEFAULT, type PausePlanRow,
@@ -676,6 +676,78 @@ describe("the owner's notice", () => {
   });
 });
 
+describe('whether the pause notice tells a webhook event the pause ended', () => {
+  /** The event ended at this instant (`updated_at`); the notice times are whole seconds around it. */
+  const ENDED_S = NOW;
+  function setup(): { b: Box; t: string; ev: string } {
+    const b = box();
+    // The query joins on the trigger's id only; the kind of plan does not enter it.
+    const t = plan(b, 'p-hook');
+    const ev = 'ev-1';
+    b.db.prepare(
+      `INSERT INTO inbound_events (id, trigger_id, dedup_key, received_at, state, reason, values_json, headers_json, updated_at)
+       VALUES (?, ?, 'k-1', ?, 'failed', 'x', NULL, '{}', ?)`,
+    ).run(ev, t, new Date((ENDED_S - 10) * 1000).toISOString(), new Date(ENDED_S * 1000 + 400).toISOString());
+    b.db.prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(ENDED_S - 5, t);
+    return { b, t, ev };
+  }
+  const noticed = (b: Box, t: string, at: number | null): void => { b.db.prepare('UPDATE triggers SET pause_noticed_at = ? WHERE id = ?').run(at, t); };
+
+  it('covers it while the notice is still to be claimed', () => {
+    const { b, t, ev } = setup();
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(true);
+  });
+
+  it('covers it when the notice was claimed after the event ended, or in the same second', () => {
+    const { b, t, ev } = setup();
+    noticed(b, t, ENDED_S + 1);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(true);
+    noticed(b, t, ENDED_S);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(true);
+  });
+
+  it('does not cover it when the notice was claimed before the event ended', () => {
+    const { b, t, ev } = setup();
+    noticed(b, t, ENDED_S - 1);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(false);
+  });
+
+  it('does not cover it for a completed plan, a plan not paused, or with the switch off', () => {
+    const { b, t, ev } = setup();
+    b.db.prepare("UPDATE triggers SET status = 'completed' WHERE id = ?").run(t);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(false);
+    b.db.prepare("UPDATE triggers SET status = 'open', paused_at = NULL WHERE id = ?").run(t);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(false);
+    b.db.prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(ENDED_S - 5, t);
+    expect(pauseNoticeCovers(b.db, t, ev), 'control: paused and open again').toBe(true);
+    restore();
+    restore = setPlanPauseForTests(false);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(false);
+  });
+
+  it('covers it once the notice was claimed after the event ended, whatever became of the plan since', () => {
+    const { b, t, ev } = setup();
+    noticed(b, t, ENDED_S + 1);
+    b.db.prepare("UPDATE triggers SET status = 'completed', paused_at = NULL WHERE id = ?").run(t);
+    restore();
+    restore = setPlanPauseForTests(false);
+    expect(pauseNoticeCovers(b.db, t, ev)).toBe(true);
+    noticed(b, t, ENDED_S - 1);
+    expect(pauseNoticeCovers(b.db, t, ev), 'control: claimed before the end').toBe(false);
+  });
+
+  it('reads only the event of that trigger', () => {
+    const { b, t, ev } = setup();
+    const other = plan(b, 'p-other');
+    b.db.prepare(
+      `INSERT INTO inbound_events (id, trigger_id, dedup_key, received_at, state, reason, values_json, headers_json, updated_at)
+       VALUES ('ev-2', ?, 'k-2', ?, 'failed', 'x', NULL, '{}', ?)`,
+    ).run(other, new Date((ENDED_S - 10) * 1000).toISOString(), new Date(ENDED_S * 1000).toISOString());
+    expect(pauseNoticeCovers(b.db, t, ev), 'control: its own event').toBe(true);
+    expect(pauseNoticeCovers(b.db, t, 'ev-2')).toBe(false);
+  });
+});
+
 describe("the owner's advance warning (641c-2b)", () => {
   /** A mandate whose end is `endsAt`, as its login wrote it. */
   const ending = (b: Box, endsAt: number, email = 'h@x.ch'): void => { login(b, email, endsAt, NOW - 2 * H); };
@@ -1023,7 +1095,7 @@ describe('the advance warning\'s claiming transaction', () => {
 describe('the migration', () => {
   it('v57 adds the four pause columns, NULL on every existing row', () => {
     const b = box();
-    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(114);
+    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(115);
     const cols = (b.db.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string; dflt_value: unknown }>)
       .filter((c) => c.name.startsWith('pause'));
     // `paused_db_at` is v60's (the takeover's clock), not v57's.

@@ -37,7 +37,7 @@ import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { SHOPIFY_TRANSLATION_BODY_KEY, isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
-import { isTranslationKey, translatedBodyPasses, translationRefusal } from './bulk-translation-checks.js';
+import { isTranslationKey, translatedBodyRefusal, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -691,6 +691,10 @@ export const BULK_HALT_REASONS = {
   // (`heldUnderOlderParser`): an engine update changed the check since the preview. The text is the
   // key runs halted since 2.21 hold in `halt_reason`, so it stays as it was; the owner reads the
   // forms in `bulk-notices.ts`.
+  // A translation's text that names a price, refused where its write is minted: the preview leaves
+  // such a text out since the price rule came in, so only a run previewed before it, or before a
+  // reading of the rule that sees more, holds one (`priceRuleChanged` on the ledger).
+  priceRuleChanged: 'lynox now leaves a text that names a price out of a translation, which did not apply when this run was previewed, and it found a price in a text of the run; nothing was written in this call; the run cannot be continued, only planned again',
   markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
   // A WooCommerce field the run writes is one no read returns as stored (`shownOnlyFieldOf`,
   // bulk-external.ts), in a run planned before planning refused it, or an undo of one: refused
@@ -4293,9 +4297,12 @@ export class BulkLedger {
    * only, removed where the after-state leaves no translation (the source wrote a text that had
    * none). A run that is not an undo never removes: its target is left out. A target whose key is
    * no translation target grants nothing for the run; one whose text or digest does not fit is left
-   * out, so its write is refused before it is sent and the apply halts (`contract`).
+   * out, so its write is refused before it is sent and the apply halts (`contract`), or, where the
+   * price rule refuses the text of a target still to send, with that rule as the cause for the whole
+   * run (`priceRuleChanged`): the price is the translation checks' last refusal, and for a
+   * description it is asked before the markup check below.
    */
-  private shopifyTranslationApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean } | null {
+  private shopifyTranslationApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; priceRuleChanged: boolean } | null {
     const rows = this.engineDb.getDb().prepare(
       `SELECT target_key, change, before, after_planned, source_seq, ${RESUMABLE_SQL} AS to_send FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
     ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null; to_send: number }[];
@@ -4303,6 +4310,7 @@ export class BulkLedger {
     const reads: string[] = [];
     const writes: ShopifyWrite[] = [];
     let ruleRefused = false;
+    let priceRefused = false;
     for (const r of rows) {
       const key = this.engineDb.dec(r.target_key);
       const target = shopifyTranslationTargetOf(key);
@@ -4330,7 +4338,11 @@ export class BulkLedger {
             if (r.to_send === 1) ruleRefused = true;
             continue;
           }
-          if (!this.translationPassesSource(target.key, source, value)) continue;
+          const refused = this.translationRefusalOfSource(target.key, source, value);
+          if (refused !== null) {
+            if (refused === 'price' && r.to_send === 1) priceRefused = true;
+            continue;
+          }
           if (html.includes(field)) {
             // The markup check once more, against the source the read stored, on the bytes that are
             // sent: the serialisation it checked, unchanged.
@@ -4347,7 +4359,10 @@ export class BulkLedger {
     // As for a product run: a write the current markup rule refused, in a run previewed under an
     // older rule, halts the run with that cause before anything is sent.
     const markupRuleChanged = ruleRefused && (run.markup_rule_version === null || run.markup_rule_version < MARKUP_RULE_VERSION);
-    return { form: 'shopify_product_translation', reads, writes, markupRuleChanged };
+    // A text the price rule refuses here passed the preview, which leaves such a text out: the run
+    // was previewed before that rule, or before a reading of it that sees more. It halts with that
+    // cause, not as `contract`.
+    return { form: 'shopify_product_translation', reads, writes, markupRuleChanged, priceRuleChanged: priceRefused };
   }
 
   /** {@link restoresSourceBefore}, and the value is not one the store kept with markup a write never
@@ -4371,17 +4386,18 @@ export class BulkLedger {
   }
 
   /**
-   * Whether a translation a run that is not an undo registers passes the checks against the German
-   * text it translates (`translationRefusal`), as the target's read stored it beside the before-image
-   * — checked again here, when the write is minted, as the preview and the judge checked it. A target
-   * without a stored source, or of a key the checks do not know, fails. An undo puts back the text
-   * that was there and is not checked: it states what the store held, not what a model wrote.
+   * Why a translation a run that is not an undo registers fails the checks against the German text
+   * it translates (`translationRefusal`), as the target's read stored it beside the before-image, or
+   * null when it passes — checked again here, when the write is minted, as the preview and the judge
+   * checked it. A target without a stored source, of a key the checks do not know, or a description
+   * beyond the reading bounds is `unchecked`. An undo puts back the text that was there and is not
+   * checked: it states what the store held, not what a model wrote.
    */
-  private translationPassesSource(key: string, source: string | null | undefined, value: string): boolean {
-    if (typeof source !== 'string') return false;
-    // Asked before the markup check below: only within the reading bounds (`translatedBodyPasses`).
-    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return translatedBodyPasses(source, value);
-    return isTranslationKey(key) && translationRefusal(key, source, value) === null;
+  private translationRefusalOfSource(key: string, source: string | null | undefined, value: string): TranslationRefusal | 'unchecked' | null {
+    if (typeof source !== 'string') return 'unchecked';
+    // Asked before the markup check below: only within the reading bounds.
+    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return withinReadingBounds(source) && withinReadingBounds(value) ? translatedBodyRefusal(source, value) : 'unchecked';
+    return isTranslationKey(key) ? translationRefusal(key, source, value) : 'unchecked';
   }
 
   /**
@@ -5520,7 +5536,7 @@ export class BulkLedger {
    * assumed for it, so nothing is granted and its apply halts. An undo's rows hold the source's
    * before-images as their after-states, and its form is its source's, so the same holds for it.
    */
-  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields?: { fields: string[]; unguarded: string[] } } | null {
+  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; priceRuleChanged?: boolean; metafields?: { fields: string[]; unguarded: string[] } } | null {
     const run = this.runRow(runId);
     const host = run === undefined ? null : externalHostOf(run.target_system);
     if (run === undefined || host === null || !isShopifyStoreHostName(host)) return null;

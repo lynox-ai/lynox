@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -12,9 +12,10 @@ import type { ArtifactStore } from '../core/artifact-store.js';
 import type { RunHistory } from '../core/run-history.js';
 
 /**
- * A memory or artifact write may name the chat it comes from (`source_thread_id`), and from a
- * contained chat it is refused with 409 before anything is written. Without the field, or from
- * another chat, it goes through. On a booted engine, because the record has to be wired where
+ * A memory or artifact write may name the chat it comes from (`source_thread_id`). From a
+ * contained chat a memory write is refused with 409 before anything is written, and an artifact
+ * is saved stamped as that chat's save, or refused where it cannot be. Without the field, or from
+ * another chat, it goes through as before. On a booted engine, because the record has to be wired where
  * the routes look for it.
  */
 describe('memory and artifact writes from a contained chat (real engine)', () => {
@@ -103,15 +104,69 @@ describe('memory and artifact writes from a contained chat (real engine)', () =>
     expect(await memory()).toContain('patched-free');
   }, 60_000);
 
-  it('POST /api/artifacts: refused from a contained chat; saved without the field or from another chat', async () => {
-    const titles = (): string[] => engine().getArtifactStore()!.list({ kind: 'owner' }).map((a) => a.title);
-    const refused = await call('POST', '/api/artifacts', { title: 'from-contained', content: 'x', source_thread_id: 't-contained' });
-    expect(refused.status).toBe(409);
-    expect(refused.text).toContain(REFUSAL);
-    expect(titles()).not.toContain('from-contained');
-    expect((await call('POST', '/api/artifacts', { title: 'plain', content: 'x' })).status).toBe(201);
-    expect((await call('POST', '/api/artifacts', { title: 'from-free', content: 'x', source_thread_id: 't-free' })).status).toBe(201);
-    expect(titles()).toEqual(expect.arrayContaining(['plain', 'from-free']));
+  it('POST /api/artifacts: stamped as the chat\'s save from a contained chat; the owner\'s without the field or from another chat', async () => {
+    const store = engine().getArtifactStore()!;
+    const ctx = engine().getToolContext();
+    const before = ctx.shellIsolation;
+    ctx.shellIsolation = { kind: 'sidecar', socket: '/run/lynox/shell.sock', root: {} } as never;
+    try {
+      const saved = await call('POST', '/api/artifacts', { title: 'from-contained', content: '# report', type: 'markdown', source_thread_id: 't-contained' });
+      expect(saved.status).toBe(201);
+      const id = (JSON.parse(saved.text) as { id: string }).id;
+      expect(store.get(id, { kind: 'owner' })?.stamped).toBe(true);
+      const diagram = await call('POST', '/api/artifacts', { title: 'diagram-contained', content: 'graph TD; A-->B', type: 'mermaid', source_thread_id: 't-contained' });
+      expect(diagram.status).toBe(201);
+      expect(store.get((JSON.parse(diagram.text) as { id: string }).id, { kind: 'owner' })?.stamped).toBe(true);
+      // Stamped data is kept as markdown or mermaid only: an html card from such a chat is not saved.
+      const html = await call('POST', '/api/artifacts', { title: 'html-contained', content: '<p>x</p>', type: 'html', source_thread_id: 't-contained' });
+      expect(html.status).toBe(409);
+      expect(html.text).toContain('artifact_stamp_type');
+      const plain = await call('POST', '/api/artifacts', { title: 'plain', content: '# x', type: 'markdown' });
+      const free = await call('POST', '/api/artifacts', { title: 'from-free', content: '# x', type: 'markdown', source_thread_id: 't-free' });
+      expect([plain.status, free.status]).toEqual([201, 201]);
+      for (const r of [plain, free]) expect(store.get((JSON.parse(r.text) as { id: string }).id, { kind: 'owner' })?.stamped).toBeUndefined();
+    } finally {
+      ctx.shellIsolation = before;
+    }
+    const titles = store.list({ kind: 'owner' }).map((a) => a.title);
+    expect(titles).not.toContain('html-contained');
+  }, 60_000);
+
+  it('POST /api/artifacts from a contained chat: refused where it cannot be stamped, nothing saved', async () => {
+    const store = engine().getArtifactStore()!;
+    const containment = engine().getToolContext().containment!;
+    const titles = (): string[] => store.list({ kind: 'owner' }).map((a) => a.title);
+    // Without an isolated shell no stamped data is kept.
+    const unisolated = await call('POST', '/api/artifacts', { title: 'no-isolation', content: '# x', type: 'markdown', source_thread_id: 't-contained' });
+    expect(unisolated.status).toBe(409);
+    expect(unisolated.text).toContain('artifact_stamp_no_isolation');
+    expect(unisolated.text).toContain('This chat read data through a store connection, and this instance does not keep such data apart');
+    // A chat counted as contained that gives no stamp, and one whose record cannot be read, keep the refusal.
+    const clean = vi.spyOn(containment, 'writerStamp').mockReturnValue('clean');
+    const noStamp = await call('POST', '/api/artifacts', { title: 'no-stamp', content: '# x', type: 'markdown', source_thread_id: 't-contained' });
+    clean.mockRestore();
+    expect(noStamp.status).toBe(409);
+    expect(noStamp.text).toContain(REFUSAL);
+    const unreadable = vi.spyOn(containment, 'writerStamp').mockImplementation(() => { throw new Error('record unreadable'); });
+    const unread = await call('POST', '/api/artifacts', { title: 'unreadable', content: '# x', type: 'markdown', source_thread_id: 't-contained' });
+    unreadable.mockRestore();
+    expect(unread.status).toBe(409);
+    expect(unread.text).toContain(REFUSAL);
+    // A refusal the rule for the chat has beyond the owner's three (here an unknown host) is answered as such, not as an error.
+    const ctx = engine().getToolContext();
+    const before = ctx.shellIsolation;
+    ctx.shellIsolation = { kind: 'sidecar', socket: '/run/lynox/shell.sock', root: {} } as never;
+    const hostUnknown = vi.spyOn(containment, 'writerStamp').mockReturnValue('host_unknown');
+    try {
+      const unknownHost = await call('POST', '/api/artifacts', { title: 'host-unknown', content: '# x', type: 'markdown', source_thread_id: 't-contained' });
+      expect(unknownHost.status).toBe(409);
+      expect(unknownHost.text).toContain(REFUSAL);
+    } finally {
+      hostUnknown.mockRestore();
+      ctx.shellIsolation = before;
+    }
+    expect((await call('POST', '/api/artifacts', { title: 'bad-id', content: '# x', source_thread_id: 7 })).status).toBe(400);
+    for (const t of ['no-isolation', 'no-stamp', 'unreadable', 'host-unknown', 'bad-id']) expect(titles()).not.toContain(t);
   }, 60_000);
 
   it('the "Fixen" chat context of a run a contained chat started contains the session\'s chat; another run does not (control)', async () => {

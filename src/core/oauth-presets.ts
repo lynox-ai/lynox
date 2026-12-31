@@ -220,6 +220,13 @@ export interface OAuthPreset {
    */
   readonly apiHosts: readonly string[];
   /**
+   * Paths on an {@link apiHosts} host where the provider takes a read as a `POST` (a search whose
+   * criteria go in the body), as `normalizeWritePath` gives them. A `POST` there counts as a read
+   * only as the http tool holds it (`presetReadPost`): the path exactly as listed, the method as
+   * written and no override, a JSON body. Every other `POST` on the host stays a write.
+   */
+  readonly readPosts?: readonly string[];
+  /**
    * The provider's API runs on the host the preset derives, one per account (Shopify: the
    * store's `{shop}.myshopify.com`), so every host the template can build is an API host of the
    * provider, and a profile's `base_url` has to be the host its own parameter derives
@@ -395,6 +402,9 @@ const REGISTER_ENTRIES: readonly OAuthPreset[] = Object.freeze<OAuthPreset[]>([
     label: 'bexio',
     host: { kind: 'constant', host: 'auth.bexio.com' },
     apiHosts: ['api.bexio.com'],
+    // bexio's searches take their criteria as a POST body (docs.bexio.com: "Search contacts",
+    // "Search articles", "Search quotes", "Search invoices") and change nothing.
+    readPosts: ['/2.0/contact/search', '/2.0/article/search', '/2.0/kb_offer/search', '/2.0/kb_invoice/search'],
     authorizePath: '/realms/bexio/protocol/openid-connect/auth',
     tokenPath: '/realms/bexio/protocol/openid-connect/token',
     // `issuer` of the same discovery document (read again 2026-10-20).

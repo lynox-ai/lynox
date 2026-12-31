@@ -806,11 +806,12 @@
 									<p class="text-xs font-medium text-text-muted mb-2">{t('history.response')}</p>
 									<!-- The runs list does not say whether a run's chat read a store, so its
 									     documents always show as code, never in a frame that runs scripts,
-									     with a line above saying why. -->
+									     with a line above saying why. A save from it names the run's chat, which
+									     stamps it where that chat read a store; a run without one saves nothing. -->
 									{#await linkPolicyOfHistoryRun(run)}
-										<MarkdownRenderer links={NO_KNOWN_TARGETS} content={run.response_text} framesHeld="history" />
+										<MarkdownRenderer links={NO_KNOWN_TARGETS} content={run.response_text} framesHeld="history" sourceThreadId={run.session_id ?? null} />
 									{:then policy}
-										<MarkdownRenderer links={policy} content={run.response_text} framesHeld="history" />
+										<MarkdownRenderer links={policy} content={run.response_text} framesHeld="history" sourceThreadId={run.session_id ?? null} />
 									{/await}
 								</div>
 							{/if}

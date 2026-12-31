@@ -80,7 +80,7 @@ import { isBackupPlan } from '../core/backup-schedule.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
-import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { containedThreadStates, threadIsContained, type Containment, type StampAccess } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
@@ -190,7 +190,7 @@ import { ConnectionStore } from '../core/connection-store.js';
 import { ENDED_EVENTS_SHOWN_MAX, ENDED_EVENTS_SHOWN_MS, InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { workflowGrantEnabled as requestGrantOn, workflowTargetsEnabled as targetsGrantOn } from '../core/workflow-grant.js';
-import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
+import { MAX_WAITING_EVENTS, WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { parseWebhookSpec } from '../core/webhook-verifiers.js';
 import type { WebhookTopic, WebhookTriggerState } from '../core/webhook-topics.js';
@@ -1684,12 +1684,16 @@ export function readDurableKnowledgeForDebug(engine: Engine, threadId: string): 
   return failed ? { ...block, error: failed } : block;
 }
 
+/** Why a write from a contained chat (`source_thread_id`) was not made. */
+const CONTAINED_SOURCE_REFUSAL = 'Not saved: this chat read data through a store connection, or this engine cannot read whether it did, and what it holds stays in it.';
+
 /**
- * A memory or artifact write may name the chat it comes from (`source_thread_id`). From a
- * contained chat it is refused before anything is written, read from the record, fail-closed:
- * what such a chat holds stays in it (`core/containment.ts`). A write that names no chat is
- * unchanged, and the web UI names none yet: the check holds a client that says where its write
- * comes from, it does not find that out. Answers `true` when it has answered the request.
+ * A memory write may name the chat it comes from (`source_thread_id`). From a contained chat it
+ * is refused before anything is written, read from the record, fail-closed: what such a chat
+ * holds stays in it (`core/containment.ts`). A write that names no chat is unchanged, and the web
+ * UI names none for memory: the check holds a client that says where its write comes from, it
+ * does not find that out. Answers `true` when it has answered the request. An artifact save takes
+ * the chat's stamp instead ({@link artifactSourceWriter}).
  */
 function refuseContainedSource(res: ServerResponse, body: unknown, containment: Containment | null): boolean {
   const id = body && typeof body === 'object' ? (body as Record<string, unknown>)['source_thread_id'] : undefined;
@@ -1699,10 +1703,36 @@ function refuseContainedSource(res: ServerResponse, body: unknown, containment: 
     return true;
   }
   if (threadIsContained(containment, id)) {
-    errorResponse(res, 409, 'Not saved: this chat read data through a store connection, or this engine cannot read whether it did, and what it holds stays in it.');
+    errorResponse(res, 409, CONTAINED_SOURCE_REFUSAL);
     return true;
   }
   return false;
+}
+
+/**
+ * Who writes an artifact the web UI saves from a chat (`source_thread_id`, a card opened large or a
+ * diagram saved). From a contained chat that chat writes it, so it carries the chat's stamp as the
+ * chat's own save would, and its documents are shown as code wherever it is opened. A save that
+ * names no chat, or a chat that is not contained, is the owner's, unchanged. `undefined` when the
+ * request is answered: an id that is not one, or a contained chat that gives no stamp (the engine
+ * reads an unknown state as contained, and the rule writes such a chat's save clean), which keeps
+ * the refusal rather than save clean what may hold store data.
+ */
+function artifactSourceWriter(res: ServerResponse, body: unknown, containment: Containment | null): StampAccess | undefined {
+  const id = body && typeof body === 'object' ? (body as Record<string, unknown>)['source_thread_id'] : undefined;
+  if (id === undefined) return { kind: 'owner' };
+  if (typeof id !== 'string' || id === '') {
+    errorResponse(res, 400, 'source_thread_id must be a thread id');
+    return undefined;
+  }
+  if (!threadIsContained(containment, id)) return { kind: 'owner' };
+  let stamp: ReturnType<Containment['writerStamp']> | null = null;
+  try { stamp = containment?.writerStamp(id) ?? null; } catch { /* unreadable: no stamp is known */ }
+  if (stamp === null || stamp === 'clean') {
+    errorResponse(res, 409, CONTAINED_SOURCE_REFUSAL);
+    return undefined;
+  }
+  return { kind: 'chat', threadId: id };
 }
 
 /**
@@ -12571,7 +12601,10 @@ export class LynoxHTTPApi {
       // says when it can be started again instead (`eventRerunHeldBy`), as the route refuses.
       const reached = periodCapsReached();
       const now = new Date();
+      // Deliveries over the cap are counted, not listed: the page names how many, ever, and when the last came.
+      const notKept = ledger.notKept(id);
       jsonResponse(res, 200, {
+        not_kept: notKept === undefined ? null : { count: notKept.count, last_at: notKept.lastAt, limit: MAX_WAITING_EVENTS },
         events: ledger.listEnded(id, since, ENDED_EVENTS_SHOWN_MAX).map((e) => {
           const offered = live && eventRunsAgain(e.state, e.reason, e.hasValues);
           const held = offered ? eventRerunHeldBy(e.reason, reached) : null;
@@ -14151,7 +14184,8 @@ export class LynoxHTTPApi {
       if (b['content'].length > MAX_ARTIFACT_BYTES) {
         errorResponse(res, 413, 'Artifact content too large (max 5 MB)'); return;
       }
-      if (refuseContainedSource(res, body, engine.getToolContext().containment)) return;
+      const writer = artifactSourceWriter(res, body, engine.getToolContext().containment);
+      if (writer === undefined) return;
       let artifact: ReturnType<typeof store.save>;
       try {
         artifact = store.save({
@@ -14160,24 +14194,33 @@ export class LynoxHTTPApi {
           ...(rawType ? { type: rawType as typeof VALID_TYPES[number] } : {}),
           ...(typeof b['description'] === 'string' ? { description: b['description'] } : {}),
           ...(typeof b['id'] === 'string' ? { id: b['id'] } : {}),
-        }, { kind: 'owner' });
+        }, writer);
       } catch (err) {
         if (err instanceof ArtifactFileRefusedError) {
           errorResponse(res, 409, 'The artifact\'s file is a link or has more than one name (a hard link), so it was not written; nothing was saved. Send the save again without an id to keep the content as a new artifact.', 'artifact_file_refused');
           return;
         }
         // The owner keeps a stamp (`stampAfterWrite`), so a save of theirs is refused for these three
-        // reasons only; any other is not answered with a cause that would not be the case.
+        // reasons only; any other is not answered with a cause that would not be the case. A contained
+        // chat's save meets the same three; `no_isolation` has its own sentence for a chat.
         if (err instanceof StampedWriteRefused && err.refusal === 'unreadable') {
           errorResponse(res, 409, 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.', 'artifact_stamp_unreadable');
           return;
         }
         if (err instanceof StampedWriteRefused && err.refusal === 'no_isolation') {
-          errorResponse(res, 409, 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.', 'artifact_stamp_no_isolation');
+          errorResponse(res, 409, writer.kind === 'chat'
+            ? 'This chat read data through a store connection, and this instance does not keep such data apart, so nothing from it is saved as an artifact. Nothing was saved.'
+            : 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.', 'artifact_stamp_no_isolation');
           return;
         }
         if (err instanceof StampedWriteRefused && err.refusal === 'type') {
           errorResponse(res, 409, 'This artifact holds data read through a store connection, so it can only be saved as markdown or mermaid. Nothing was saved.', 'artifact_stamp_type');
+          return;
+        }
+        // A contained chat's save is held to the rule for its chat (`stampAfterWrite`), which has more
+        // reasons than these: each keeps what the chat holds in it.
+        if (err instanceof StampedWriteRefused && writer.kind === 'chat') {
+          errorResponse(res, 409, CONTAINED_SOURCE_REFUSAL);
           return;
         }
         if (!(err instanceof ArtifactPlaceholderError)) throw err;

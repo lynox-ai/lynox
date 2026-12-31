@@ -9,11 +9,11 @@ import { dirname, join } from 'node:path';
 
 // The real renderer does not parse in this project's transform (a `<!--` inside a regex literal).
 // This one records what it was given.
-type Render = { content: string; framesHeld: unknown; links: unknown };
+type Render = { content: string; framesHeld: unknown; links: unknown; source?: unknown };
 const rendered: Render[] = [];
 vi.mock('./MarkdownRenderer.svelte', () => ({
-	default: (anchor: Comment, props: { content: string; framesHeld?: unknown; links: unknown }) => {
-		rendered.push({ content: props.content, framesHeld: props.framesHeld, links: props.links });
+	default: (anchor: Comment, props: { content: string; framesHeld?: unknown; links: unknown; sourceThreadId?: unknown }) => {
+		rendered.push({ content: props.content, framesHeld: props.framesHeld, links: props.links, source: props.sourceThreadId });
 		const el = document.createElement('div');
 		el.className = 'answer';
 		el.textContent = props.content;
@@ -108,6 +108,11 @@ function expectBothRendersHeld(answer: Render[]): void {
 describe('a run\'s answer in the run history', () => {
 	it('of a chat that read a store passes the run history hold to every render of the answer', async () => {
 		expectBothRendersHeld(await openRun('Chat Shop', 'Shopbericht'));
+	});
+
+	it('names its chat to every render of the answer, so a save from it is stamped as that chat\'s', async () => {
+		const answer = await openRun('Chat Shop', 'Shopbericht');
+		expect(answer.map((r) => r.source)).toEqual(answer.map(() => 'chat-store'));
 	});
 
 	it('of a clean chat passes the same hold, since the runs list carries no mark', async () => {

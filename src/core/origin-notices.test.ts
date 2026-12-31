@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { grantRunNotice, originCarriedAsk, originCarriedDenied, originDataAsk, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
   heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originTokenUrlAsk, takesUnrecordedSendReason, originUnreadable,
   isPlainTarget, recipientNoun, targetList, TOOLS_WITH_WORDS, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  originBodyDataDenied, originBodyDataMandate, originBodyDataUnattended,
 } from './origin-notices.js';
 import { flattenPrompt, promptSegments } from './prompt-value.js';
 import type { PromptText } from '../types/index.js';
@@ -194,6 +195,28 @@ describe('the run result a trigger\'s owner reads', () => {
       'The trigger "Bericht" did not read the page on "api.example.ch": the headers of this request may carry data from this run to whoever sees the requests to its host. A run without you cannot ask.');
     const old = { ...data, origin: { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true } } as const;
     expect(originRunNotice('Bericht', old, 'en')).toBe(originRunNotice('Bericht', data, 'en'));
+  });
+
+  it('says a page was not read for the data its request body may carry, in each language and variant', () => {
+    const data = { targets: one('api.example.ch'), noun: 'page', origin: { kind: 'readContent' }, reason: 'bodyData' } as const;
+    expect(originRunNotice('Bericht', data, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Der Text, den diese Anfrage mitschickt, kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
+    expect(originRunNotice('Bericht', data, 'en')).toBe(
+      'The trigger "Bericht" did not read the page on "api.example.ch": the text this request sends along may carry data from this run to whoever sees the requests to its host. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
+    const noOne = { ...data, asksNoOne: true } as const;
+    expect(originRunNotice('Bericht', noOne, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Der Text, den diese Anfrage mitschickt, kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen.');
+  });
+
+  it('says to the model which part of a read carries data, never the shape', () => {
+    const t = one('api.example.ch');
+    expect(originBodyDataDenied(t)).toContain('whose request body may carry data from this conversation');
+    expect(originBodyDataUnattended(t)).toContain('Not read: the body of the request for the page on');
+    expect(originBodyDataMandate(t)).toContain('Not read: the body of the request for the page on');
+    for (const text of [originBodyDataDenied(t), originBodyDataUnattended(t), originBodyDataMandate(t)]) {
+      expect(text).toContain('because its request body may carry data');
+      expect(text).not.toMatch(/encoded|long|length|characters/i);
+    }
   });
 
   it('leaves a plan\'s name out where the reader may not read it, as a plan from an unshared chat, in each language', () => {

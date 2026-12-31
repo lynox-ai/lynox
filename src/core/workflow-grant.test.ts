@@ -273,6 +273,20 @@ describe('the agent loop\'s note reads a write as the danger check does', () => 
     expect(headlessRefusalNote('http_request', input, false)).toBe(`\nNot granted for an unattended run: ${shown} https://api.example.com/v1/x.`);
   });
 
+  // A provider's search sent as a POST is a read in an unattended run too: the guard does not hold
+  // it as a write, and a refusal for something else names no write. Any other POST there still is one.
+  it('a bexio search sent as a POST is no write to the guard or the refusal note; a POST that creates is', () => {
+    const search = { url: 'https://api.bexio.com/2.0/contact/search', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"field":"name_1","value":"Muster","criteria":"like"}]' };
+    expect(isDangerous('http_request', search, 'autonomous')).toBeNull();
+    expect(headlessRefusalNote('http_request', search, false)).toBe('');
+    const create = { ...search, url: 'https://api.bexio.com/2.0/kb_offer' };
+    expect(isDangerous('http_request', create, 'autonomous')).toContain('POST');
+    expect(headlessRefusalNote('http_request', create, false)).toBe('\nNot granted for an unattended run: POST https://api.bexio.com/2.0/kb_offer.');
+    const override = { ...search, headers: { ...search.headers, 'X-HTTP-Method-Override': 'PATCH' } };
+    expect(isDangerous('http_request', override, 'autonomous')).not.toBeNull();
+    expect(headlessRefusalNote('http_request', override, false)).not.toBe('');
+  });
+
   // A request can name many methods; the run report keeps 300 characters of the line. The note
   // names the method the call is gated as and the one it sends, the gated one first, and counts
   // the rest, so the URL stays in the line and the missing write is never in the count.

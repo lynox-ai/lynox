@@ -22,6 +22,7 @@ import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
 import { CHAT_DELETED_RESULT, isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
+import { QUEUE_FULL_REASON } from '../server/webhook-receiver.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -42,7 +43,7 @@ import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, runAsRunOfPlan, type StampEntry } from './plan-run-context.js';
 import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
-import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pauseNoticeCovers, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, planIsErased } from './erased-plans.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
@@ -294,7 +295,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 
 /** A failed event's reasons that are lynox's own sentences; kept beside the sentences (`worker-notices.ts`). */
 export { CHAT_DELETED_RESULT, OWN_FAILURE_REASONS };
-/** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
+/** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once, where that notice covers the event (`pauseNoticeCovers`); otherwise the drain tells them. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
  * A failed event's reasons for a plan an erasure recorded (`erased-plans.ts`), told to no one: the
@@ -2787,7 +2788,8 @@ export class WorkerLoop {
    * feature switch; then it does not read the table.
    *
    * Per trigger, in this order (the due loop's order):
-   *   1. Its dropped events are reported to the owner, each once.
+   *   1. Its dropped events, and the count of deliveries not kept over its cap, are reported to the
+   *      owner, each once.
    *   2. A run of it in this process → nothing more now.
    *   3. Checked live before anything is reserved: a trigger `findAcceptingWebhook` no longer
    *      returns, or that is gone, has all its waiting events dropped; otherwise its oldest
@@ -2834,6 +2836,10 @@ export class WorkerLoop {
         // The summaries go out even when a later claim throws: a dropped event already marked
         // reported is told by nothing else.
         try {
+          // Deliveries the receiver did not keep over the cap are a count, not rows: taken here and
+          // set back to 0, they are told with the dropped events of the same reason.
+          const notKept = ledger.takeNotKept(triggerId);
+          if (notKept > 0) dropped.set(QUEUE_FULL_REASON, notKept);
           for (const ended of ledger.unreportedEnds(triggerId)) {
             if (!ledger.markReported(ended.id)) continue;
             if (ended.state === 'dropped' || (ended.reason !== null && EVENT_NOT_STARTED_REASONS.has(ended.reason))) {
@@ -2850,14 +2856,20 @@ export class WorkerLoop {
             // A run a spending limit stopped was told by its own push (`#recordLimitStop`), once per
             // stop of the same kind in a row, as a schedule's.
             if (ended.reason !== null && eventLimitStoppedStep(ended.reason) !== undefined) continue;
+            // A run its paused plan ended is told by the pause's notice when that notice was claimed
+            // after the run ended, or is still to be claimed and will be; otherwise (claimed before,
+            // the switch off, the plan taken over or completed) the drain tells it itself, in the
+            // pause's own sentence.
+            const toldByPause = TOLD_BY_PAUSE.has(ended.reason ?? '');
+            // The event is already marked reported: a check that throws tells it rather than lose it.
+            if (toldByPause && this.#pauseNoticeCovers(engineDb, triggerId, ended.id)) continue;
             const said = ended.reason === null ? EVENT_RUN_FAILED
-              : OWN_FAILURE_REASONS.has(ended.reason) ? ended.reason
+              : OWN_FAILURE_REASONS.has(ended.reason) || toldByPause ? ended.reason
               : ended.reason.startsWith(EVENT_MAPPING_REFUSED) ? EVENT_MAPPING_REFUSED
               : EVENT_RUN_FAILED;
-            // The owner who stopped the run asked for it, and is not told of it again; nor of a run
-            // its paused plan ended, which the pause's notice tells, nor of one stopped because its
-            // chat was deleted (`stopChatRuns`). The reason stays on the event.
-            if (said === EVENT_STOPPED || said === CHAT_DELETED_RESULT || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
+            // The owner who stopped the run asked for it, and is not told of it again; nor of one
+            // stopped because its chat was deleted (`stopChatRuns`). The reason stays on the event.
+            if (said === EVENT_STOPPED || said === CHAT_DELETED_RESULT || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
             this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
@@ -2988,6 +3000,16 @@ export class WorkerLoop {
     let named: unknown;
     try { named = (JSON.parse(event.headersJson) as Record<string, unknown>)[SHOPIFY_SHOP_HEADER]; } catch { named = undefined; }
     return shopHost === null || typeof named !== 'string' || named.toLowerCase() !== shopHost;
+  }
+
+  /** {@link pauseNoticeCovers}, read as not covering when it cannot be read: told twice beats never. */
+  #pauseNoticeCovers(engineDb: NonNullable<ReturnType<Engine['getEngineDb']>>, triggerId: string, eventId: string): boolean {
+    try {
+      return pauseNoticeCovers(engineDb.getDb(), triggerId, eventId);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] pause notice check failed for trigger ${triggerId}: ${processErrorText(err)}\n`);
+      return false;
+    }
   }
 
   /**

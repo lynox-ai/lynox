@@ -304,7 +304,7 @@ describe("a run's end with member lines, by reader", () => {
       }
       // A result left alone reads as it is, for a mandate too.
       expect((triggerForRoute(record('plain-failed'), MANDATE) as Record<string, unknown>)['last_run_result']).toBe('It failed.');
-      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(114);
+      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(115);
     } finally { e.close(); }
     // A second start finds the version and changes nothing.
     expect(columns()).toEqual(first);

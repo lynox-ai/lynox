@@ -625,6 +625,30 @@ describe('the webhook drain', () => {
       expect(pushed()).toHaveLength(1);
     });
 
+    it('tells the deliveries the receiver counted over the cap of an otherwise idle trigger once, with their number', async () => {
+      const t = shopTrigger();
+      for (let i = 0; i < 5; i++) ledger.countNotKept(t);
+      await loop.tick();
+      const told = pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON));
+      expect(told).toHaveLength(1);
+      expect(told[0]!.body).toContain(`5 events were not run: ${QUEUE_FULL_REASON}`);
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON))).toHaveLength(1);
+    });
+
+    it('tells the counted deliveries together with stored ones of the same reason, and the count stays for the page', async () => {
+      const t = shopTrigger();
+      for (let i = 0; i < 5; i++) ledger.countNotKept(t);
+      ledger.record({ triggerId: t, dedupKey: 'full-old', headers: {}, state: 'dropped', reason: QUEUE_FULL_REASON });
+      await loop.tick();
+      const told = pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON));
+      expect(told).toHaveLength(1);
+      expect(told[0]!.body).toContain(`6 events were not run: ${QUEUE_FULL_REASON}`);
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON))).toHaveLength(1);
+      expect(ledger.notKept(t)).toMatchObject({ count: 5 });
+    });
+
     it('tells events the receiver did not keep while a run of the trigger holds a lease the erasure overlapped', async () => {
       let finish: (r: { ok: boolean; status: string }) => void = () => undefined;
       runner.run.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
@@ -1441,6 +1465,87 @@ describe('the webhook drain', () => {
       await loop.tick();
       expect(pushes('access has ended')).toBe(0);
       expect(pushes(EVENT_RUN_FAILED)).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it('tells the owner once of an event its paused plan ended when the pause\'s notice was already sent', async () => {
+    const restore = setPlanPauseForTests(true);
+    try {
+      const t = sharedTrigger();
+      const id = deliver(t);
+      // The same race as above, but the pause's notice was claimed before this event ended: it
+      // will not be sent again, so nothing but the drain can tell of the event.
+      const ends = vi.fn(() => {
+        engineDb.getDb().prepare('UPDATE triggers SET paused_at = ?, pause_noticed_at = ? WHERE id = ?').run(Date.now(), Math.floor(Date.now() / 1000) - 60, t);
+        return { endRow: () => null };
+      });
+      (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = ends;
+      await loop.tick();
+      await settled(t, id, 'failed');
+      expect(eventOf(t, id).reason).toMatch(/access has ended/);
+      await loop.tick();
+      await loop.tick();
+      expect(pushes('access has ended')).toBe(1);
+      expect(pushes(EVENT_RUN_FAILED)).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it('tells the owner of an event its paused plan ended once the pause is switched off', async () => {
+    const restore = setPlanPauseForTests(true);
+    try {
+      const t = sharedTrigger();
+      const id = deliver(t);
+      const ends = vi.fn(() => {
+        engineDb.getDb().prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(Date.now(), t);
+        return { endRow: () => null };
+      });
+      (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = ends;
+      await loop.tick();
+      await settled(t, id, 'failed');
+      // Switched off before the event is reported: no pause notice will be sent.
+      setPlanPauseForTests(false);
+      await loop.tick();
+      await loop.tick();
+      expect(pushes('access has ended')).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('tells the owner of an event its paused plan ended when the check of the pause\'s notice fails', async () => {
+    const restore = setPlanPauseForTests(true);
+    try {
+      const t = sharedTrigger();
+      const id = deliver(t);
+      const ends = vi.fn(() => {
+        engineDb.getDb().prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(Date.now(), t);
+        return { endRow: () => null };
+      });
+      (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = ends;
+      await loop.tick();
+      await settled(t, id, 'failed');
+      // The check's query fails: the event is told rather than lost, though the notice would cover it.
+      const db = engineDb.getDb();
+      const prepare = db.prepare.bind(db);
+      const spy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
+        if (sql.includes('JOIN inbound_events e ON e.trigger_id = t.id')) throw new Error('disk I/O error');
+        return prepare(sql);
+      }) as typeof db.prepare);
+      const err = vi.spyOn(process.stderr, 'write');
+      try {
+        await loop.tick();
+        await loop.tick();
+      } finally {
+        spy.mockRestore();
+      }
+      const logged = err.mock.calls.some((c) => String(c[0]).includes('pause notice check failed'));
+      err.mockRestore();
+      expect(pushes('access has ended')).toBe(1);
+      expect(logged).toBe(true);
     } finally {
       restore();
     }

@@ -2275,6 +2275,18 @@ const MIGRATIONS: string[] = [
    ALTER TABLE bulk_targets ADD COLUMN target_image_of INTEGER;
    ALTER TABLE bulk_targets ADD COLUMN target_parent INTEGER;
    ALTER TABLE bulk_targets ADD COLUMN target_image_shared INTEGER;`,
+  // v115: the verified deliveries a webhook trigger did not keep because its queue was full
+  // (`webhook-receiver.ts`): counts per trigger, not a row per delivery, so a sender with the token
+  // and ever new bodies grows one row per trigger and nothing else. `not_kept` only grows, for the
+  // trigger's page; `unreported` is what the drain has not told yet, and it sets that back to 0.
+  // `last_at` is when the last one came. Counts and a time only, nothing of a delivery.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (115);
+   CREATE TABLE IF NOT EXISTS webhook_overflow (
+     trigger_id TEXT PRIMARY KEY,
+     not_kept   INTEGER NOT NULL DEFAULT 0,
+     unreported INTEGER NOT NULL DEFAULT 0,
+     last_at    TEXT NOT NULL
+   ) WITHOUT ROWID;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

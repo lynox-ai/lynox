@@ -1,6 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, urlQueryStrings, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
+import { presetReadPost } from '../core/preset-read-post.js';
 import { isShopifyStoreHostName, shopifyWebhookCreateBody, shopifyWebhookDeleteBody, shopifyWebhookListBody, shopifyCatalogListBody, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTranslationReadBodies, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { resolve, dirname, basename, join } from 'node:path';
@@ -2547,7 +2548,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // unwarned, and this branch was the last place that still needed the schema enum to
     // make that unreachable. DELETE never arrives here in autonomous mode — the branch
     // above returns for it.
-    if (!isReadMethod(method) && autonomy === 'autonomous') {
+    // A provider's search sent as a POST (`presetReadPost`) is the read it is, here as in the tool.
+    const searchRead = presetReadPost({ url: String(req.url ?? ''), method: typeof req.method === 'string' ? req.method : undefined, headers, body: reqBody });
+    if (!isReadMethod(method) && !searchRead && autonomy === 'autonomous') {
       return framed`⚠ ${tool(toolName)}: HTTP ${system(method)} — ${system(T.writeNeedsOk)}`;
     }
   }
