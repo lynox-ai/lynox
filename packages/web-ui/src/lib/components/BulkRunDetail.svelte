@@ -22,7 +22,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkOriginalLabel, bulkOriginalOf, bulkPreviousKey, bulkPreviousValues, bulkTranslationMarks, type BulkValueSegment, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
+		BULK_STEPS, bulkOriginalLabel, bulkOriginalOf, bulkPreviousKey, bulkPreviousValues, bulkTranslationMarks, type BulkValueSegment, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkPlaceholderFields, bulkPlaceholderText, bulkNotShownText, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
 		type BulkOriginal, type BulkRunDetailData, type BulkTarget, type BulkTargetImage, bulkImageName, bulkImagePlaceText, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkUndoHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
@@ -1239,6 +1239,85 @@
 	// A resume past the approval (to a higher cap) needs the sample seen, as the engine holds it.
 	const resumeSample = $derived(resumeKind === 'max' && sample !== null && sample.total > 0);
 	const firstAfterSample = $derived(sampleRest === null ? null : orderedTargets.find((x) => !sampleSeqs.has(x.seq))?.seq ?? null);
+	// An approval draws its rows as they come near the screen: drawn all at once, a run whose originals
+	// carry many marks kept the button out of reach for half a minute. The first rows are drawn at once,
+	// the others stand as a name, their fields and a grey bar until they come near or the browser's find
+	// lands in their values. A row drawn once stays drawn for this page, so the count of rows not shown
+	// only falls. A row not drawn carries no seen mark: it never counts as on screen.
+	const DRAWN_FIRST = 20;
+	const DRAWN_PER_FRAME = 8;
+	let drawTick = $state(0);
+	const everDrawn = new Set<number>();
+	let drawnFor: string | null = null;
+	const drawQueue = new Set<number>();
+	let drawFrame: number | null = null;
+	let drawObserver: IntersectionObserver | null = null;
+	const drawnSeqs = $derived.by(() => {
+		void drawTick;
+		const id = run?.id ?? null;
+		if (drawnFor !== id) { drawnFor = id; everDrawn.clear(); drawQueue.clear(); }
+		const all = !approving || typeof IntersectionObserver === 'undefined';
+		orderedTargets.forEach((x, i) => { if (all || i < DRAWN_FIRST) everDrawn.add(x.seq); });
+		return new Set(everDrawn);
+	});
+	// Of the targets the approval lists, those this page has not drawn yet; the line over the button says so.
+	const notShown = $derived(approving ? unfolded.reduce((n, x) => n + (drawnSeqs.has(x.seq) ? 0 : 1), 0) : 0);
+	function onRowsNear(entries: IntersectionObserverEntry[]): void {
+		for (const e of entries) {
+			const seq = Number((e.target as HTMLElement).dataset['seq']);
+			if (!Number.isSafeInteger(seq)) continue;
+			if (e.isIntersecting && e.target.isConnected) drawQueue.add(seq); else drawQueue.delete(seq);
+		}
+		drawSoon();
+	}
+	function drawSoon(): void {
+		if (drawFrame === null && drawQueue.size > 0) drawFrame = requestAnimationFrame(drawStep);
+	}
+	// A few rows a frame: the rows near the screen grow as they are drawn and push the others away.
+	function drawStep(): void {
+		drawFrame = null;
+		let n = 0;
+		for (const seq of drawQueue) {
+			if (n++ >= DRAWN_PER_FRAME) break;
+			drawQueue.delete(seq);
+			everDrawn.add(seq);
+		}
+		drawTick++;
+		drawSoon();
+	}
+	/** The nearest box above `node` that scrolls it up and down, or null where the page itself scrolls. A box
+	 *  that only scrolls sideways (the table's own) reads as scrolling in both axes, so it must also overflow. */
+	function scrollingAncestor(node: HTMLElement): Element | null {
+		for (let el = node.parentElement; el !== null; el = el.parentElement) {
+			const y = getComputedStyle(el).overflowY;
+			if ((y === 'auto' || y === 'scroll' || y === 'overlay') && el.scrollHeight > el.clientHeight) return el;
+		}
+		return null;
+	}
+	/** Watch a row not drawn yet for coming near the screen. The margin widens the root's box only: a box that
+	 *  scrolls the rows clips them to itself, so it is the root, or the rows below it would never come near. */
+	function drawWhenNear(node: HTMLElement): { destroy(): void } {
+		if (typeof IntersectionObserver === 'undefined') return { destroy() {} };
+		drawObserver ??= new IntersectionObserver(onRowsNear, { root: scrollingAncestor(node), rootMargin: '100% 0px 100% 0px' });
+		drawObserver.observe(node);
+		// A row taken off the page while it waited (a filter, another run) is not drawn by a later frame.
+		return { destroy() { drawObserver?.unobserve(node); drawQueue.delete(Number(node.dataset['seq'])); } };
+	}
+	/** Draw a row not drawn yet once the browser's find lands in its hidden values. */
+	function drawWhenFound(node: HTMLElement): { destroy(): void } {
+		const found = (): void => {
+			const seq = Number(node.dataset['seq']);
+			if (!Number.isSafeInteger(seq)) return;
+			everDrawn.add(seq);
+			drawTick++;
+		};
+		node.addEventListener('beforematch', found);
+		return { destroy() { node.removeEventListener('beforematch', found); } };
+	}
+	$effect(() => () => {
+		if (drawFrame !== null) cancelAnimationFrame(drawFrame);
+		drawObserver?.disconnect();
+	});
 	const outlierSpread = $derived(bulkOutlierSpreadParts(outliers, view));
 	const outlierSpreadClosing = $derived(bulkOutlierSpreadClosing(outliers, view));
 	// Every host behind a line that only counts some, on a click (U-580): which run and kinds are open.
@@ -1771,6 +1850,22 @@
 									{#if target.seq === firstAfterSample && sampleRest !== null}
 										<tr class="border-b border-border" data-testid="bulk-sample-rest"><td colspan="2" class="py-1 text-xs font-medium text-text-subtle">{sampleRest}</td></tr>
 									{/if}
+									{#if !drawnSeqs.has(target.seq)}
+										<!-- Not drawn yet: its name, its fields and a grey bar where the values go, nothing that reads as a
+										     value. Its values stand hidden as plain text, so the browser's find reaches them. -->
+										<!-- svelte-ignore a11y_no_redundant_roles -->
+										<tr role="row" class="block sm:table-row border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-placeholder" data-seq={target.seq} use:drawWhenNear>
+											<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3">{@render targetName(target)}{#if target.deselected}<div class="text-xs text-text-subtle" data-testid="bulk-placeholder-taken-out">{view.t('bulk.deselect.taken_out')}</div>{/if}</td>
+											<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5">
+												{#each bulkPlaceholderFields(target) as field (field)}
+													<div class="[overflow-wrap:anywhere]"><span class="text-text-subtle" data-testid="bulk-placeholder-field">{@render fieldName(field, ':', wooOf(target.key))}</span> <span aria-hidden="true" class="inline-block h-3 w-40 max-w-full rounded-[var(--radius-sm)] bg-bg-muted align-middle" data-testid="bulk-placeholder-bar"></span></div>
+												{:else}
+													<span aria-hidden="true" class="block h-3 w-40 max-w-full rounded-[var(--radius-sm)] bg-bg-muted" data-testid="bulk-placeholder-bar"></span>
+												{/each}
+												<div hidden="until-found" aria-hidden="true" class="whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="bulk-placeholder-text" data-seq={target.seq} use:drawWhenFound>{bulkPlaceholderText(target)}</div>
+											</td>
+										</tr>
+									{:else}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
 									<tr role="row" class="block sm:table-row border-b border-border align-top" data-testid="bulk-target-row" data-seq={target.seq}>
 										<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3{target.deselected ? ' opacity-60' : ''}" data-testid="bulk-target-cell">
@@ -1910,6 +2005,7 @@
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>
 									</tr>
+									{/if}
 								{/each}
 								{/key}
 							</tbody>
@@ -2264,6 +2360,10 @@
 						<p class="text-sm" data-bulk-connected-by>{tf('bulk.approve.connected_by', { provider: markHidden(run.connectedBy.provider), person: markHidden(run.connectedBy.by ?? t('takeover.connection_someone')) })}</p>
 					{/if}
 					{@render shopDataNotice('bulk-approve-shop-data')}
+					{#if notShown > 0}
+						<!-- Directly over the button: what the page has shown, never what was read. -->
+						<p class="text-sm" data-testid="bulk-approve-not-shown">{bulkNotShownText(unfolded.length, notShown, bulkNumberLocale(getLocale()), view)}</p>
+					{/if}
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} bind:this={approveButton}
 							disabled={busy || hopelessReason !== null || sampleOpen || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
