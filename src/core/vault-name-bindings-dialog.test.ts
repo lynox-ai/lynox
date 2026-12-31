@@ -82,6 +82,26 @@ describe('the vault-binding question', () => {
     }
   });
 
+  it('asks the nowhere question for a secret whose every address went, whether or not the vault holds a value', () => {
+    const erased = 'https://erased.invalid:443';
+    for (const l of ['en', 'de'] as DialogLanguage[]) {
+      const nowhere = flattenPrompt(bindingQuestion('K', [erased], ['https://a.example'], l));
+      expect(nowhere, l).toMatch(l === 'en' ? /^K is not sent anywhere now,/ : /^K wird zurzeit nirgendwohin gesendet,/);
+      for (const held of [true, false]) {
+        expect(flattenPrompt(bindingQuestion('K', [erased], ['https://a.example'], l, held)), `${l} ${String(held)}`).toBe(nowhere);
+      }
+      // With no binding at all the vault's answer still decides the first form.
+      expect(flattenPrompt(bindingQuestion('K', [], ['https://a.example'], l, false)), l)
+        .toBe(flattenPrompt(BINDING_DIALOG[l].question('K', [], ['https://a.example'], false)));
+      expect(flattenPrompt(bindingQuestion('K', [], ['https://a.example'], l, false)), l).not.toBe(flattenPrompt(bindingQuestion('K', [], ['https://a.example'], l, true)));
+      // Beside a real address the placeholder is left out and the second form asks, held or not.
+      for (const held of [true, false, undefined]) {
+        expect(flattenPrompt(bindingQuestion('K', [erased, 'https://b.example'], ['https://a.example'], l, held)), `${l} ${String(held)}`)
+          .toBe(flattenPrompt(BINDING_DIALOG[l].question('K', ['https://b.example'], ['https://a.example'])));
+      }
+    }
+  });
+
   it('says a name the vault holds no value for is not stored yet, in English and German, and nothing about the vault', () => {
     expect(flattenPrompt(bindingQuestion('CRM_KEY', [], ['api.crm.example'], 'en', false)))
       .toBe('CRM_KEY is not stored yet.\n\nThis connection would send it to: api.crm.example.\n\nAllow CRM_KEY to be sent there once a value is stored? From then on it goes only to the addresses you have allowed.');
