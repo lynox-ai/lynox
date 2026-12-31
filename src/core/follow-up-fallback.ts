@@ -94,9 +94,10 @@ const LANGUAGE_NAME: Record<MessageLanguage, string> = { de: 'German', en: 'Engl
  * Where the recovery call's language comes from, when the engine knows it:
  * - a {@link MessageLanguage} alone: the user wrote this turn's message in it (`messageLanguage`,
  *   the same reading the turn's `[Now: …]` marker names);
- * - `setting`: the instance has a language set (`config.language`). The chat model gets it in its
- *   system prompt and answers in it; the recovery call does not get that prompt, so it is named here;
- * - `answer`: the message was too short to tell (or mixed), and the answer is in this language.
+ * - `answer`: the message did not tell (too short, mixed, or the instance has a language set, where
+ *   the marker names none), and the answer is in this language;
+ * - `setting`: neither told, and the instance has a language set (`config.language`). The chat
+ *   model gets it in its system prompt; the recovery call does not get that prompt, so it is named.
  */
 export type FollowUpLanguage =
   | MessageLanguage

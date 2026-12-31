@@ -4444,6 +4444,18 @@ describe('Engine + Session (Orchestrator)', () => {
       expect(afterCall[0]).toBe(fastBefore![0]);
     });
 
+    it('names the instance\'s set language in the title prompt where the first message does not decide', async () => {
+      // Kills: the call site dropping the set language (back to the words alone).
+      const { engine, session } = await createEngineAndSession({ language: 'de' });
+      const stream = stubTitleStream(engine);
+      mockSend.mockResolvedValueOnce('response');
+      await session.run('ok, mach');
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce());
+      const content = (stream.mock.calls[0]![0] as { messages: Array<{ content: string }> }).messages[0]!.content;
+      expect(content).toContain('Write it in German, as a German speaker would; do not use Title Case. ');
+      expect(content).not.toContain('Write it in the language of that message');
+    });
+
     it('skips the title call entirely when the tenant is credit-exhausted — no pool-key spend', async () => {
       const { engine, session } = await createEngineAndSession();
       // Block only the fast tier (the title). The main `balanced` run still passes,

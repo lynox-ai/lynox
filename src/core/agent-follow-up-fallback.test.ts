@@ -269,12 +269,12 @@ describe('follow-up recovery — the call it makes', () => {
     expect(FOLLOW_UP_FALLBACK_SYSTEM).toContain('- Write labels in the SAME language as the answer.\n');
   });
 
-  it('names the language set on the instance, which the chat model answers in, over the words of the message', async () => {
+  it('names the language set on the instance where neither the message nor the answer tells', async () => {
     const { agent, inner, reply } = makeAgent({ language: 'de' });
     inner.tools = [suggestFollowUpsTool, bulkPlanTool];
-    // The session names no language for the turn where one is set; were one named, the setting still wins.
-    agent.writtenIn = 'en';
-    await recover(inner, ANSWER);
+    // The session names no language for the turn where one is set.
+    agent.writtenIn = null;
+    await recover(inner, UNDECIDED_ANSWER);
     const body = reply.mock.calls[0]![0] as Record<string, unknown>;
     expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
       '- Write labels in the SAME language as the answer.\n',
@@ -282,11 +282,31 @@ describe('follow-up recovery — the call it makes', () => {
     ));
   });
 
+  it('follows the answer over the set language: an English answer on a German instance gets English chips', async () => {
+    // The chat model answers in the user's language (the prompt's Voice rule), set language or not.
+    const { agent, inner, reply } = makeAgent({ language: 'de' });
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = null;
+    await recover(inner, 'There are 3 overdue tasks. Should I draft the budget email first or clean up the SKUs?');
+    const body = reply.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body['system']).toContain('- The answer is in English. Write labels and tasks in English.\n');
+    expect(body['system']).not.toContain('German');
+  });
+
+  it('names the language the user wrote in over the answer\'s', async () => {
+    const { agent, inner, reply } = makeAgent();
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = 'en';
+    await recover(inner, ANSWER);
+    expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system'])
+      .toContain('- The user wrote in English. Write labels and tasks in English.\n');
+  });
+
   it('names a set language the message reader does not know', async () => {
     const { agent, inner, reply } = makeAgent({ language: 'FR' });
     inner.tools = [suggestFollowUpsTool, bulkPlanTool];
     agent.writtenIn = null;
-    await recover(inner, ANSWER);
+    await recover(inner, UNDECIDED_ANSWER);
     expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system'])
       .toContain('- The user has set French as their language. Write labels and tasks in French.\n');
   });

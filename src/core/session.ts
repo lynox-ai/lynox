@@ -3988,9 +3988,10 @@ export function llmTitleSource(taskText: string): string {
  * it ({@link messageLanguage}) the prompt names the language. Elsewhere it keeps the general
  * sentence.
  *
- * Where the instance has a language set (`config.language`, passed as `setLanguage`), the chat
- * model answers in it whatever the message's words, so the title names that language instead: a
- * thread answered in German is listed under a German title.
+ * Where the words do not decide and the instance has a language set (`config.language`, passed as
+ * `setLanguage`), the prompt names that language: a short first message ("ok, mach") on a German
+ * instance gets a German title. The words come first because the chat model answers in the user's
+ * language (the prompt's Voice rule), set language or not.
  */
 export const LLM_TITLE_PROMPT =
   'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
@@ -4003,10 +4004,11 @@ const LLM_TITLE_IN: Record<MessageLanguage, string> = {
 };
 
 export function llmTitlePrompt(firstMessage: string, setLanguage?: string | null | undefined): string {
-  const setName = configuredLanguageName(setLanguage);
+  const inWords = messageLanguage(firstMessage);
+  const setName = inWords === null ? configuredLanguageName(setLanguage) : undefined;
   const setCode = String(setLanguage ?? '').toLowerCase();
-  const language: MessageLanguage | null = setName === undefined ? messageLanguage(firstMessage)
-    : setCode === 'de' || setCode === 'en' ? setCode : null;
+  const language: MessageLanguage | null = inWords
+    ?? (setName !== undefined && (setCode === 'de' || setCode === 'en') ? setCode : null);
   const rule = language !== null ? LLM_TITLE_IN[language]
     : setName !== undefined ? `Write it in ${setName}. `
     : null;

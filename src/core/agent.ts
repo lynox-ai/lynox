@@ -965,7 +965,7 @@ export class Agent implements IAgent {
   /** The instance's language for this agent's questions (`noticeLanguage` of its config). */
   private readonly _instanceDialogLanguage: DialogLanguage;
   /** The name of the language set on the instance (`configuredLanguageName` of its config), or
-   *  `undefined` for none: the chat model answers in it, so the chip call names it as well. */
+   *  `undefined` for none: the chip call names it where neither the message nor the answer tells. */
   private readonly _setLanguageName: string | undefined;
   /** See `IAgent.runLanguage`. Set per run by the session. */
   runLanguage?: DialogLanguage | undefined;
@@ -1267,16 +1267,18 @@ export class Agent implements IAgent {
   writtenIn: MessageLanguage | null = null;
 
   /**
-   * The language the chip call names ({@link FollowUpLanguage}): the one set on the instance,
-   * which the chat model answers in; else the one the user wrote this turn in ({@link writtenIn});
-   * else, for a message too short or too mixed to tell, the language of the answer the chips
-   * follow. `null` where none of them can be told: the call keeps its general wording.
+   * The language the chip call names ({@link FollowUpLanguage}): the one the user wrote this turn
+   * in ({@link writtenIn}, named only where the instance has no language set); else the language of
+   * the answer the chips sit under, where its words tell; else the one set on the instance. The set
+   * language comes last because the chat model is not bound to it: the prompt's Voice rule answers
+   * in the user's language, and chips under an English answer belong in English whatever the
+   * setting. `null` where none of them can be told: the call keeps its general wording.
    */
   private _followUpLanguage(answer: string): FollowUpLanguage | null {
-    if (this._setLanguageName !== undefined) return { from: 'setting', name: this._setLanguageName };
     if (this.writtenIn !== null) return this.writtenIn;
     const inAnswer = messageLanguage(answer);
-    return inAnswer === null ? null : { from: 'answer', language: inAnswer };
+    if (inAnswer !== null) return { from: 'answer', language: inAnswer };
+    return this._setLanguageName === undefined ? null : { from: 'setting', name: this._setLanguageName };
   }
   /**
    * Whether the turn-end capture pass runs. Opt-in, and for the same two reasons

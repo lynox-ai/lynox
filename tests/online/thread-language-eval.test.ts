@@ -20,12 +20,12 @@
  *
  * SET / SHORT: the two turns whose message names no language to the marker, measured at the helper
  *   calls alone (no main model): SET, an instance with a language set (`config.language`), where the
- *   chat model answers in that language whatever the message's words; SHORT, a reply too short to
- *   tell ("ok, mach"), under an answer that is long enough. CHIPS-*: the recovery request with a fixed
- *   question and answer, in the new arm with the language `Agent._followUpLanguage` names (the set
- *   one, else the answer's; old arm: none), to each preset's fast model. TITLE-SET-*: the title call
- *   with the set language (`llmTitlePrompt(message, set)`; old arm `llmTitlePrompt(message)`). Pass:
- *   every chip, or the title, in the set language, or for SHORT in the answer's.
+ *   turn's marker names no language (the system prompt carries the setting); SHORT, a reply too short
+ *   to tell ("ok, mach"), under an answer that is long enough. CHIPS-*: the recovery request with a
+ *   fixed question and answer, in the new arm with the language `Agent._followUpLanguage` names (the
+ *   answer's, else the set one; old arm: none), to each preset's fast model. TITLE-SET-*: a short first
+ *   message on an instance with a language set (`llmTitlePrompt(message, set)`; old arm
+ *   `llmTitlePrompt(message)`). Pass: every chip in the answer's language, or the title in the set one.
  *
  * EVAL_ARM=old reproduces the defect on the same messages. Bars (new arm, EVAL_RUNS >= 6): at least
  * 90 % of the graded runs per model and case, and at least a third of the runs graded.
@@ -307,23 +307,33 @@ const SHORT_EN: readonly HelperCase[] = [
 for (const [want, set] of [['de', [...SET_DE, ...SHORT_DE]], ['en', [...SET_EN, ...SHORT_EN]]] as const) {
   for (const c of set) {
     if (messageLanguage(c.answer) !== want) throw new Error(`case answer not read as ${want}: ${c.answer}`);
-    if (messageLanguage(c.question) === want) throw new Error(`case question already names ${want}: ${c.question}`);
+    // SHORT: the marker names nothing, as `helperLanguage` assumes; SET: the question is in the other language.
+    if (c.set === null ? messageLanguage(c.question) !== null : messageLanguage(c.question) === want) throw new Error(`case question does not fit its case: ${c.question}`);
   }
 }
+
+/** Short first messages, too short to tell: the title follows the set language. */
+const SHORT_FIRST: readonly string[] = ['ok, mach', 'ok', 'ok, go', 'sure'];
+for (const m of SHORT_FIRST) if (messageLanguage(m) !== null) throw new Error(`short first message read as a language: ${m}`);
 
 /** The language `Agent._followUpLanguage` names for a turn whose message names none to the marker. */
 function helperLanguage(c: HelperCase): FollowUpLanguage | null {
   if (ARM === 'old') return null;
-  const name = configuredLanguageName(c.set);
-  if (name !== undefined) return { from: 'setting', name };
   const inAnswer = messageLanguage(c.answer);
-  return inAnswer === null ? null : { from: 'answer', language: inAnswer };
+  if (inAnswer !== null) return { from: 'answer', language: inAnswer };
+  const name = configuredLanguageName(c.set);
+  return name === undefined ? null : { from: 'setting', name };
+}
+
+/** The question as the session stamps it: with a language set on the instance the marker names none. */
+function stampedFor(c: HelperCase): string {
+  return withCurrentTimePrefix(c.question, 'Europe/Zurich', c.set !== null ? null : ARM === 'new' ? messageLanguage(c.question) : null) as string;
 }
 
 async function runHelperChips(recovery: Recovery, name: string, want: MessageLanguage, run: number, c: HelperCase): Promise<void> {
   let chips: Array<{ label?: unknown; task?: unknown }> | null;
   try {
-    chips = await recoverChips(recovery, stamped(c.question), c.answer, helperLanguage(c));
+    chips = await recoverChips(recovery, stampedFor(c), c.answer, helperLanguage(c));
   } catch (err) {
     if (transient(err)) { record({ model: recovery.model, arm: ARM, case: name, run, ok: null, why: `SKIP transient: ${String(err).slice(0, 120)}`, out: null }); return; }
     throw err;
@@ -362,8 +372,8 @@ function helperSuite(provider: 'anthropic' | 'openai', model: string, makeClient
       report(model, name);
     }, 600_000);
   }
-  for (const [want, set] of [['de', EN], ['en', DE]] as const) {
-    it(`TITLE-SET-${want.toUpperCase()}: a first message in the other language gets a ${want} title (${ARM} arm)`, async () => {
+  for (const [want, set] of [['de', SHORT_FIRST], ['en', SHORT_FIRST]] as const) {
+    it(`TITLE-SET-${want.toUpperCase()}: a short first message on a ${want} instance gets a ${want} title (${ARM} arm)`, async () => {
       for (let i = 0; i < RUNS; i++) await runSetTitle(model, client, want, i, set[i % set.length]!);
       report(model, `TITLE-SET-${want.toUpperCase()}`);
     }, 600_000);
