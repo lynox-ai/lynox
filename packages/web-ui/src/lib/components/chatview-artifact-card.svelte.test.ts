@@ -24,10 +24,12 @@ vi.mock('$app/navigation', () => ({
 // The real renderer does not parse in this project's transform; the card is a ```artifact fence
 // handed to it as content, which is all these tests read.
 vi.mock('./MarkdownRenderer.svelte', () => ({
-	default: (anchor: Comment, props: { content: string }) => {
+	default: (anchor: Comment, props: { content: string; sourceThreadId?: string | null }) => {
 		const el = document.createElement('div');
 		el.className = 'md-probe';
 		el.textContent = props.content;
+		// The chat a save from the renderer names (a card opened large, a diagram saved).
+		el.dataset['source'] = String(props.sourceThreadId ?? '');
 		anchor.before(el);
 	},
 }));
@@ -107,6 +109,13 @@ describe('ChatView draws an artifact_save card only for a save whose result arri
 		const cards = await renderSave({ result: 'Saved artifact "Pitch" (id: ab12cd34, v1).' });
 		expect(cards).toHaveLength(1);
 		expect(cards[0]).toContain('```artifact');
+	});
+
+	it('hands the renderer the chat it shows, so a save from a card names it', async () => {
+		const cards = await renderSave({ result: 'Saved artifact "Pitch" (id: ab12cd34, v1).' });
+		expect(cards).toHaveLength(1);
+		const probes = [...target.querySelectorAll<HTMLElement>('.md-probe')].filter((el) => (el.textContent ?? '').includes(DOC));
+		expect(probes.map((el) => el.dataset['source'])).toEqual(['t1']);
 	});
 
 	it('draws no card when the result never arrived and the end of the run swept the call to done', async () => {

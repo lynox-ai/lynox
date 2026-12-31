@@ -151,8 +151,21 @@ describe('memory and artifact writes from a contained chat (real engine)', () =>
     unreadable.mockRestore();
     expect(unread.status).toBe(409);
     expect(unread.text).toContain(REFUSAL);
+    // A refusal the rule for the chat has beyond the owner's three (here an unknown host) is answered as such, not as an error.
+    const ctx = engine().getToolContext();
+    const before = ctx.shellIsolation;
+    ctx.shellIsolation = { kind: 'sidecar', socket: '/run/lynox/shell.sock', root: {} } as never;
+    const hostUnknown = vi.spyOn(containment, 'writerStamp').mockReturnValue('host_unknown');
+    try {
+      const unknownHost = await call('POST', '/api/artifacts', { title: 'host-unknown', content: '# x', type: 'markdown', source_thread_id: 't-contained' });
+      expect(unknownHost.status).toBe(409);
+      expect(unknownHost.text).toContain(REFUSAL);
+    } finally {
+      hostUnknown.mockRestore();
+      ctx.shellIsolation = before;
+    }
     expect((await call('POST', '/api/artifacts', { title: 'bad-id', content: '# x', source_thread_id: 7 })).status).toBe(400);
-    for (const t of ['no-isolation', 'no-stamp', 'unreadable', 'bad-id']) expect(titles()).not.toContain(t);
+    for (const t of ['no-isolation', 'no-stamp', 'unreadable', 'host-unknown', 'bad-id']) expect(titles()).not.toContain(t);
   }, 60_000);
 
   it('the "Fixen" chat context of a run a contained chat started contains the session\'s chat; another run does not (control)', async () => {
