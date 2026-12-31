@@ -565,7 +565,8 @@ function withMarkedNote(lines: readonly CardLine[], said: MailDialog): PromptTex
 // why this file was the first to need either.
 
 /**
- * Render an address list for a preview: one line, each address flattened.
+ * Render an address list for the question: each address its own value, flattened to one line,
+ * the commas the question's.
  *
  * `mail_send`, and `mail_reply`'s `to`/`cc` overrides, get their recipients from
  * `parseAddressList`, which already drops any segment containing CR/LF.
@@ -574,13 +575,7 @@ function withMarkedNote(lines: readonly CardLine[], said: MailDialog): PromptTex
  * comes from `original.envelope.to`/`.cc` — parsed IMAP values that never pass
  * through `parseAddress`. The guarantee is therefore not uniform across
  * callers, so the preview does not depend on it.
- */
-export function previewAddressList(addrs: ReadonlyArray<MailAddress>): string {
-  return addrs.map((a) => singleLine(a.address)).join(', ');
-}
-
-/**
- * The same list for the question itself: each address its own value, the commas the question's.
+ *
  * The answered line (`mailLine`) names the addresses one by one, and the page shows it only where
  * each of its values stands in the question as well.
  */

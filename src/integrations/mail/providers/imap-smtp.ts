@@ -1234,7 +1234,7 @@ export class ImapSmtpProvider implements MailProvider {
  *   name `Bob\" <attacker@evil.example>`  →  RCPT TO: ["attacker@evil.example"]
  *
  * The real recipient was gone, the attacker was the sole one, and the consent
- * preview never showed it because `previewAddressList` renders only `.address`.
+ * preview never showed it because `previewAddressValues` renders only `.address`.
  *
  * Passing the object removes the re-parse instead of trying to out-escape it —
  * the same shape `from:` has always used, which is why `from:` was never

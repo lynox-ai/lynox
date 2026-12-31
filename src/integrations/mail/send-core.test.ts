@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkSendAccount, sendMail, parseAddressList, buildBodyBlock, buildSendLine, buildSendPreview, mailLine, MAIL_LINE_MAX_RECIPIENTS, previewAddressList, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
+import { checkSendAccount, sendMail, parseAddressList, buildBodyBlock, buildSendLine, buildSendPreview, mailLine, MAIL_LINE_MAX_RECIPIENTS, previewAddressValues, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
 import { singleLine } from '../../core/prompt-value.js';
 import type { MailAddress, MailAccountConfig, MailProvider, MailSendResult } from './provider.js';
 import type { PromptText } from '../../types/index.js';
@@ -835,7 +835,9 @@ describe('buildSendPreview', () => {
   // mail_reply takes its recipients straight from the inbound envelope, never
   // through parseAddressList — so the preview cannot rely on that guard.
   it('flattens addresses in the recipient list', () => {
-    expect(previewAddressList([{ address: 'a@x.com\r\n\r\n<!--' }])).toBe('a@x.com <!--');
+    const list = previewAddressValues([{ address: 'a@x.com\r\n\r\n<!--' }, { address: 'b@x.com' }]);
+    expect(promptSegments(list).filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['a@x.com <!--', 'b@x.com']);
+    expect(flattenPrompt(list)).toBe('a@x.com <!--, b@x.com');
   });
 });
 

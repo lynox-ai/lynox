@@ -2545,8 +2545,11 @@ describe('where a reply\'s recipient comes from, and what the sent log calls own
     const { agent, asked } = replyAgent('cancel');
     await createMailReplyTool(registry, ctx).handler({ uid: 12, body: 'Gerne.' }, agent);
     expect(asked).toHaveLength(1);
-    // The answered line (`line`) has its own tests; here only the marks of the question.
-    expect({ ...asked[0]!.meta, line: undefined }).toEqual({ blocked: true, consent: 'send' });
+    // The answered line (`line`) has its own tests; here the marks of the question, and that a
+    // blocked question still carries its line.
+    const { line, ...marks } = asked[0]!.meta ?? {};
+    expect(marks).toEqual({ blocked: true, consent: 'send' });
+    expect(line).toBeDefined();
     expect(provider.send).not.toHaveBeenCalled();
   });
 
@@ -2554,7 +2557,9 @@ describe('where a reply\'s recipient comes from, and what the sent log calls own
     const { agent, asked } = replyAgent('send', { ownerKnown: { known: () => 'known' as const } });
     await createMailReplyTool(registry, ctx).handler({ uid: 12, body: 'Gerne.' }, agent);
     expect(asked[0]!.q).not.toContain('the reply goes to');
-    expect({ ...asked[0]!.meta, line: undefined }).toEqual({ consent: 'send' });
+    const { line, ...marks } = asked[0]!.meta ?? {};
+    expect(marks).toEqual({ consent: 'send' });
+    expect(line).toBeDefined();
   });
 
   it('asks a reply with its answered line: the recipient, then the subject that goes out', async () => {
