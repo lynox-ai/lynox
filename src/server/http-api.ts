@@ -12577,7 +12577,7 @@ export class LynoxHTTPApi {
           const held = offered ? eventRerunHeldBy(e.reason, reached) : null;
           return {
             id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
-            reason: shownEventReason(notices, e.state, e.reason),
+            reason: shownEventReason(notices, e.state, e.reason, { held: held !== null }),
             runs_again: offered && held === null,
             after_change: eventRunsAgainAfterChange(e.reason),
             ...(held === null ? {} : { held_by: held, held_until: capResetAt(held, now).toISOString(), held_way: heldWay(held) }),
