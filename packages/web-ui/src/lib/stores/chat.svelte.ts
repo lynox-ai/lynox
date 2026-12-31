@@ -1599,6 +1599,14 @@ async function readErrorBody(res: Response): Promise<string> {
 const errorBodies = new WeakMap<Response, Promise<string>>();
 /** The reason of a `run_blocked` warning, held until the run's `done` says where it shows. */
 const blockedToastDetail = new WeakMap<ChatMessage, string>();
+/** Raises the toast of a blocked run held for `msg`, once. `reasonInNote`: the chat's note shows why. */
+function raiseBlockedToast(msg: ChatMessage | undefined, reasonInNote: boolean): void {
+	if (!msg) return;
+	const detail = blockedToastDetail.get(msg);
+	if (detail === undefined) return;
+	blockedToastDetail.delete(msg);
+	addToast(blockedToastText(detail, reasonInNote), 'info', 8000);
+}
 function errorBodyOf(res: Response): Promise<string> {
 	let body = errorBodies.get(res);
 	if (!body) {
@@ -3923,11 +3931,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				}
 			}
 			// The toast of a blocked run: a pointer to the note when the note says why, else the reason.
-			const blockedDetail = blockedToastDetail.get(msg);
-			if (blockedDetail !== undefined) {
-				blockedToastDetail.delete(msg);
-				addToast(blockedToastText(blockedDetail, blockNoteShown), 'info', 8000);
-			}
+			raiseBlockedToast(msg, blockNoteShown);
 			// Budget threshold check — usage dashboard Phase 4. Dynamic import
 			// keeps the alerts code out of the initial chat-store bundle for
 			// cases where the user never completes a run. Fire-and-forget:
@@ -5730,7 +5734,12 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 				} else if (line.startsWith('event: ')) {
 					eventType = line.slice(7);
 				} else if (line.startsWith('data: ') && eventType) {
-					if (eventType === 'done') { outerDone = true; completedNormally = true; eventType = ''; continue; }
+					if (eventType === 'done') {
+						// This reader does not hand `done` on: a blocked run's toast is raised here, with
+						// its reason, since which note the reconcile below adopts is not known yet.
+						if (assistantIdx >= 0) raiseBlockedToast(messages[assistantIdx], false);
+						outerDone = true; completedNormally = true; eventType = ''; continue;
+					}
 					if (eventType === 'heartbeat') { lastEventAt = Date.now(); eventType = ''; eventSeq = 0; continue; }
 					try {
 						const data = JSON.parse(line.slice(6)) as Record<string, unknown>;

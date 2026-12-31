@@ -11,7 +11,8 @@ export function cutAtWord(text: string, max: number = BLOCKED_TOAST_MAX_CHARS): 
 	const head = trimmed.slice(0, max);
 	// The limit falls right after a whole word: keep it. Otherwise drop the word it falls inside.
 	const lastSpace = /\s/.test(trimmed.charAt(max)) ? max : head.search(/\s\S*$/);
-	const cut = lastSpace > 0 ? head.slice(0, lastSpace) : head;
+	// A cut inside one long word may split a surrogate pair: its lone first half goes too.
+	const cut = (lastSpace > 0 ? head.slice(0, lastSpace) : head).replace(/[\uD800-\uDBFF]$/, '');
 	return `${cut.replace(/[\s,;:.–-]+$/, '')}…`;
 }
 

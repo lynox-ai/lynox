@@ -106,5 +106,37 @@ describe('cutAtWord', () => {
 		expect(cutAtWord('eins, zwei drei', 7)).toBe('eins…');
 		expect(cutAtWord('eins zwei drei', 9)).toBe('eins zwei…');
 		expect(cutAtWord('Donaudampfschifffahrt', 10)).toBe('Donaudampf…');
+		// A cut inside one long word that would split a surrogate pair drops its lone first half.
+		expect(cutAtWord('abc\u{1F600}def', 4)).toBe('abc…');
+	});
+});
+
+describe('the toast of a blocked run read through a re-attach', () => {
+	it('carries the reason, raised at the stream\'s done', async () => {
+		// The re-attach reader handles `done` itself, without passing it on. Kills: a toast held for
+		// `done` that this reader never raises.
+		const enc = new TextEncoder();
+		const warning = { code: 'run_blocked', detail: SHORT, agent: 'lynox' };
+		const done = { result: `Run blocked: ${SHORT}`, notice: 'run_blocked' };
+		let threadRead = false;
+		const body = `id: 1\nevent: warning\ndata: ${JSON.stringify(warning)}\n\nid: 2\nevent: done\ndata: ${JSON.stringify(done)}\n\n`;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+			const url = String(input);
+			// Live at the first read only: the reconcile after `done` reads the thread again.
+			if (url.endsWith('/threads/t9/messages')) {
+				const live = !threadRead;
+				threadRead = true;
+				return json({ messages: [{ role: 'user', content: 'Werte aus' }], ...(live ? { activeRun: { runId: 'r9', status: 'running', lastPersistedSeq: 0 } } : {}) });
+			}
+			if (url.endsWith('/threads/t9')) return json({ thread: null });
+			if (url.endsWith('/sessions')) return json({ sessionId: 't9' });
+			if (url.includes('/runs/r9/stream')) return new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode(body)); c.close(); } }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+			if (url.endsWith('/runs/active')) return json({ runs: [] });
+			return json({});
+		}));
+		const store = await import('../stores/chat.svelte.js');
+		await store.resumeThread('t9');
+		await settle();
+		expect(toasts).toEqual([`Anfrage blockiert: ${SHORT}`]);
 	});
 });
