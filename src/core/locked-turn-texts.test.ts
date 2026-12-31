@@ -1,12 +1,13 @@
 /**
  * A locked turn (a mandate's, `toolLockFor`) reads its own texts where the owner's send the model
- * to collect a key with `ask_secret`, which stores nothing there (U-185). Each swap is held to
+ * to collect a key with `ask_secret`, which stores nothing there, and where the forget rule
+ * sends the user to a memory-view button only the owner has. Each swap is held to
  * both directions: the locked text in the locked turn, word for word, and the owner's text in the
  * owner's turn, unchanged. The words are held here exactly.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { SYSTEM_PROMPT, shopifyPresetSuffix, lockedTurnPrompt, LOCKED_TURN_PROMPT_SWAPS } from './prompts.js';
+import { SYSTEM_PROMPT, DURABLE_MEMORY_PROMPT_SUFFIX, shopifyPresetSuffix, lockedTurnPrompt, LOCKED_TURN_PROMPT_SWAPS } from './prompts.js';
 import { lockedTurnBriefing, BRIEFING_CUT_MARKER } from './api-store.js';
 import { turnIsLocked, MANDATE_INSIDE_NON_WRITERS } from './mandate-tool-lock.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
@@ -44,7 +45,8 @@ const OWNER_PROMPT_HEADS = [
   'and do not collect them with `ask_secret` either; tell them to enter both in Settings → API Profiles.',
 ];
 
-const FULL = SYSTEM_PROMPT + shopifyPresetSuffix(true);
+// With durable memory on, the way a mandate's turn gets it too: the forget rule lives in that suffix.
+const FULL = SYSTEM_PROMPT + DURABLE_MEMORY_PROMPT_SUFFIX + shopifyPresetSuffix(true);
 
 describe('the system prompt of a locked turn', () => {
   it('the owner\'s prompt carries each owner part once and none of the locked texts', () => {
@@ -78,6 +80,32 @@ describe('the system prompt of a locked turn', () => {
   it('the Shopify section is swapped only while it is sent', () => {
     expect(lockedTurnPrompt(SYSTEM_PROMPT)).not.toContain("owner of this lynox instance enters in the profile's");
     expect(lockedTurnPrompt(FULL)).toContain("owner of this lynox instance enters in the profile's");
+  });
+});
+
+describe('the forget rule in a locked turn', () => {
+  const OWNER_CANCEL = 'When it refuses or the user cancels, say so, and that the user can do it in the memory view with the entry\'s "remove" button ("entfernen" in German), named in quotes as the button reads. Never say that it is deleted, removed, taken out or gone (in German not „gelöscht“, „entfernt“, „raus“ or „weg“), except when you name that button.';
+  const LOCKED_CANCEL = 'When it refuses or the user cancels, say so. Never say that it is deleted, removed, taken out or gone (in German not „gelöscht“, „entfernt“, „raus“ or „weg“).';
+  const owner = SYSTEM_PROMPT + DURABLE_MEMORY_PROMPT_SUFFIX;
+
+  // A mandate's memory view has no "remove" button (MemoryView renders it only for the owner).
+  it('tells a mandate only that it was refused or cancelled, not to use the "remove" button', () => {
+    const locked = lockedTurnPrompt(owner);
+    expect(count(locked, LOCKED_CANCEL)).toBe(1);
+    expect(locked).not.toContain('"remove" button');
+    expect(locked).not.toContain('"entfernen"');
+    expect(locked).not.toContain('except when you name that button');
+  });
+
+  it('leaves the owner\'s sentence as it was', () => {
+    expect(count(owner, OWNER_CANCEL)).toBe(1);
+    expect(owner).not.toContain(LOCKED_CANCEL);
+  });
+
+  it('keeps the rest of the forget rule in the locked turn', () => {
+    const locked = lockedTurnPrompt(owner);
+    expect(locked).toContain('find it with `recall` and retire it with `memory_retire`, which asks the user to confirm.');
+    expect(locked).toContain('If you find nothing, say so and promise nothing.');
   });
 });
 

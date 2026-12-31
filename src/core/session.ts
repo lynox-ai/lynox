@@ -1684,7 +1684,7 @@ export class Session {
     const effectivePrompt = (this.agentOverrides.systemPromptSuffix
       ? snapshotBase + this.agentOverrides.systemPromptSuffix
       : snapshotBase) + runIdentityContext + this._proactiveDeepSuffix(runBaseProvider) + currentDateContext();
-    // A locked turn is sent the prompt with its key-collecting parts swapped (`Agent`, U-185):
+    // A locked turn is sent the prompt with its owner-only parts swapped (`Agent`):
     // the hash records that one, the one actually sent.
     const sentPrompt = turnIsLocked(this._principal) ? lockedTurnPrompt(effectivePrompt) : effectivePrompt;
     const promptHash = hashPrompt(sentPrompt);

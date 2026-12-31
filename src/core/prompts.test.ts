@@ -14,6 +14,7 @@ import {
   SHOPIFY_PRESET_PROMPT_SUFFIX,
   shopifyPresetSuffix,
   bulkRunsPromptSuffix,
+  DURABLE_MEMORY_PROMPT_SUFFIX,
 } from './prompts.js';
 import type { TierModelInfo } from './prompts.js';
 import { connectCallText } from './oauth-presets.js';
@@ -25,6 +26,44 @@ import { BULK_RUNS_PLACE } from '../tools/builtin/bulk.js';
 // poison the next case's `new Date()` reads.
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('SYSTEM_PROMPT: a request not to remember', () => {
+  const working = (): string => SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf('## Working Style'), SYSTEM_PROMPT.indexOf('## Decision Logic'));
+  const forget = '- **A request to forget**: when the user asks you to forget something already stored, find it with ' +
+    '`recall` and retire it with `memory_retire`, which asks the user to confirm. Only when it answers that the entry ' +
+    'is retired, say that the entry will no longer come up, and add that it stays stored but is marked as no longer ' +
+    'current. When it refuses or the user cancels, say so, and that the user can do it in the memory view with the ' +
+    'entry\'s "remove" button ("entfernen" in German), named in quotes as the button reads. Never say that it is ' +
+    'deleted, removed, taken out or gone (in German not „gelöscht“, „entfernt“, „raus“ or „weg“), except when you ' +
+    'name that button. If ' +
+    'you find nothing, say so and promise nothing.';
+  const notThis = '**A request not to store one thing**: when the user asks that one particular thing not be stored, ' +
+    'say that you will not store it yourself, that automatic memory can still pick it up from this chat, and that ' +
+    'only private mode keeps this chat out of memory for certain.';
+  const nothing = '**A request that nothing be remembered**: when the user asks that nothing from this chat be ' +
+    'remembered from now on, do not promise it. A request to forget one stored thing or not to store one thing is ' +
+    'not answered by this rule. Do not say that a mode or setting is on or that this chat is private, because you ' +
+    'cannot switch one. Answer in the user\'s language. Say that you cannot promise it and that private mode ' +
+    '("Privat-Modus" in German) is the reliable way: the switch with the ghost icon at the top of the chat in the web ' +
+    'app. Say that once it is on, nothing new from this chat goes into memory, and that turning it on removes what ' +
+    'only this chat has stored. Add that if the icon is already highlighted, private mode is already on.';
+
+  it('states "not this one" and then "nothing" in Working Style, and only there', () => {
+    expect(working()).toContain(`${notThis}\n\n${nothing}`);
+    expect(DURABLE_MEMORY_PROMPT_SUFFIX).not.toContain('A request that nothing be remembered');
+  });
+
+  it('states the forget rule only with durable memory, where recall and memory_retire exist', () => {
+    expect(DURABLE_MEMORY_PROMPT_SUFFIX).toContain(forget);
+    expect(SYSTEM_PROMPT).not.toContain('**A request to forget**');
+    expect(SYSTEM_PROMPT).not.toContain('memory_retire');
+  });
+
+  it('gives no example answer, so no model copies one wording into another language', () => {
+    expect(SYSTEM_PROMPT).not.toContain('Zusagen kann ich das nicht');
+    expect(SYSTEM_PROMPT).not.toContain('**A request not to remember**');
+  });
 });
 
 describe('source attribution in the grounding block', () => {

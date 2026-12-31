@@ -4716,10 +4716,11 @@ export class Agent implements IAgent {
       : { type: 'ephemeral', ttl: AGENT_CACHE_TTL } as unknown as BetaCacheControlEphemeral;
 
     const ownerPrompt = this.systemPrompt ?? `You are ${this.name}, an autonomous AI agent. Think carefully, use tools when needed, and provide clear answers.`;
-    // A locked turn reads the same prompt with the parts that send the model to collect a key
-    // swapped (U-185). Chosen here, per request, like the tool list: the principal is per run,
-    // and an agent built for an owner's run is reused by a mandate's. The locked turn has a prefix
-    // of its own already, since its tool list differs.
+    // A locked turn reads the same prompt with its owner-only parts swapped: the ones that send the
+    // model to collect a key and the forget rule's memory-view button. Chosen here, per
+    // request, like the tool list: the principal is per run, and an agent built for an owner's run
+    // is reused by a mandate's. The locked turn has a prefix of its own already, since its tool
+    // list differs.
     const staticPrompt = this._toolLock !== null ? lockedTurnPrompt(ownerPrompt) : ownerPrompt;
 
     // The system prompt MUST stay byte-stable across every turn of a thread —
