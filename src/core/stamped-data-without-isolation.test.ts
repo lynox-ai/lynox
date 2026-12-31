@@ -26,6 +26,18 @@ import { Containment, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { DataStore } from './data-store.js';
 import { ArtifactStore } from './artifact-store.js';
+import type { StampedLeftOut } from './stamped-copy.js';
+
+/**
+ * Backups and bundles made by an engine from before they left stamped data out (`stamped-copy.ts`):
+ * they carry it, and the restore and the import still have to refuse them.
+ */
+class EarlierBackupManager extends BackupManager {
+  protected override stripStampedCopy(): StampedLeftOut { return { tables: 0, cards: 0 }; }
+}
+class EarlierMigrationExporter extends MigrationExporter {
+  protected override stripStampedCopy(): StampedLeftOut { return { tables: 0, cards: 0 }; }
+}
 
 const LOCAL = { kind: 'local' } as ShellIsolation;
 const SIDECAR_ANCHOR = { kind: 'anchor', fd: -1, pathBuf: Buffer.from('/workspace') } as unknown as SidecarRoot['anchor'];
@@ -362,7 +374,7 @@ describe('file tools and the databases that hold stamped data without shell isol
 });
 
 describe('backup restore of stamped tables onto an instance without shell isolation', () => {
-  /** A backup of a source data dir whose data store holds `datastore`, restored by a manager of `target`. */
+  /** A backup an earlier engine made of a source data dir whose data store holds `datastore`, restored by a manager of `target`. */
   async function backupOf(datastore: string, encrypt: boolean, engine?: string): Promise<{ path: string; target: string; restore: () => ReturnType<BackupManager['restoreBackup']> }> {
     const key = encrypt ? 'a-vault-key-for-the-stamped-restore-test' : null;
     const src = join(tmp, 'src');
@@ -372,7 +384,7 @@ describe('backup restore of stamped tables onto an instance without shell isolat
     if (engine !== undefined) dbWith(join(src, 'engine.db'), engine);
     const backupDir = join(tmp, 'backups');
     process.env['LYNOX_DATA_DIR'] = src;
-    const created = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt }, key).createBackup();
+    const created = await new EarlierBackupManager(src, { backupDir, retentionDays: 30, encrypt }, key).createBackup();
     expect(created.success).toBe(true);
     const target = join(tmp, 'target');
     mkdirSync(join(target, 'memory'), { recursive: true });
@@ -435,7 +447,7 @@ describe('migration import of stamped tables onto an instance without shell isol
   const SRC_KEY = 'a-src-vault-key-for-the-stamped-import';
   const DST_KEY = 'a-dst-vault-key-for-the-stamped-import';
 
-  /** A finished transfer of a source whose data store holds `datastore` into a fresh target. */
+  /** A finished transfer, exported by an earlier engine, of a source whose data store holds `datastore` into a fresh target. */
   function transfer(datastore: string, engine?: string): { importer: MigrationImporter; dst: string } {
     const src = join(tmp, 'src');
     const dst = join(tmp, 'dst');
@@ -450,7 +462,7 @@ describe('migration import of stamped tables onto an instance without shell isol
     const kp = generateEphemeralKeypair();
     const key = deriveTransferKey(kp.privateKey, deserializePublicKey(sh.serverPubKey), Buffer.from(sh.challengeNonce, 'hex'));
     importer.completeHandshake(serializePublicKey(kp.publicKey));
-    const result = new MigrationExporter({ lynoxDir: src, vaultKey: SRC_KEY }).export(key);
+    const result = new EarlierMigrationExporter({ lynoxDir: src, vaultKey: SRC_KEY }).export(key);
     expect(result.manifest.chunks.some(c => c.name.split(':')[0] === 'datastore.db')).toBe(true);
     importer.setManifest(result.manifest);
     for (const c of result.chunks) importer.receiveChunk(c);

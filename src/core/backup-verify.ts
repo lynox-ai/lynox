@@ -4,7 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -13,6 +13,18 @@ export interface VerifyResult {
   valid: boolean;
   errors: string[];
   files_checked: number;
+  /**
+   * Present, and true, when the backup is not shown whole only because a check could not run: no
+   * room for a database's copy, a file this process could not read. Nothing in it was found broken,
+   * so it may be whole. Absent when it is valid or when something in it was found broken.
+   */
+  inconclusive?: true;
+}
+
+/** One check's findings: `inconclusive` when it could not run, so they show nothing broken. */
+interface EntryCheck {
+  errors: string[];
+  inconclusive: boolean;
 }
 
 export interface BackupFileEntry {
@@ -40,13 +52,26 @@ export function computeManifestChecksum(entries: BackupFileEntry[]): string {
  * Returns true only if the result is exactly 'ok'.
  */
 export function verifySqliteIntegrity(dbPath: string): boolean {
+  return sqliteIntegrity(dbPath) === 'ok';
+}
+
+/** What SQLite says when the file it is given is not a sound database, with its extended codes (`SQLITE_CORRUPT_INDEX`). */
+const BROKEN_DATABASE = /^SQLITE_(CORRUPT|NOTADB)(_|$)/;
+
+/**
+ * {@link verifySqliteIntegrity}, telling a database found broken from a check that could not run:
+ * `broken` when the check reports a fault or SQLite calls the file malformed or no database,
+ * `unknown` when it fails for any other reason (no memory, no room for its temporary data, an I/O error).
+ */
+function sqliteIntegrity(dbPath: string): 'ok' | 'broken' | 'unknown' {
   let db: InstanceType<typeof Database> | null = null;
   try {
     db = new Database(dbPath, { readonly: true });
     const result = db.pragma('integrity_check') as Array<{ integrity_check: string }>;
-    return result.length === 1 && result[0]?.integrity_check === 'ok';
-  } catch {
-    return false;
+    return result.length === 1 && result[0]?.integrity_check === 'ok' ? 'ok' : 'broken';
+  } catch (err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === 'string' && BROKEN_DATABASE.test(code) ? 'broken' : 'unknown';
   } finally {
     try { db?.close(); } catch { /* ignore */ }
   }
@@ -89,25 +114,28 @@ class CheckCopyError extends Error {
  * there would be waited on, and a `-wal` beside it would be read along. Unencrypted backups only:
  * in an encrypted one a database is checked as a file.
  */
-function checkEntry(fullPath: string, entry: BackupFileEntry, checkDir: string | undefined): string[] {
+function checkEntry(fullPath: string, entry: BackupFileEntry, checkDir: string | undefined): EntryCheck {
+  const broken = (error: string): EntryCheck => ({ errors: [error], inconclusive: false });
+  const unchecked = (error: string): EntryCheck => ({ errors: [error], inconclusive: true });
   let fd: number;
   try {
     fd = openSync(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return [`Missing file: ${entry.path}`];
-    if (code === 'ELOOP') return [`${entry.path} is a link inside the backup`];
-    return [`Unreadable file: ${entry.path}`];
+    if (code === 'ENOENT') return broken(`Missing file: ${entry.path}`);
+    if (code === 'ELOOP') return broken(`${entry.path} is a link inside the backup`);
+    return unchecked(`Unreadable file: ${entry.path}`);
   }
   try {
     const st = fstatSync(fd);
     // Asked even where the size would turn it away: an empty entry has the size of a FIFO.
-    if (!st.isFile()) return [`Not a plain file: ${entry.path}`];
+    if (!st.isFile()) return broken(`Not a plain file: ${entry.path}`);
     if (st.size !== entry.size_bytes) {
-      return [`Size mismatch: ${entry.path} (expected ${String(entry.size_bytes)}, got ${String(st.size)})`];
+      return broken(`Size mismatch: ${entry.path} (expected ${String(entry.size_bytes)}, got ${String(st.size)})`);
     }
-    if (st.size > CHECK_MAX_BYTES) return [`Too large to restore: ${entry.path} (${String(st.size)} bytes)`];
+    if (st.size > CHECK_MAX_BYTES) return broken(`Too large to restore: ${entry.path} (${String(st.size)} bytes)`);
     const errors: string[] = [];
+    let inconclusive = false;
     const hash = createHash('sha256');
     const block = Buffer.alloc(Math.min(CHECK_BLOCK_BYTES, st.size));
     const copy = entry.type === 'sqlite' ? privateCopy(checkDir) : null;
@@ -119,19 +147,23 @@ function checkEntry(fullPath: string, entry: BackupFileEntry, checkDir: string |
         if (copy) copy.write(block.subarray(0, n));
         at += n;
       }
-      if (hash.digest('hex') !== entry.checksum_sha256) errors.push(`Checksum mismatch: ${entry.path}`);
+      const mismatch = hash.digest('hex') !== entry.checksum_sha256;
+      if (mismatch) errors.push(`Checksum mismatch: ${entry.path}`);
       if (copy) {
         copy.close();
-        if (!verifySqliteIntegrity(copy.path)) errors.push(`SQLite integrity check failed: ${entry.path}`);
+        const integrity = sqliteIntegrity(copy.path);
+        if (integrity !== 'ok') errors.push(`SQLite integrity check failed: ${entry.path}`);
+        // A check that could not run shows nothing broken; a checksum that does not match does.
+        inconclusive = integrity === 'unknown' && !mismatch;
       }
     } finally {
       copy?.remove();
     }
-    return errors;
+    return { errors, inconclusive };
   } catch (err) {
-    if (err instanceof CheckCopyError) return [`No room to check the database: ${entry.path} (${err.reason})`];
+    if (err instanceof CheckCopyError) return unchecked(`No room to check the database: ${entry.path} (${err.reason})`);
     // A folder (EISDIR), an I/O error: named, never thrown.
-    return [`Unreadable file: ${entry.path}`];
+    return unchecked(`Unreadable file: ${entry.path}`);
   } finally {
     closeSync(fd);
   }
@@ -274,19 +306,32 @@ function privateCopy(checkDir: string | undefined): { path: string; write: (byte
 export function verifyBackup(backupDir: string, files: BackupFileEntry[], checkDir?: string): VerifyResult {
   const errors: string[] = [];
   let filesChecked = 0;
+  // Whether something was found broken, as against only not checked.
+  let found = false;
 
   for (const entry of files) {
     const fullPath = `${backupDir}/${entry.path}`;
 
     if (entry.type === 'directory') {
-      if (!existsSync(fullPath)) {
-        errors.push(`Missing directory: ${entry.path}`);
+      try {
+        statSync(fullPath);
+      } catch (err) {
+        // Only a folder that is not there is shown missing; one that could not be asked is not checked.
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
+          errors.push(`Missing directory: ${entry.path}`);
+          found = true;
+        } else {
+          errors.push(`${entry.path} could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`);
+        }
       }
       filesChecked++;
       continue;
     }
 
-    errors.push(...checkEntry(fullPath, entry, checkDir));
+    const check = checkEntry(fullPath, entry, checkDir);
+    errors.push(...check.errors);
+    if (check.errors.length > 0 && !check.inconclusive) found = true;
 
     filesChecked++;
   }
@@ -295,5 +340,6 @@ export function verifyBackup(backupDir: string, files: BackupFileEntry[], checkD
     valid: errors.length === 0,
     errors,
     files_checked: filesChecked,
+    ...(errors.length > 0 && !found ? { inconclusive: true as const } : {}),
   };
 }

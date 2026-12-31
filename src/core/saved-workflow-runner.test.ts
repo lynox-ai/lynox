@@ -122,10 +122,14 @@ describe('runGuardedSavedWorkflow — the stop seam', () => {
   it('hands the owner\'s stop signal and the abort scope to the run, by identity', async () => {
     const stop = new AbortController();
     const abortScope = { members: new Set<{ abort: () => void }>() };
-    await runGuardedSavedWorkflow(makeEngine([]), 'wf-stop', undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope });
-    const opts = mockRunSavedWorkflow.mock.calls[0]![4] as { stopSignal?: unknown; abortScope?: unknown };
+    const end = new AbortController();
+    await runGuardedSavedWorkflow(makeEngine([]), 'wf-stop', undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope, endSignal: end.signal, endError: 'Ended so.' });
+    const opts = mockRunSavedWorkflow.mock.calls[0]![4] as { stopSignal?: unknown; abortScope?: unknown; endSignal?: unknown; endError?: unknown };
     expect(opts.stopSignal).toBe(stop.signal);
     expect(opts.abortScope).toBe(abortScope);
+    // And an end that is not the owner's, with its sentence (a scheduled run's lost lease).
+    expect(opts.endSignal).toBe(end.signal);
+    expect(opts.endError).toBe('Ended so.');
   });
 
   // A webhook run's params stay out of what its step agents read; every other run's do not.
@@ -173,7 +177,7 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
     mockCheckPersistentBudget.mockReturnValue({ allowed: false, reason: 'Daily budget exceeded.' });
     const onBeforeRun = vi.fn();
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
-    expect(result).toEqual({ ok: false, error: 'Daily budget exceeded.' });
+    expect(result).toEqual({ ok: false, error: 'Daily budget exceeded.', notStarted: { kind: 'cap', ref: { cap: 'unknown' } } });
     expect(onBeforeRun).not.toHaveBeenCalled();
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
   });
@@ -184,6 +188,8 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun, onAfterRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
     expect(result.ok).toBe(false);
     expect(result.error).toBe('Run blocked: Managed AI budget exhausted');
+    expect(result.notStarted).toEqual({ kind: 'hook' });
+    expect(result.refusal).toBeUndefined();
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
     expect(onAfterRun).not.toHaveBeenCalled();
   });
@@ -191,7 +197,7 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
   it('a German instance says the refusal in German: the reached budget and the hook block\'s prefix', async () => {
     mockCheckPersistentBudget.mockReturnValue({ allowed: false, todayCostUSD: 5.12, monthCostUSD: 9, dailyLimitUSD: 5, monthlyLimitUSD: null, cap: 'daily', reason: 'x' });
     expect(await runGuardedSavedWorkflow(makeEngine([], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL }))
-      .toEqual({ ok: false, error: 'Tagesbudget von $5.00 erreicht, heute $5.12.' });
+      .toEqual({ ok: false, error: 'Tagesbudget von $5.00 erreicht, heute $5.12.', notStarted: { kind: 'cap', ref: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } } });
     mockCheckPersistentBudget.mockReturnValue({ allowed: true });
     const onBeforeRun = vi.fn().mockRejectedValue(new Error('Das KI-Budget für diesen Zeitraum ist aufgebraucht.'));
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });

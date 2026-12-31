@@ -16,7 +16,7 @@ const SELECT_ALL = /SELECT\s+(?:\w+\.)?\*[^`'"]*\bFROM\s+bulk_targets\b/gi;
 /** Every file that names the column today, with why that is not a way to a model. */
 const EXPECTED: Record<string, { count: number; why: string }> = {
   'src/core/engine-db.ts': { count: 1, why: 'the migration that adds the column' },
-  'src/core/bulk-ledger.ts': { count: 28, why: 'recordDryRun writes a data-store row\'s name, a cell of the before-image it stores beside it; recordRead writes it from the store\'s read, on a target left out for what it holds too (and its doc names it); targetTitles reads at most five for shopifyTitlesNotFound, which compares them with the titles the filter names and hands on only those filter values, a model only their count; getPreview reads it for the targets route (the owner and read-only mandates), and sharedTitlesOf for getPreview only, to mark the targets whose title another target shares; planUndo copies it, still encrypted, from the source target to the undo target; targetTitlesOf reads it for the owner\'s access log only (`GET /api/access-trail`, owner only, through nameReads, never into a row); purgeIdleRuns sets it to NULL when a family is emptied' },
+  'src/core/bulk-ledger.ts': { count: 29, why: 'recordDryRun writes a data-store row\'s name, a cell of the before-image it stores beside it; recordListPage writes an image target\'s product title from its run\'s own media list answer, and recordRead leaves it there for an image run; recordRead writes it from the store\'s read, on a target left out for what it holds too (and its doc names it); targetTitles reads at most five for shopifyTitlesNotFound, which compares them with the titles the filter names and hands on only those filter values, a model only their count; getPreview reads it for the targets route (the owner and read-only mandates), and sharedTitlesOf for getPreview only, to mark the targets whose title another target shares; planUndo copies it, still encrypted, from the source target to the undo target; targetTitlesOf reads it for the owner\'s access log only (`GET /api/access-trail`, owner only, through nameReads, never into a row); purgeIdleRuns sets it to NULL when a family is emptied' },
   'src/core/export-tables.ts': { count: 1, why: 'the customer\'s data export decrypts it' },
 };
 
@@ -69,7 +69,7 @@ describe('the stored target title', () => {
 const HANDLE = /\btarget_handle\b/g;
 const HANDLE_EXPECTED: Record<string, { count: number; why: string }> = {
   'src/core/engine-db.ts': { count: 1, why: 'the migration that adds the column' },
-  'src/core/bulk-ledger.ts': { count: 14, why: 'recordRead writes it beside the title from the store\'s read (and its doc names it); getPreview reads it for the targets route only, and serves it only beside a title another target shares; planUndo copies it, still encrypted, from the source target to the undo target; purgeIdleRuns sets it to NULL when a family is emptied' },
+  'src/core/bulk-ledger.ts': { count: 13, why: 'recordRead writes it beside the title from the store\'s read (and its doc names it), and leaves it as it is on an image run; getPreview reads it for the targets route only, and serves it only beside a title another target shares; planUndo copies it, still encrypted, from the source target to the undo target; purgeIdleRuns sets it to NULL when a family is emptied' },
   'src/core/export-tables.ts': { count: 1, why: 'the customer\'s data export decrypts it' },
 };
 

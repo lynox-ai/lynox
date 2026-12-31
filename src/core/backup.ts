@@ -7,11 +7,11 @@
  * All operations are designed to be safe during concurrent lynox operation.
  */
 
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
-import { backupCheckDir, computeFileChecksum, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
+import { backupCheckDir, computeFileChecksum, STALE_CHECK_MS, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
 import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey, deriveManifestKey, encryptFile, decryptBuffer, isEncryptedBackupBuffer, manifestMac, manifestMacMatches } from './backup-crypto.js';
 import type { BackupFileEntry, VerifyResult } from './backup-verify.js';
 import { BACKUP_LIST_PROOF_FILE, BACKUP_LIST_PROOF_TMP, BACKUP_SQLITE_DBS, BACKUP_COPY_DIRS, BACKUP_COPY_FILES } from './data-dir-inventory.js';
@@ -19,8 +19,11 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
-import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
+import { erasureOpenInFile, erasureStampInFile, storeErasureBackupRefusal, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
+import { stampedLeftOutOf, stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
+import { containedLeftOutAny, containedLeftOutOf, ledgersInDir, NO_CONTAINED_LEFT_OUT, reportIdsInDir, stripContainedFromCopies, type ContainedLeftOut } from './contained-copy.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { oneLineForLog } from './profile-value-shape.js';
 
@@ -37,7 +40,9 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
 /**
  * At startup: when the version in `versionFile` differs from `currentVersion`, take the
  * pre-update backup (which also applies the retention period, see `backupBeforeUpdate`), then
- * record the current version. An unknown current version does neither.
+ * record the current version. An unknown current version does neither. A backup that fails
+ * leaves the recorded version as it was, so the next start takes it again instead of moving on
+ * without a way back.
  */
 export async function backupOnVersionChange(
   manager: Pick<BackupManager, 'backupBeforeUpdate'>,
@@ -54,7 +59,8 @@ export async function backupOnVersionChange(
       log(`[lynox] Pre-update backup created: ${result.path}\n`);
       if (result.pruned > 0) log(`[lynox] Removed ${String(result.pruned)} backup(s) older than the retention period\n`);
     } else {
-      log(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}\n`);
+      log(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}; the next start tries again\n`);
+      return;
     }
   }
   writeFileSync(versionFile, currentVersion, { mode: 0o600 });
@@ -104,6 +110,12 @@ function unrestorableEntry(files: unknown): string | null {
  * to ask refuses: what cannot be checked is not read.
  */
 export function backupSourceProblem(backupPath: string, entry: Pick<BackupFileEntry, 'path' | 'type'>): string | null {
+  return sourceProblem(backupPath, entry)?.text ?? null;
+}
+
+/** {@link backupSourceProblem}, with `unchecked` when the reason is that a component could not be asked. */
+function sourceProblem(backupPath: string, entry: Pick<BackupFileEntry, 'path' | 'type'>): { text: string; unchecked: boolean } | null {
+  const shownAs = (text: string): { text: string; unchecked: boolean } => ({ text, unchecked: false });
   const parts = entry.path.split('/');
   let at = backupPath;
   for (let i = 0; i < parts.length; i++) {
@@ -115,14 +127,14 @@ export function backupSourceProblem(backupPath: string, entry: Pick<BackupFileEn
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return null;
-      return `${shown} could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`;
+      return { text: `${shown} could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`, unchecked: true };
     }
-    if (st.isSymbolicLink()) return `${shown} is a link inside the backup`;
+    if (st.isSymbolicLink()) return shownAs(`${shown} is a link inside the backup`);
     const last = i === parts.length - 1;
     if (!last || entry.type === 'directory') {
-      if (!st.isDirectory()) return `${shown} is not a folder inside the backup`;
+      if (!st.isDirectory()) return shownAs(`${shown} is not a folder inside the backup`);
     } else if (!st.isFile()) {
-      return `${shown} is not a plain file inside the backup`;
+      return shownAs(`${shown} is not a plain file inside the backup`);
     }
   }
   return null;
@@ -148,7 +160,7 @@ function manifestOverBound(bytes: number, max: number): string {
  * A backup's `manifest.json`, read without following a link: it is read before any entry, and by
  * the list, whose answer carries its fields — a link would lead that read to a file of this machine.
  */
-type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'too-large' | 'unreadable' };
+type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'too-large' | 'not-file' | 'unreadable' };
 function readManifestFile(manifestPath: string, max: number): ManifestRead {
   let fd: number;
   try {
@@ -161,7 +173,7 @@ function readManifestFile(manifestPath: string, max: number): ManifestRead {
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) return { ok: false, why: 'unreadable' };
+    if (!st.isFile()) return { ok: false, why: 'not-file' };
     // Refused by the size at the open, before a buffer of that size exists: a sparse file would
     // otherwise allocate its whole size in memory. `createBackup` holds the same bound.
     if (st.size > max) return { ok: false, why: 'too-large' };
@@ -176,20 +188,32 @@ function readManifestFile(manifestPath: string, max: number): ManifestRead {
   }
 }
 
+/** Whether a folder has a `manifest.json` that could not be read for want of access or an I/O error. */
+function manifestUnreadable(dir: string): boolean {
+  const read = readManifestFile(join(dir, 'manifest.json'), MANIFEST_MAX_BYTES);
+  return !read.ok && read.why === 'unreadable';
+}
+
 /** What the restore and the verify say about a `manifest.json` they could not take. */
-function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'unreadable', max: number): string {
+function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'not-file' | 'unreadable', max: number): string {
   if (why === 'link') return 'manifest.json is a link inside the backup';
   if (why === 'too-large') return `manifest.json is larger than ${String(max)} bytes`;
   return 'Invalid manifest.json';
 }
 
-/** The first entry `backupSourceProblem` refuses, as its reason, or null. */
-function backupSourceRefusal(backupPath: string, files: readonly BackupFileEntry[]): string | null {
+/**
+ * The first entry `backupSourceProblem` refuses, as its reason, or null. A reason that is only a
+ * component that could not be asked (`unchecked`) gives way to a later one that is shown.
+ */
+function backupSourceRefusal(backupPath: string, files: readonly BackupFileEntry[]): { text: string; unchecked: boolean } | null {
+  let first: { text: string; unchecked: boolean } | null = null;
   for (const entry of files) {
-    const problem = backupSourceProblem(backupPath, entry);
-    if (problem !== null) return problem;
+    const problem = sourceProblem(backupPath, entry);
+    if (problem === null) continue;
+    if (!problem.unchecked) return problem;
+    first ??= problem;
   }
-  return null;
+  return first;
 }
 
 /**
@@ -244,8 +268,15 @@ export interface BackupManifest {
    * mode, where the engine does not walk the shared workspace tree (`copyWorkspaceOut`). Absent
    * means everything was covered, as in every backup made before this field existed. Covered by
    * the MAC like every field but `auth`, so it is authenticated only when `auth` is present.
+   *
+   * `stamped_left_out`: how many stamped collections (`tables`) and keyword cards (`cards`), what a
+   * chat wrote after reading through a store connection, the backup left out of its copies of
+   * `datastore.db` and `engine.db` (`stamped-copy.ts`). Written only when either is above 0.
+   *
+   * `contained_left_out`: what the backup left out of its copies of what the contained sinks erase
+   * for a contained chat or bulk run (`contained-copy.ts`), counts only. Written only when any is above 0.
    */
-  coverage?: { workspace: typeof OMITTED_SIDECAR } | undefined;
+  coverage?: { workspace?: typeof OMITTED_SIDECAR | undefined; stamped_left_out?: StampedLeftOut | undefined; contained_left_out?: ContainedLeftOut | undefined } | undefined;
   /**
    * Proof of origin: an HMAC over the rest of the manifest, keyed from the vault key. Written by
    * every engine that has a vault key, encrypted backup or not. The manifest carries every file's
@@ -341,6 +372,12 @@ export interface BackupResult {
   skipped?: string[] | undefined;
   /** Set when the workspace was left out because the engine runs in shell sidecar mode; the manifest's `coverage` says the same. */
   workspace?: typeof OMITTED_SIDECAR | undefined;
+  /** `store_erasure_open`: refused because a store connection's data is being erased; the copy would carry it on past the erasure. */
+  code?: 'store_erasure_open' | undefined;
+  /** Set when stamped data was left out of the copies; the manifest's `coverage` says the same. */
+  stamped_left_out?: StampedLeftOut | undefined;
+  /** Set when what the contained sinks erase was left out of the copies; the manifest's `coverage` says the same. */
+  contained_left_out?: ContainedLeftOut | undefined;
 }
 
 export interface RestoreResult {
@@ -369,6 +406,10 @@ export interface RestoreResult {
   skipped?: string[] | undefined;
   /** Why an entry in `skipped` was not written, for the entries with a reason of their own; keyed by archive path. */
   skipped_reasons?: Record<string, string> | undefined;
+  /** What the restored backup's manifest says it left out of stamped data (`coverage.stamped_left_out`), when it says so. */
+  stamped_left_out?: StampedLeftOut | undefined;
+  /** What the restored backup's manifest says it left out of contained chats and bulk runs (`coverage.contained_left_out`), when it says so. */
+  contained_left_out?: ContainedLeftOut | undefined;
 }
 
 export interface BackupConfig {
@@ -396,8 +437,9 @@ export interface BackupConfig {
    * A bound in days no setting widens, or none. With it every prune keeps a backup at most this
    * long: a longer or switched-off retention counts as this bound, the way back across a version
    * change holds only within it, and a folder the prune cannot read as a backup goes by its age
-   * once it carries a backup's name. The newest backup always stays. The engine sets it on an
-   * instance the hosting provisioned, from the environment, which no setting reaches.
+   * once it carries a backup's name. A prune always leaves the newest; {@link BackupManager.refreshNewest}
+   * takes a fresh one before the newest passes the bound, so that it goes as well. The engine sets
+   * it on an instance the hosting provisioned, from the environment, which no setting reaches.
    */
   maxAgeDays?: number | undefined;
   /**
@@ -413,6 +455,44 @@ export interface BackupConfig {
 const BACKUP_FOLDER_NAME = /^\d{4}-\d{2}-\d{2}T\d{8}Z(?:-\d+)?(?:\.tmp)?$/;
 
 /**
+ * The temps of the backups this process is writing now, by path, whatever manager writes them. A
+ * temp of that name that is not here was left by a backup that stopped (a crash, a kill), and can
+ * hold a full copy of the stores, stamped data included: the next backup removes it.
+ */
+const BACKUP_TEMPS_IN_FLIGHT = new Set<string>();
+
+/**
+ * How long nothing in a backup's temp must have changed before the next backup removes it. No
+ * backup has a time limit of its own, so the bound leans on the one for a backup check's copy
+ * ({@link STALE_CHECK_MS}, 24 hours): a running backup writes into its temp's files for as long as
+ * it copies, and no copy, also of a large database on a slow disk, goes a day without writing. A
+ * temp of another process's backup that still runs therefore stays; the in-flight set covers this
+ * process's own.
+ */
+const STALE_BACKUP_TEMP_MS = STALE_CHECK_MS;
+
+/**
+ * The newest mtime in a folder: its own and that of everything under it, walked without following
+ * links (a link counts by its own mtime). Null when any entry cannot be read, which counts as fresh.
+ */
+function newestMtimeIn(path: string): number | null {
+  try {
+    const st = lstatSync(path);
+    let newest = st.mtimeMs;
+    if (st.isDirectory()) {
+      for (const name of readdirSync(path)) {
+        const inner = newestMtimeIn(join(path, name));
+        if (inner === null) return null;
+        if (inner > newest) newest = inner;
+      }
+    }
+    return newest;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Whether two paths name the same backup folder: compared where they lead, so a trailing slash, a
  * link or a relative path is the same folder. A folder that does not exist is compared by its
  * resolved path.
@@ -424,8 +504,66 @@ export function sameBackupFolder(a: string, b: string): boolean {
   return where(a) === where(b);
 }
 
+/** `days` calendar days before `at`. */
+function daysBefore(at: Date, days: number): Date {
+  const d = new Date(at);
+  d.setDate(d.getDate() - days);
+  return d;
+}
+
+/**
+ * Since when a folder that cannot be read as a backup is there: the older of the date in its name
+ * and its own. A removal that stopped half way takes the manifest and leaves a fresh folder date.
+ * A name without a valid date, or with one in the future, says nothing: then the folder's own counts.
+ */
+function unreadSince(dir: string, name: string): Date {
+  const own = lstatSync(join(dir, name)).mtime;
+  const at = /^(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})/.exec(name);
+  const named = at === null ? NaN : Date.parse(`${at[1]!}T${at[2]!}:${at[3]!}:${at[4]!}Z`);
+  return named < own.getTime() ? new Date(named) : own;
+}
+
 /** The bound of {@link BackupConfig.maxAgeDays} on an instance the hosting provisioned. */
 export const PROVISIONED_BACKUP_MAX_AGE_DAYS = 30;
+
+/**
+ * How long before {@link BackupConfig.maxAgeDays} is reached a prune removes a backup. The prune
+ * runs once an hour, so without it a backup would outlive the bound by up to an hour; two hours
+ * leave room for one round that waits.
+ */
+export const BACKUP_BOUND_MARGIN_MS = 2 * 60 * 60_000;
+
+/**
+ * How long before the bound {@link BackupManager.checksHeld} says that a check which could not run
+ * keeps backups past it: five days, so on day 25 of 30 there is time to make the check possible,
+ * take a fresh backup and remove the surplus by hand.
+ */
+export const BACKUP_HOLD_WARN_MS = 5 * 24 * 60 * 60_000;
+
+/**
+ * Which backups a prune under the bound keeps past it, from {@link BackupManager.keeper}: `newest`,
+ * the newest, because it is usable or nothing is past the bound; `older`, the newest usable one,
+ * named, because the ones after it are found broken or could not be checked; `none`, the newest,
+ * because none checked is usable; `hold`, none goes, because a former folder holds one past the
+ * bound while none here is usable. `unchecked` names the ones after the kept one whose check could
+ * not run: they stay too, whatever their age.
+ */
+type Keeper =
+  | { kind: 'newest' }
+  | { kind: 'older'; name: string; unchecked: readonly string[] }
+  | { kind: 'none'; unchecked: readonly string[] }
+  | { kind: 'hold' };
+
+/** How long a check that could not run is not tried again: once per hourly round, not once per question. */
+const UNCHECKED_RETRY_MS = 30 * 60_000;
+
+/**
+ * In the data dir while a fresh backup is owed: {@link BackupManager.removePastBound} removed the
+ * last ones at the bound because an open store erasure held the fresh one back. In the data dir and
+ * not the backup folder: that one may not exist after a change of the setting, and a full erasure
+ * of the data dir takes the note with it. It is no file a backup copies.
+ */
+export const FRESH_BACKUP_OWED = '.backup-fresh-owed';
 
 // DERIVED, not restated. These three lists and the migration set used to be maintained
 // independently and drifted: on 2026-08-20 the merge ledger was in neither, `artifacts/`
@@ -790,6 +928,18 @@ function liveTargetProblem(lynoxDir: string, entryPath: string, linksOnly = fals
   return null;
 }
 
+/** What {@link BackupManager.createBackup} answers while a store connection's data is being erased. */
+function erasureRefused(lynoxDir: string, start: number): BackupResult {
+  return {
+    success: false,
+    path: '',
+    manifest: { version: 'unknown', created_at: '', lynox_dir: lynoxDir, encrypted: false, files: [], checksum: '' },
+    duration_ms: Date.now() - start,
+    code: 'store_erasure_open',
+    error: storeErasureBackupRefusal(),
+  };
+}
+
 export class BackupManager {
   private readonly lynoxDir: string;
   /** Where a database's integrity check copies it, in the data dir (`backupCheckDir`). */
@@ -867,6 +1017,13 @@ export class BackupManager {
    */
   get busy(): boolean { return this._running > 0; }
 
+  /** Names of backups in the folder in use that passed their check in this process. */
+  private readonly _whole = new Set<string>();
+  /** Names of backups in the folder in use found broken in this process; a backup is never written again. */
+  private readonly _broken = new Set<string>();
+  /** Backups in the folder in use whose check could not run, by when (ms) it did not. */
+  private readonly _unchecked = new Map<string, number>();
+
   private _uploading = 0;
   private _uploadsPaused = 0;
 
@@ -890,10 +1047,24 @@ export class BackupManager {
     };
   }
 
-  async createBackup(): Promise<BackupResult> {
+  /**
+   * Refused while a store connection's data is being erased, whoever asks: a scheduled backup, the
+   * one before an update, the owner's, the hourly one. The copy would carry that data on past the
+   * erasure, for as long as the backup is kept. A mark that cannot be read counts as open. The
+   * erasure takes no lock, so the record is read again once the copy is written, before it is
+   * checked or kept: a mark open then, or an erasure marked and released meanwhile, removes the copy.
+   */
+  async createBackup(opts: { readonly keepUnverified?: boolean } = {}): Promise<BackupResult> {
     this._running++;
     try {
-      return await this._createBackup();
+      const seen = this.storeErasureSeen();
+      if (seen === null) {
+        // Refused, but a temp an earlier backup left still goes: it may hold a full copy of the
+        // stores, the data under erasure included, and writing nothing does not need it.
+        this.removeStaleTemps();
+        return erasureRefused(this.lynoxDir, Date.now());
+      }
+      return await this._createBackup(opts.keepUnverified === true, seen);
     } finally {
       this._running--;
     }
@@ -924,22 +1095,34 @@ export class BackupManager {
     return { ...result, pruned: this.pruneBackups(undefined, [previousVersion, result.manifest.version]) };
   }
 
-  private async _createBackup(): Promise<BackupResult> {
+  private async _createBackup(keepUnverified: boolean, seen: string): Promise<BackupResult> {
     const start = Date.now();
     const now = new Date();
     let timestamp = now.toISOString().replace(/[:.]/g, '').slice(0, 19) + 'Z';
-    // Avoid collision if two backups run within the same second
+    // Avoid collision if two backups run within the same second, and with a temp left under the name
     let finalDir = join(this.backupDir, timestamp);
     let suffix = 1;
-    while (existsSync(finalDir)) {
+    while (existsSync(finalDir) || existsSync(`${finalDir}.tmp`)) {
       timestamp = `${now.toISOString().replace(/[:.]/g, '').slice(0, 19)}Z-${String(suffix)}`;
       finalDir = join(this.backupDir, timestamp);
       suffix++;
     }
     const tmpDir = join(this.backupDir, `${timestamp}.tmp`);
+    BACKUP_TEMPS_IN_FLIGHT.add(tmpDir);
+    this.removeStaleTemps();
     const files: BackupFileEntry[] = [];
     const skipped: string[] = [];
     let workspace: typeof OMITTED_SIDECAR | undefined;
+    const stampedLeftOut: StampedLeftOut = { tables: 0, cards: 0 };
+    let containedLeftOut: ContainedLeftOut = { ...NO_CONTAINED_LEFT_OUT };
+    // The entries of the files the contained strip may change: their size and checksum are taken
+    // only after it ran, in the order the files were copied.
+    const owed = new Set<BackupFileEntry>();
+    const later = (path: string, type: 'sqlite' | 'file'): void => {
+      const entry: BackupFileEntry = { path, size_bytes: 0, checksum_sha256: '', type };
+      files.push(entry);
+      owed.add(entry);
+    };
 
     try {
       mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
@@ -951,7 +1134,14 @@ export class BackupManager {
 
         const destPath = join(tmpDir, dbName);
         this.vacuumInto(srcPath, destPath);
-        files.push(this.fileEntry(tmpDir, dbName, 'sqlite'));
+        // Before the entry's checksum and the encryption: what is hashed, sealed and uploaded is
+        // the copy without stamped data. A throw fails the backup; the temp dir goes below.
+        if (dbName === 'datastore.db' || dbName === 'engine.db') {
+          const left = this.stripStampedCopy(destPath, dbName);
+          stampedLeftOut.tables += left.tables;
+          stampedLeftOut.cards += left.cards;
+        }
+        later(dbName, 'sqlite');
       }
 
       // 2. Memory + Sessions — recursive copy
@@ -970,7 +1160,7 @@ export class BackupManager {
         files.push({ path: dirName, size_bytes: 0, checksum_sha256: '', type: 'directory' });
         for (const entry of this.walkDir(destDir)) {
           const relPath = `${dirName}/${relative(destDir, entry)}`;
-          files.push(this.fileEntry(tmpDir, relPath, 'file'));
+          later(relPath, 'file');
         }
       }
 
@@ -979,7 +1169,22 @@ export class BackupManager {
         const srcFile = join(this.lynoxDir, fileName);
         if (!existsSync(srcFile)) continue;
         copyFileSync(srcFile, join(tmpDir, fileName));
-        files.push(this.fileEntry(tmpDir, fileName, 'file'));
+        later(fileName, 'file');
+      }
+
+      // 4b. After the last copy, before any checksum, the manifest, the encryption and the upload:
+      // what the contained sinks erase leaves every copy (`contained-copy.ts`). A throw fails the
+      // backup; the temp dir goes below. Then each entry is taken from its file as it is now, and
+      // the entry of a file the strip left out goes.
+      containedLeftOut = this.stripContainedCopies(tmpDir);
+      for (let i = files.length - 1; i >= 0; i--) {
+        const entry = files[i]!;
+        if (!owed.has(entry)) continue;
+        if (entry.type !== 'sqlite' && !existsSync(join(tmpDir, entry.path))) {
+          files.splice(i, 1);
+          continue;
+        }
+        Object.assign(entry, this.fileEntry(tmpDir, entry.path, entry.type === 'sqlite' ? 'sqlite' : 'file'));
       }
 
       // 5. Encryption (optional)
@@ -1018,6 +1223,8 @@ export class BackupManager {
       } catch { /* best effort */ }
 
       // 7. Build manifest
+      const stampedAny = stampedLeftOut.tables + stampedLeftOut.cards > 0;
+      const containedAny = containedLeftOutAny(containedLeftOut);
       const checksum = computeManifestChecksum(files.filter(f => f.type !== 'directory'));
       const manifest: BackupManifest = {
         version,
@@ -1026,7 +1233,13 @@ export class BackupManager {
         encrypted: this.encrypt,
         files,
         checksum,
-        ...(workspace !== undefined ? { coverage: { workspace } } : {}),
+        ...(workspace !== undefined || stampedAny || containedAny ? {
+          coverage: {
+            ...(workspace !== undefined ? { workspace } : {}),
+            ...(stampedAny ? { stamped_left_out: { ...stampedLeftOut } } : {}),
+            ...(containedAny ? { contained_left_out: { ...containedLeftOut } } : {}),
+          },
+        } : {}),
       };
       // Truthy, not `!== null`, as in the constructor: an empty string is not key material.
       if (this.vaultKey) {
@@ -1043,6 +1256,29 @@ export class BackupManager {
       // 8. Atomic rename tmp → final
       renameSync(tmpDir, finalDir);
 
+      // An erasure that began while the copy was made: the copy does not stay, checked or not, nor go up to Drive.
+      if (this.storeErasureSeen() !== seen) {
+        // Broken before anything else. Then it goes back to its temp name, still in flight, so no list
+        // takes it, after a restart either; a removal that fails leaves a temp that goes after 24 h
+        // unchanged, at the next backup. If that rename fails, it is removed under its own name, manifest first.
+        this._broken.add(timestamp);
+        let gone = finalDir;
+        try {
+          renameSync(finalDir, tmpDir);
+          gone = tmpDir;
+        } catch { /* removed under its own name below */ }
+        try {
+          rmSync(join(gone, 'manifest.json'), { force: true });
+          rmSync(gone, { recursive: true, force: true });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code ?? 'unknown error';
+          process.stderr.write(gone === tmpDir
+            ? `[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${code}) — it is no longer listed, and goes after 24 h unchanged, at the next backup\n`
+            : `[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${code}) — remove the newest backup folder by hand\n`);
+        }
+        return erasureRefused(this.lynoxDir, start);
+      }
+
       // 9. Verify (skip SQLite integrity for encrypted backups — files are ciphertext)
       const verifiableFiles = files.filter(f => f.type !== 'directory');
       const verifyFiles = this.encrypt
@@ -1050,14 +1286,22 @@ export class BackupManager {
         : verifiableFiles;
       const verification = verifyBackup(finalDir, verifyFiles, this.checkDir);
       if (!verification.valid) {
+        // Under a bound it does not stay: as the newest it would send the good one before it away.
+        // The copy a restore takes first does: it goes on, and this is all there is of what it replaces.
+        let path = finalDir;
+        if (this.maxAgeDays !== undefined && !keepUnverified) {
+          rmSync(finalDir, { recursive: true, force: true });
+          path = '';
+        }
         return {
           success: false,
-          path: finalDir,
+          path,
           manifest,
           duration_ms: Date.now() - start,
           error: `Verification failed: ${verification.errors.join('; ')}`,
         };
       }
+      this._whole.add(timestamp);
 
       // 10. Upload to Google Drive (best-effort — local backup is the primary)
       //
@@ -1151,6 +1395,8 @@ export class BackupManager {
         success: true, path: finalDir, manifest, duration_ms: Date.now() - start,
         ...(skipped.length > 0 ? { skipped } : {}),
         ...(workspace !== undefined ? { workspace } : {}),
+        ...(manifest.coverage?.stamped_left_out !== undefined ? { stamped_left_out: { ...manifest.coverage.stamped_left_out } } : {}),
+        ...(manifest.coverage?.contained_left_out !== undefined ? { contained_left_out: { ...manifest.coverage.contained_left_out } } : {}),
       };
     } catch (err: unknown) {
       // Cleanup temp dir on failure
@@ -1163,7 +1409,14 @@ export class BackupManager {
         duration_ms: Date.now() - start,
         error: msg,
       };
+    } finally {
+      BACKUP_TEMPS_IN_FLIGHT.delete(tmpDir);
     }
+  }
+
+  /** engine.db's erasure record as a backup compares it (`erasureStampInFile`): null while a mark is open or it cannot be read; a seam for tests. */
+  protected storeErasureSeen(): string | null {
+    return erasureStampInFile(join(this.lynoxDir, 'engine.db'));
   }
 
   // ── Restore ──
@@ -1255,6 +1508,11 @@ export class BackupManager {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'store_erasure_open', error: storeErasureRestoreRefusal() };
     }
 
+    // Only a backup the list shows: a folder in the backup folder, under the name it stands there by.
+    if (resolve(dirname(backupPath)) !== resolve(this.backupDir) || !this.listedName(basename(backupPath))) {
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Refusing to restore: not a backup the backup list shows. Nothing was replaced.' };
+    }
+
     // Load and validate manifest
     const manifestPath = join(backupPath, 'manifest.json');
     if (!existsSync(manifestPath)) {
@@ -1289,7 +1547,7 @@ export class BackupManager {
     // backup may lead a read to a file of this machine.
     const linked = backupSourceRefusal(backupPath, manifest.files);
     if (linked !== null) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${linked}. Nothing was replaced.` };
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${linked.text}. Nothing was replaced.` };
     }
 
     // Written only where `isBackedUpEntryPath` allows. The rest is named in the result, not refused: a
@@ -1470,7 +1728,7 @@ export class BackupManager {
     // Safety: attempt backup of current state before restore (best-effort, don't block restore on failure)
     let safetyPath = '';
     try {
-      const safetyBackup = await this.createBackup();
+      const safetyBackup = await this.createBackup({ keepUnverified: true });
       if (safetyBackup.success) {
         safetyPath = safetyBackup.path;
       }
@@ -1558,6 +1816,10 @@ export class BackupManager {
         }
       }
 
+      // What the backup left out of stamped data, as its manifest says: shown with the restore's result,
+      // and, as in the list, only from a manifest whose origin was verified (the MAC covers `coverage`).
+      const stampedLeft = provenance === 'verified' ? stampedLeftOutOf((manifest as { coverage?: unknown }).coverage) : null;
+      const containedLeft = provenance === 'verified' ? containedLeftOutOf((manifest as { coverage?: unknown }).coverage) : null;
       // The view shows these once; a reload loses them, so they are also in the log.
       if (skipped.length > 0) {
         process.stderr.write(`[lynox:backup] restore did not write back ${String(skipped.length)} of the backup's entries (no current area matches their name; they stay in the backup): ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', …' : ''}\n`);
@@ -1569,6 +1831,8 @@ export class BackupManager {
         duration_ms: Date.now() - start,
         skipped,
         ...(Object.keys(skippedReasons).length > 0 ? { skipped_reasons: skippedReasons } : {}),
+        ...(stampedLeft !== null ? { stamped_left_out: stampedLeft } : {}),
+        ...(containedLeft !== null ? { contained_left_out: containedLeft } : {}),
       };
     } catch (err: unknown) {
       return {
@@ -1675,7 +1939,9 @@ export class BackupManager {
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (entry.name.endsWith('.tmp')) continue; // skip incomplete backups
+      // Incomplete backups (`.tmp`) and folders `createBackup` did not name are not backups: the same
+      // rule `getBackupPath` and `restoreBackup` hold.
+      if (!BACKUP_FOLDER_NAME.test(entry.name) || entry.name.endsWith('.tmp')) continue;
       const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
@@ -1710,8 +1976,23 @@ export class BackupManager {
     return manifests;
   }
 
-  /** Resolve a backup ID (directory name) to its full path, or null if not found. */
+  /**
+   * Whether `name` is a backup the list can show: the name `createBackup` gives a finished backup's
+   * folder (never its temp), standing byte for byte in the backup folder as a folder, not a link,
+   * as `listBackups` asks it. The name's form refuses a case-folded name before the folder is read.
+   */
+  private listedName(name: string): boolean {
+    if (!BACKUP_FOLDER_NAME.test(name) || name.endsWith('.tmp')) return false;
+    try {
+      return readdirSync(this.backupDir, { withFileTypes: true }).some(entry => entry.name === name && entry.isDirectory());
+    } catch {
+      return false;
+    }
+  }
+
+  /** Resolve a backup ID (directory name) to its full path, or null if the list would not show it. */
   getBackupPath(backupId: string): string | null {
+    if (!this.listedName(backupId)) return null;
     const dir = join(this.backupDir, backupId);
     const manifestPath = join(dir, 'manifest.json');
     if (!existsSync(manifestPath)) return null;
@@ -1743,16 +2024,18 @@ export class BackupManager {
     }
     const max = this.maxAgeDays;
     const asked = retentionDays ?? this.retentionDays;
-    // Under a bound, a longer retention counts as the bound, and so does a switched-off one.
-    const days = max === undefined ? asked : asked > 0 ? Math.min(asked, max) : max;
-    if (days <= 0) return 0;
+    if (max === undefined && asked <= 0) return 0;
 
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - days);
-    const maxCutoff = new Date();
-    if (max !== undefined) maxCutoff.setDate(maxCutoff.getDate() - max);
+    const now = new Date();
+    const cutoff = this.cutoffAt(now, asked);
+    const maxCutoff = this.boundAt(now);
+    // Under a bound the older ones go only beside a backup that is shown to be whole, the newest
+    // such one, and what comes after it only when it is found broken: a copy whose check could not
+    // run must not send the last good one away, nor itself.
+    const keeper: Keeper = max === undefined ? { kind: 'newest' } : this.keeper(cutoff);
+    if (keeper.kind === 'hold') return 0;
 
-    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true);
+    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true, keeper.kind === 'older' ? keeper.name : undefined, keeper.kind === 'newest' ? [] : keeper.unchecked);
     let pruned = inUse.pruned;
     if (max !== undefined) {
       for (const dir of this.formerBackupDirs) {
@@ -1769,14 +2052,125 @@ export class BackupManager {
     return pruned;
   }
 
+  /** A backup older than this goes under the bound, {@link BACKUP_BOUND_MARGIN_MS} before it is reached. */
+  private boundAt(at: Date): Date {
+    return new Date(at.getTime() - (this.maxAgeDays ?? 0) * 24 * 60 * 60_000 + BACKUP_BOUND_MARGIN_MS);
+  }
+
+  /** The same for a retention of `days`. Under a bound a longer or switched-off one counts as the bound. */
+  private cutoffAt(at: Date, days: number): Date {
+    if (this.maxAgeDays === undefined) return daysBefore(at, days);
+    const bound = this.boundAt(at);
+    const asked = days > 0 ? daysBefore(at, days) : bound;
+    return asked > bound ? asked : bound;
+  }
+
   /**
-   * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
-   * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
-   * folder's newest outlives the bound. `hasBackup`: the folder held a backup it could read.
+   * Which backups stay past the bound in the folder in use when the prune removes what is past
+   * `cutoff` ({@link Keeper}). The newest is checked first and then each one before it, until one is
+   * usable; one found broken is passed over, one whose check could not run is passed over and kept.
+   * The checks run only when something would go.
    */
-  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean): { pruned: number; hasBackup: boolean } {
+  private keeper(cutoff: Date): Keeper {
+    const { backups } = this.scanFolder(this.backupDir, false);
+    const newest = backups[backups.length - 1];
+    if (newest === undefined || this._whole.has(newest.name)) return { kind: 'newest' };
+    const former = this.formerBackupDirs.filter((dir) => !sameBackupFolder(dir, this.backupDir));
+    const formerPast = former.some((dir) => {
+      try { return this.scanFolder(dir, true).backups.some((b) => b.createdAt < cutoff); } catch { return false; }
+    });
+    if (!formerPast && !backups.slice(0, -1).some((b) => b.createdAt < cutoff)) return { kind: 'newest' };
+    const unchecked: string[] = [];
+    for (let i = backups.length - 1; i >= 0; i--) {
+      const name = backups[i]!.name;
+      const state = this.checkState(name);
+      if (state === 'unknown') unchecked.push(name);
+      if (state !== 'usable') continue;
+      return i === backups.length - 1 ? { kind: 'newest' } : { kind: 'older', name, unchecked };
+    }
+    // None here is usable; one in a former folder may be, and its folder is pruned without a check.
+    return formerPast ? { kind: 'hold' } : { kind: 'none', unchecked };
+  }
+
+  /**
+   * What the check of a backup in the folder in use finds: `usable`, shown whole, by its proof of
+   * origin where there is a vault key and by the check of its files; `broken`, something in it is
+   * shown broken or not of this instance; `unknown`, the check could not run. Asked once per backup
+   * and process; `unknown` again after {@link UNCHECKED_RETRY_MS}.
+   */
+  private checkState(name: string): 'usable' | 'broken' | 'unknown' {
+    if (this._whole.has(name)) return 'usable';
+    if (this._broken.has(name)) return 'broken';
+    const since = this._unchecked.get(name);
+    if (since !== undefined && Date.now() - since < UNCHECKED_RETRY_MS) return 'unknown';
+    const path = join(this.backupDir, name);
+    let state: 'usable' | 'broken' | 'unknown';
+    try {
+      const read = readManifestFile(join(path, 'manifest.json'), this.manifestMax);
+      if (!read.ok) {
+        state = read.why === 'unreadable' ? 'unknown' : 'broken';
+      } else {
+        const origin = this.provenanceOf(JSON.parse(read.raw.toString('utf-8')) as BackupManifest);
+        if (origin === 'none' || origin === 'mismatch') {
+          state = 'broken';
+        } else {
+          const verified = this.verifyBackup(path);
+          state = verified.valid ? 'usable' : verified.inconclusive === true ? 'unknown' : 'broken';
+        }
+      }
+    } catch (err) {
+      // A manifest that is no JSON is broken; anything else stopped the check.
+      state = err instanceof SyntaxError ? 'broken' : 'unknown';
+    }
+    this._unchecked.delete(name);
+    if (state === 'usable') this._whole.add(name);
+    if (state === 'broken') this._broken.add(name);
+    if (state === 'unknown') this._unchecked.set(name, Date.now());
+    return state;
+  }
+
+  /** The cutoff {@link BACKUP_HOLD_WARN_MS} before the bound at `at`. */
+  private warnAt(at: Date): Date {
+    return new Date(this.boundAt(at).getTime() + BACKUP_HOLD_WARN_MS);
+  }
+
+  /**
+   * Whether, at `at`, a check that could not run keeps a backup within {@link BACKUP_HOLD_WARN_MS} of
+   * the bound, or past it: one that could not be checked is that old, or the one kept in place of
+   * the newest is, while one after it could not be checked.
+   */
+  private heldByChecks(at: Date): boolean {
+    const warn = this.warnAt(at);
+    const keeper = this.keeper(warn);
+    if (keeper.kind === 'hold') return true;
+    if (keeper.kind === 'newest' || keeper.unchecked.length === 0) return false;
+    const { backups } = this.scanFolder(this.backupDir, false);
+    const kept = keeper.kind === 'older' ? keeper.name : backups[backups.length - 1]?.name;
+    return backups.some((b) => (b.name === kept || keeper.unchecked.includes(b.name)) && b.createdAt < warn);
+  }
+
+  /**
+   * Whether, at `at`, a backup within {@link BACKUP_HOLD_WARN_MS} of the bound or past it stays
+   * because something could not be checked: a newer backup's check, or its own manifest, which this
+   * process cannot read. The prune removes none of them, so the term is kept by hand, and the caller
+   * says so early enough for that.
+   */
+  checksHeld(at: Date): boolean {
+    if (this.maxAgeDays === undefined) return false;
+    if (this.heldByChecks(at)) return true;
+    const warn = this.warnAt(at);
+    const unreadable = (dir: string, namedOnly: boolean): boolean => {
+      try {
+        return this.scanFolder(dir, namedOnly).unread.some((name) => manifestUnreadable(join(dir, name)) && unreadSince(dir, name) < warn);
+      } catch { return false; }
+    };
+    return unreadable(this.backupDir, false) || this.formerBackupDirs.some((dir) => !sameBackupFolder(dir, this.backupDir) && unreadable(dir, true));
+  }
+
+  /** One folder's backups, oldest first, and the folders with a backup's name that cannot be read as one. */
+  private scanFolder(dir: string, namedOnly: boolean): { backups: Array<{ name: string; createdAt: Date; version: unknown }>; unread: string[] } {
     const max = this.maxAgeDays;
-    if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
+    if (!existsSync(dir)) return { backups: [], unread: [] };
     const now = Date.now();
 
     const entries = readdirSync(dir, { withFileTypes: true });
@@ -1814,11 +2208,227 @@ export class BackupManager {
 
     // Sort oldest first; the name decides between two of the same moment.
     backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return { backups, unread };
+  }
+
+  /**
+   * Under {@link BackupConfig.maxAgeDays}: when the newest backup is within a day of the bound, take
+   * a fresh one, so the prune that follows may remove the old one at the bound. The newest never
+   * goes otherwise. A folder without a readable backup but with something a backup left, there or in a
+   * former folder, counts as due: that goes only beside a backup that can be read. So does a newest that is not shown to be whole
+   * while an older one waits to go ({@link BackupManager.keeper}), and a folder whose last backups went
+   * at the bound while a fresh one was owed ({@link BackupManager.freshOwed}). No backup at all is not
+   * due otherwise.
+   *
+   * It does not write when the disk has no room for the data twice: a run every hour that fills the
+   * disk before it fails would harm the instance. `undisturbed` is asked before the copy
+   * and once it is made: when something began to replace or erase the data meanwhile, the copy may
+   * hold half of each and is removed again.
+   */
+  async refreshNewest(undisturbed: () => boolean = () => true): Promise<{ status: 'not_due' | 'made' | 'disturbed' } | { status: 'failed'; error: string }> {
+    const max = this.maxAgeDays;
+    if (max === undefined) return { status: 'not_due' };
+    const { backups, unread } = this.scanFolder(this.backupDir, false);
+    const newest = backups[backups.length - 1];
+    // Owed after the last ones went at the bound under an open store erasure, until one is whole.
+    const owed = this.freshOwed();
+    if (newest !== undefined) {
+      const young = Date.now() - newest.createdAt.getTime() < Math.max(max - 1, max / 2) * 24 * 60 * 60_000;
+      // Due as well once a check that could not run holds a backup near the bound: a fresh one ends that.
+      const now = new Date();
+      if (!owed && young && this.keeper(this.cutoffAt(now, this.retentionDays)).kind === 'newest' && !this.heldByChecks(now)) return { status: 'not_due' };
+    } else if (!owed && unread.length === 0 && !this.formerBackupDirs.some((dir) => {
+      const former = this.scanFolder(dir, true);
+      return former.backups.length > 0 || former.unread.length > 0;
+    })) {
+      return { status: 'not_due' };
+    }
+    if (!undisturbed()) return { status: 'disturbed' };
+    const needed = 2 * this.liveBytes();
+    const free = this.freeBytes(existsSync(this.backupDir) ? this.backupDir : this.lynoxDir);
+    if (free < needed) return { status: 'failed', error: `not enough free disk space (${String(free)} bytes free, ${String(needed)} needed)` };
+    const result = await this.createBackup();
+    if (result.code === 'store_erasure_open') return { status: 'disturbed' };
+    if (!result.success) return { status: 'failed', error: result.error ?? 'unknown error' };
+    if (undisturbed()) {
+      // Only now: a copy found disturbed above is removed, and the note stays with nothing made.
+      this.clearFreshOwed();
+      return { status: 'made' };
+    }
+    rmSync(result.path, { recursive: true, force: true });
+    return { status: 'disturbed' };
+  }
+
+  /**
+   * When the last usable backup passes the bound and goes, {@link BACKUP_BOUND_MARGIN_MS} before
+   * {@link BackupConfig.maxAgeDays} is reached: the newest in the folder in use that is not found
+   * broken (one whose check could not run counts), or, while that holds none, the newest in a former
+   * folder, which is kept in its place. Null without a bound or a backup.
+   */
+  lastGoesAt(): Date | null {
+    const max = this.maxAgeDays;
+    if (max === undefined) return null;
+    let newest = this.scanFolder(this.backupDir, false).backups.filter((b) => this.checkState(b.name) !== 'broken').at(-1)?.createdAt;
+    if (newest === undefined) {
+      for (const dir of this.formerBackupDirs) {
+        if (sameBackupFolder(dir, this.backupDir)) continue;
+        try {
+          const at = this.scanFolder(dir, true).backups.at(-1)?.createdAt;
+          if (at !== undefined && (newest === undefined || at > newest)) newest = at;
+        } catch { /* a folder that cannot be read keeps nothing in place */ }
+      }
+    }
+    return newest === undefined ? null : new Date(newest.getTime() + max * 24 * 60 * 60_000 - BACKUP_BOUND_MARGIN_MS);
+  }
+
+  /**
+   * Remove every backup past the bound at `at`, the newest too, in the folder in use and the former
+   * ones. Only for the one case in which the bound goes before having a backup: an open store
+   * erasure holds the fresh one back, and the backups hold the data it erases. The note that a fresh
+   * one is owed is written first; one that cannot be written is logged, and the removal goes on.
+   * Returns how many went; {@link pastBound} says what stayed.
+   */
+  removePastBound(at: Date): number {
+    if (this.maxAgeDays === undefined) return 0;
+    const cutoff = this.boundAt(at);
+    const paths: string[] = [];
+    const collect = (dir: string, namedOnly: boolean): void => {
+      const { backups, unread } = this.scanFolder(dir, namedOnly);
+      for (const b of backups) if (b.createdAt < cutoff) paths.push(join(dir, b.name));
+      for (const name of unread) if (existsSync(join(dir, name)) && unreadSince(dir, name) < cutoff) paths.push(join(dir, name));
+    };
+    collect(this.backupDir, false);
+    for (const dir of this.formerBackupDirs) {
+      if (sameBackupFolder(dir, this.backupDir)) continue;
+      try { collect(dir, true); } catch { /* pastBound counts what stays */ }
+    }
+    if (paths.length === 0) return 0;
+    try {
+      this.writeFreshOwed();
+    } catch (err) {
+      process.stderr.write(`[lynox:backup] The note that a fresh backup is owed could not be written (${(err as NodeJS.ErrnoException).code ?? 'unknown error'}) — the backups at their age limit go anyway\n`);
+    }
+    let removed = 0;
+    for (const path of paths) {
+      try {
+        rmSync(path, { recursive: true, force: true });
+        removed++;
+      } catch { /* pastBound counts what stays */ }
+    }
+    return removed;
+  }
+
+  /**
+   * Whether a fresh backup is owed and none is there yet: the note of {@link removePastBound} stands
+   * and the newest backup in the folder in use is not shown to be whole. One that is ends the note.
+   * A note that cannot be read counts as standing.
+   */
+  freshOwed(): boolean {
+    if (!this.freshOwedNoted()) return false;
+    const newest = this.scanFolder(this.backupDir, false).backups.at(-1);
+    if (newest === undefined || this.checkState(newest.name) !== 'usable') return true;
+    this.clearFreshOwed();
+    return false;
+  }
+
+  private freshOwedNoted(): boolean {
+    try {
+      lstatSync(join(this.lynoxDir, FRESH_BACKUP_OWED));
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
+  }
+
+  /** A new file, which never goes through a link (`O_EXCL`); one already there counts when it is a plain file. */
+  private writeFreshOwed(): void {
+    const path = join(this.lynoxDir, FRESH_BACKUP_OWED);
+    try {
+      closeSync(openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || !lstatSync(path).isFile()) throw err;
+    }
+  }
+
+  private clearFreshOwed(): void {
+    try { rmSync(join(this.lynoxDir, FRESH_BACKUP_OWED), { force: true }); } catch { /* it stays owed */ }
+  }
+
+  /**
+   * How many backups were past {@link BackupConfig.maxAgeDays} at `at` and are still there. A prune
+   * goes on when a folder cannot be removed; this is how its caller learns of it. Ask with a time
+   * from before the prune, so a backup that passes the bound in between is not counted.
+   */
+  pastBound(at: Date): number {
+    if (this.maxAgeDays === undefined) return 0;
+    const cutoff = this.boundAt(at);
+    let past = 0;
+    const count = (dir: string, namedOnly: boolean): void => {
+      const { backups, unread } = this.scanFolder(dir, namedOnly);
+      past += backups.filter((b) => b.createdAt < cutoff).length;
+      past += unread.filter((name) => existsSync(join(dir, name)) && unreadSince(dir, name) < cutoff).length;
+    };
+    count(this.backupDir, false);
+    for (const dir of this.formerBackupDirs) if (!sameBackupFolder(dir, this.backupDir)) count(dir, true);
+    return past;
+  }
+
+  /** The size of what a backup would copy now, as far as it can be read. */
+  private liveBytes(): number {
+    const data = statSync(this.lynoxDir);
+    // What cannot be read counts as nothing: the backup itself says so when it fails on it.
+    const readable = <T>(ask: () => T): T | undefined => { try { return ask(); } catch { return undefined; } };
+    const size = (path: string): number => readable(() => lstatSync(path).size) ?? 0;
+    const tree = (dir: string): number => {
+      let sum = 0;
+      for (const entry of readable(() => readdirSync(dir, { withFileTypes: true })) ?? []) {
+        const path = join(dir, entry.name);
+        if (entry.isFile()) sum += size(path);
+        else if (entry.isDirectory()) {
+          // The data dir may lie inside the workspace root; a backup leaves it out there.
+          const at = readable(() => lstatSync(path));
+          if (at !== undefined && !(at.dev === data.dev && at.ino === data.ino)) sum += tree(path);
+        }
+      }
+      return sum;
+    };
+    let sum = 0;
+    for (const db of SQLITE_DBS) sum += size(join(this.lynoxDir, db)) + size(join(this.lynoxDir, `${db}-wal`));
+    for (const file of COPY_FILES) sum += size(join(this.lynoxDir, file));
+    for (const dir of COPY_DIRS) if (dir !== WORKSPACE) sum += tree(join(this.lynoxDir, dir));
+    if (shellIsolation().kind !== 'sidecar') {
+      const lease = readable(() => leaseWorkspaceFor(this.lynoxDir)) ?? null;
+      if (lease !== null) {
+        try { sum += tree(lease.access.root.path); } finally { lease.release(); }
+      }
+    }
+    return sum;
+  }
+
+  /** What this process may still write on the disk that holds `dir`; a seam for tests. */
+  protected freeBytes(dir: string): number {
+    const fs = statfsSync(dir);
+    return fs.bavail * fs.bsize;
+  }
+
+  /**
+   * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
+   * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
+   * folder's newest outlives the bound, or `stays` in its place, a usable one before a newest that
+   * is not, and every one named in `unchecked`, whose check could not run. `hasBackup`: the folder
+   * held a backup it could read. A folder whose manifest this process cannot read stays too.
+   */
+  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean, stays?: string, unchecked: readonly string[] = []): { pruned: number; hasBackup: boolean } {
+    const max = this.maxAgeDays;
+    if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
+    const { backups, unread } = this.scanFolder(dir, namedOnly);
 
     const keep = new Set<string>();
     // Never delete the most recent backup.
     const newest = backups[backups.length - 1];
     if (newest) keep.add(newest.name);
+    const outlives = stays ?? newest?.name;
+    if (outlives !== undefined) keep.add(outlives);
     if (keepVersions !== undefined) {
       // The one before the newest, and every backup one of those versions took.
       const beforeNewest = backups[backups.length - 2];
@@ -1837,9 +2447,10 @@ export class BackupManager {
     }
     let pruned = 0;
     for (const backup of backups) {
-      // Under a bound only the newest outlives it; the way back across a version change holds within it.
-      const kept = keep.has(backup.name) && (max === undefined || (backup === newest && keepNewest) || !(backup.createdAt < maxCutoff));
-      if (kept || !(backup.createdAt < cutoff)) continue;
+      // Under a bound only the newest outlives it, or the usable one before a broken newest; the way
+      // back across a version change holds within it.
+      const kept = keep.has(backup.name) && (max === undefined || (backup.name === outlives && keepNewest) || !(backup.createdAt < maxCutoff));
+      if (kept || unchecked.includes(backup.name) || !(backup.createdAt < cutoff)) continue;
       try {
         rmSync(join(dir, backup.name), { recursive: true, force: true });
         pruned++;
@@ -1857,8 +2468,10 @@ export class BackupManager {
       if (name === newestUnread && keepNewest) continue;
       const path = join(dir, name);
       try {
-        // The folder's own age; a link was never listed as a folder (`withFileTypes` does not follow it).
-        if (!(lstatSync(path).mtime < maxCutoff)) continue;
+        // By its name or its own age, whichever is older; a link was never listed as a folder (`withFileTypes` does not follow it).
+        if (!(unreadSince(dir, name) < maxCutoff)) continue;
+        // Not read because this process may not, which says nothing about the backup: it stays.
+        if (manifestUnreadable(path)) continue;
         rmSync(path, { recursive: true, force: true });
         pruned++;
       } catch { /* best effort */ }
@@ -1870,17 +2483,25 @@ export class BackupManager {
 
   verifyBackup(backupPath: string): VerifyResult {
     const manifestPath = join(backupPath, 'manifest.json');
-    if (!existsSync(manifestPath)) {
-      return { valid: false, errors: ['Missing manifest.json'], files_checked: 0 };
+    try {
+      // Not following a link: one is refused below, as the restore refuses it.
+      lstatSync(manifestPath);
+    } catch (err) {
+      // Only a manifest that is not there is missing; one that could not be asked is not checked.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return { valid: false, errors: ['Missing manifest.json'], files_checked: 0 };
+      return { valid: false, errors: [`manifest.json could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`], files_checked: 0, inconclusive: true };
     }
     const read = readManifestFile(manifestPath, this.manifestMax);
-    if (!read.ok) return { valid: false, errors: [manifestRefusal(read.why, this.manifestMax)], files_checked: 0 };
+    if (!read.ok) {
+      return { valid: false, errors: [manifestRefusal(read.why, this.manifestMax)], files_checked: 0, ...(read.why === 'unreadable' ? { inconclusive: true as const } : {}) };
+    }
     try {
       const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
       const unrestorable = unrestorableEntry(manifest.files);
       if (unrestorable !== null) return { valid: false, errors: [`Path outside the backup: ${unrestorable}`], files_checked: 0 };
       const linked = backupSourceRefusal(backupPath, manifest.files);
-      if (linked !== null) return { valid: false, errors: [linked], files_checked: 0 };
+      if (linked !== null) return { valid: false, errors: [linked.text], files_checked: 0, ...(linked.unchecked ? { inconclusive: true as const } : {}) };
       const verifiableFiles = manifest.files.filter(f => f.type !== 'directory');
       // The sqlite→file relabel, which this method used to omit while `createBackup` step 9 and
       // `restoreBackup` both carried it. One question asked in several places, and the one that
@@ -1893,7 +2514,8 @@ export class BackupManager {
         : verifiableFiles;
       return verifyBackup(backupPath, checkFiles, this.checkDir);
     } catch (err: unknown) {
-      return { valid: false, errors: [err instanceof Error ? err.message : String(err)], files_checked: 0 };
+      // A manifest that is no JSON is broken; anything else stopped the check.
+      return { valid: false, errors: [err instanceof Error ? err.message : String(err)], files_checked: 0, ...(err instanceof SyntaxError ? {} : { inconclusive: true as const }) };
     }
   }
 
@@ -1910,6 +2532,57 @@ export class BackupManager {
    */
   private vacuumInto(srcPath: string, destPath: string): void {
     snapshotSqlite(srcPath, destPath);
+  }
+
+  /**
+   * Removes the temps of backups that stopped before they finished: folders in the backup folder
+   * with a backup temp's name ({@link BACKUP_FOLDER_NAME}, ending in `.tmp`) that no backup of this
+   * process is writing and in which nothing changed for {@link STALE_BACKUP_TEMP_MS}. A removal that
+   * fails is named on stderr; the backup goes on.
+   */
+  private removeStaleTemps(now: number = Date.now()): void {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(this.backupDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    let failed = 0;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.endsWith('.tmp') || !BACKUP_FOLDER_NAME.test(entry.name)) continue;
+      const path = join(this.backupDir, entry.name);
+      if (BACKUP_TEMPS_IN_FLIGHT.has(path)) continue;
+      const newest = newestMtimeIn(path);
+      if (newest === null || now - newest <= STALE_BACKUP_TEMP_MS) continue;
+      try {
+        rmSync(path, { recursive: true, force: true });
+      } catch {
+        failed++;
+      }
+    }
+    if (failed > 0) process.stderr.write(`[lynox:backup] ${String(failed)} temp folder(s) of earlier backups that did not finish could not be removed from the backup folder\n`);
+  }
+
+  /** Leaves stamped data out of a copy just made (`stamped-copy.ts`); a seam for tests of backups made before it did. */
+  protected stripStampedCopy(copyPath: string, store: StampedCopyStore): StampedLeftOut {
+    return stripStampedFromCopy(copyPath, store);
+  }
+
+  /**
+   * Leaves what the contained sinks erase out of the copies in `tmpDir` (`contained-copy.ts`), by the
+   * containers the live stores in the data dir record now. Every backup goes through it once, after
+   * the last copy; a test reads that it ran.
+   */
+  protected stripContainedCopies(tmpDir: string): ContainedLeftOut {
+    const at = (name: string): string => join(tmpDir, name);
+    return stripContainedFromCopies(
+      {
+        engine: at('engine.db'), history: at('history.db'), agentMemory: at('agent-memory.db'), datastore: at('datastore.db'), sweeps: ledgersInDir(at('sweeps')),
+        // The clean reports this backup carries: its own copy of artifacts/.
+        carriedReports: reportIdsInDir(at('artifacts')),
+      },
+      { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey, stampedArtifacts: stampedArtifactsDir(join(this.lynoxDir, 'artifacts')) },
+    );
   }
 
   /** Recursive directory copy preserving structure. */

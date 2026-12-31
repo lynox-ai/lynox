@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BulkPreviewCapError, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, type PlannedTarget } from './bulk-ledger.js';
+import { BulkLedger, BulkPreviewCapError, BULK_HALT_REASONS, BULK_IDLE_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, type PlannedTarget } from './bulk-ledger.js';
 import { mintBulkContract } from './bulk-external.js';
 import { parseListSource } from './bulk-list.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
@@ -286,5 +286,88 @@ describe('the planner is told by bulk_plan', () => {
   it('from a run the owner does not watch, an external plan from a file is refused too, and planned in chat it drops the oldest', async () => {
     writeFileSync(join(ws, 'ext.json'), JSON.stringify([{ target: 'https://shop.example.com/products/1', after: { price: '1' } }]));
     await unwatchedThenChat({ target_system: 'http', target_host: 'shop.example.com', source_file: 'ext.json' });
+  });
+});
+
+// A preview the 90-day sweep emptied can no longer be approved: it holds no room under the cap, and
+// the refusal's count of previews waiting for approval leaves it out. A preview not emptied still counts.
+describe('the cap and emptied previews', () => {
+  const emptyAll = (): number => ledger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+  const unwatched = (): string =>
+    ledger.recordDryRun({ createdBy: undefined, principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'w', targets: local() }).id;
+
+  it('plans a delegated session\'s run without a refusal once the previews filling the cap are emptied', () => {
+    const emptied = fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    expect(() => plan(HELPER)).toThrow(BulkPreviewCapError);
+    expect(emptyAll()).toBe(BULK_MAX_PREVIEWED_RUNS);
+    const next = plan(HELPER);
+    const ids = runs().map((r) => r.id);
+    expect(ids).toEqual([...emptied, next]);
+  });
+
+  it('plans a run the owner does not watch without a refusal once the previews filling the cap are emptied', () => {
+    const emptied = fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    expect(() => unwatched()).toThrow(BulkPreviewCapError);
+    emptyAll();
+    const next = unwatched();
+    expect(runs().map((r) => r.id)).toEqual([...emptied, next]);
+  });
+
+  it('still counts the previews not emptied, and names only those as waiting', () => {
+    fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    emptyAll();
+    const live = fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    let thrown: unknown;
+    try { plan(HELPER); } catch (e) { thrown = e; }
+    expect(thrown).toBeInstanceOf(BulkPreviewCapError);
+    expect((thrown as BulkPreviewCapError).waiting).toBe(BULK_MAX_PREVIEWED_RUNS);
+    expect(() => unwatched()).toThrow(/^10 previews are already waiting for approval\. A new one is possible once some of them are approved or discarded\./);
+    expect(live.every((id) => runs().some((r) => r.id === id))).toBe(true);
+  });
+
+  it('an undo planned by token or in the owner\'s chat drops nothing while the runs not emptied fit, and keeps the emptied ones', () => {
+    const written = (): string => {
+      const id = plan(OWNER_PRINCIPAL);
+      const ok = ledger.approve(id, { checksum: ledger.computeChecksum(id)! });
+      if (!ok.ok) throw new Error(ok.reason);
+      engineDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ?, result = ? WHERE run_id = ?').run(new Date().toISOString(), engineDb.enc('written'), id);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done', targets_applied = 1 WHERE id = ?`).run(id);
+      return id;
+    };
+    const emptied = fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    emptyAll();
+    // Kept out of the set while the setup plans: each planning in chat would drop them otherwise,
+    // and the undo below would never meet them. Back as emptied previews before the undo plans.
+    const park = (phase: string): void => {
+      for (const id of emptied) engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ? WHERE id = ?').run(phase, id);
+    };
+    park('approved');
+    fill(OWNER_PRINCIPAL, 3);
+    for (const id of fill(OWNER_PRINCIPAL, 3)) {
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted', halt_reason = ? WHERE id = ?`).run(BULK_HALT_REASONS.superseded, id);
+    }
+    const inChat = written();
+    const byToken = written();
+    park('previewed');
+    expect(emptied.every((id) => ledger.isPurged(id))).toBe(true);
+    const before = runs().map((r) => r.id);
+    expect(emptied.every((id) => before.includes(id))).toBe(true);
+    const chat = ledger.planUndo(inChat, { ownerWatching: true });
+    if (!chat.ok) throw new Error(chat.reason);
+    expect(chat.dropped, 'the undo planned in chat').toEqual([]);
+    const token = ledger.planUndo(byToken);
+    if (!token.ok) throw new Error(token.reason);
+    expect(token.dropped, 'the undo planned by token').toEqual([]);
+    const after = runs().map((r) => r.id);
+    expect(after).toEqual([...before, chat.status.id, token.status.id]);
+    expect(emptied.every((id) => after.includes(id))).toBe(true);
+  });
+
+  it('the owner\'s planning in chat over the cap drops the oldest preview not emptied, and keeps the emptied ones', () => {
+    const emptied = fill(OWNER_PRINCIPAL, 3);
+    emptyAll();
+    const live = fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    const next = plan(OWNER_PRINCIPAL);
+    expect(runs().map((r) => r.id)).toEqual([...emptied, ...live.slice(1), next]);
   });
 });

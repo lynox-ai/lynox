@@ -84,6 +84,8 @@ let settingsDown: boolean;
 /** Answers for the next reads of the settings, in order; each may wait for its gate. */
 let settingsReplies: { gate?: Promise<void>; status: number; body?: unknown; drop?: boolean }[];
 let decideDrops: boolean;
+/** The answer of `POST …/typed`; `next` is the card list the server holds after it. */
+let typedAnswer: { status: number; body: unknown; next?: Card[] };
 /** The country and language the fixture's settings show, as the approval sends them. */
 const SHOWN = { locationCode: 2756, languageCode: 'de' };
 const NO_DU = /\b(du|dich|dir|dein\w*)\b/i;
@@ -105,6 +107,7 @@ beforeEach(() => {
 	settingsDown = false;
 	settingsReplies = [];
 	decideDrops = false;
+	typedAnswer = { status: 500, body: {} };
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const method = init?.method ?? 'GET';
@@ -120,6 +123,7 @@ beforeEach(() => {
 			return r.body === undefined ? new Response('not json', { status: r.status }) : reply(r.body, r.status);
 		}
 		if (u.endsWith('/keyword-settings')) return viewer === 'owner' ? reply({ settings }, settingsStatus) : reply({ error: 'owner only' }, 403);
+		if (/\/keyword-cards\/[^/]+\/typed$/.test(u)) { if (typedAnswer.next !== undefined) cards = typedAnswer.next; return reply(typedAnswer.body, typedAnswer.status); }
 		if (/\/keyword-cards\/[^/]+\/decide$/.test(u)) { const gate = decideGates.shift(); if (gate !== undefined) await gate; if (decideDrops) throw new TypeError('Failed to fetch'); return reply(decideAnswer.body, decideAnswer.status); }
 		if (/\/threads\/[^/]+\/keyword-cards$/.test(u)) return reply({ cards });
 		return reply({}, 404);
@@ -308,7 +312,8 @@ describe('a search term list in a store chat', () => {
 	it('offers no way to tick every term at once', async () => {
 		await render();
 		const buttons = [...target.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
-		expect(buttons).toEqual([TEXTS[getLocale() === 'de' ? 'de' : 'en'].approve]);
+		// The check of own terms and the approval; nothing that ticks.
+		expect(buttons).toEqual(getLocale() === 'de' ? ['Im Katalog prüfen', TEXTS.de.approve] : ['Check in catalog', TEXTS.en.approve]);
 		expect(checks()).toHaveLength(2);
 	});
 
@@ -392,6 +397,8 @@ describe('a search term list in a store chat', () => {
 		expect(q('[data-keyword-card-count]')).toBeNull();
 		expect(q('[data-keyword-card-account-note]')).toBeNull();
 		expect(q('[data-keyword-card-settings]')).toBeNull();
+		// No field for own terms: with nothing public, no term can be found.
+		expect(q('[data-keyword-card-typed]')).toBeNull();
 		// Capped as well: still only the heading and why.
 		if (component) unmount(component);
 		cards = [makeCard({ accepted: [], nothingPublic: true, truncatedProducts: 250 })];
@@ -404,7 +411,9 @@ describe('a search term list in a store chat', () => {
 		setLocale('de');
 		cards = [makeCard({ accepted: [] })];
 		await render();
-		expect([...target.querySelectorAll('[data-keyword-card] p')].map((p) => p.textContent?.trim())).toEqual(['Für diese Liste wurde kein Begriff im Katalog gefunden.']);
+		// Outside the field for own terms, only why there are none: the owner's own terms may be found.
+		expect([...target.querySelectorAll('[data-keyword-card] p')].filter((p) => p.closest('[data-keyword-card-typed]') === null).map((p) => p.textContent?.trim())).toEqual(['Für diese Liste wurde kein Begriff im Katalog gefunden.']);
+		expect(q('[data-keyword-card-typed]')).not.toBeNull();
 		expect(q('[data-keyword-card-approve]')).toBeNull();
 	});
 
@@ -965,5 +974,242 @@ describe('an approval made here', () => {
 		setLocale('en');
 		await settle();
 		expect(text('[data-keyword-card-announce]')).toBe('');
+	});
+});
+
+describe('own terms typed on a search term list', () => {
+	const WORDS = {
+		de: {
+			title: 'Eigene Begriffe prüfen',
+			hint: 'Ein Begriff pro Zeile oder mit Komma getrennt. lynox sucht sie im Katalog deines Shops. Gefundene kommen in die Liste oben und lassen sich dort anhaken.',
+			check: 'Im Katalog prüfen',
+			result: '1 gefunden, oben zum Anhaken. 1 nicht im Katalog gefunden, nicht wählbar.',
+			erasing: 'Diese Shop-Verbindung wird gerade entfernt. lynox hat nichts gelesen und nichts gesendet. Willst du den Shop weiter nutzen, bitte lynox im Chat, ihn neu zu verbinden, sobald das Entfernen abgeschlossen ist.',
+			tooMany: 'Höchstens 200 Begriffe auf einmal. Gerade sind es 201.',
+		},
+		en: {
+			title: 'Check your own terms',
+			hint: "One term per line, or separated by commas. lynox looks for them in your store's catalog. Terms it finds join the list above, where you can tick them.",
+			check: 'Check in catalog',
+			result: '1 found, ready to tick above. 1 not found in the catalog, cannot be chosen.',
+			erasing: 'This store connection is being removed. lynox read nothing and sent nothing. To keep using the store, ask lynox in the chat to connect it again once the removal is complete.',
+			tooMany: 'At most 200 terms at once. There are 201 now.',
+		},
+	} as const;
+
+	/** Each cause of a refused catalog read, in its fixed words: before the first page, and after it where a page can come first. */
+	const CAUSES = {
+		de: [
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers'], others: false } }, 'Die Verbindung zu diesem Shop darf mehr lesen, als ein Chat über sie lesen darf (read_orders, read_customers). Darum hat lynox nichts gelesen und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden. Nur neu verbinden hilft nicht, denn der Shop gibt dann wieder dieselben Zugriffe.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers', 'read_shipping', 'read_returns'], others: false }, partly: true }, 'Die Verbindung zu diesem Shop darf mehr lesen, als ein Chat über sie lesen darf (read_orders, read_customers, read_shipping und weitere). Darum hat lynox das Lesen abgebrochen, nichts hinzugefügt und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden. Nur neu verbinden hilft nicht, denn der Shop gibt dann wieder dieselben Zugriffe.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders'], others: true } }, 'Die Verbindung zu diesem Shop darf mehr lesen, als ein Chat über sie lesen darf (read_orders und weitere). Darum hat lynox nichts gelesen und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden. Nur neu verbinden hilft nicht, denn der Shop gibt dann wieder dieselben Zugriffe.'],
+			[{ code: 'connection_scopes', scopes: null }, 'Diese Shop-Verbindung stammt aus der Zeit, bevor lynox festhielt, was eine Verbindung lesen darf. Darum hat lynox nichts gelesen und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden.'],
+			[{ code: 'connection_scopes', scopes: null, partly: true }, 'Diese Shop-Verbindung stammt aus der Zeit, bevor lynox festhielt, was eine Verbindung lesen darf. Darum hat lynox das Lesen abgebrochen, nichts hinzugefügt und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden.'],
+			// `partly` on an erasure also comes after a complete read (the server asks again once the
+			// read is done), so the words claim no stop.
+			[{ code: 'erasing', partly: true }, 'Diese Shop-Verbindung wird gerade entfernt. lynox hat nichts hinzugefügt und nichts gesendet. Willst du den Shop weiter nutzen, bitte lynox im Chat, ihn neu zu verbinden, sobald das Entfernen abgeschlossen ist.'],
+			[{ code: 'store_unavailable' }, 'Shopify-Shops erreicht lynox nur auf einer Instanz, die lynox betreibt. Darum lassen sich die Begriffe hier nicht am Katalog prüfen. Neu verbinden ändert daran nichts. lynox hat nichts gelesen und nichts gesendet.'],
+			[{ code: 'connection_refused' }, 'Der Shop hat das Lesen seines Katalogs abgelehnt. Bitte lynox im Chat, den Shop neu zu verbinden, und versuch es dann noch einmal.'],
+		],
+		en: [
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers'], others: false } }, 'The connection to this store may read more than a chat may read through it (read_orders, read_customers). So lynox read nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again. Connecting again alone does not help, because the store then grants the same scopes again.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers', 'read_shipping', 'read_returns'], others: false }, partly: true }, 'The connection to this store may read more than a chat may read through it (read_orders, read_customers, read_shipping and more). So lynox stopped reading, added nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again. Connecting again alone does not help, because the store then grants the same scopes again.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders'], others: true } }, 'The connection to this store may read more than a chat may read through it (read_orders and more). So lynox read nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again. Connecting again alone does not help, because the store then grants the same scopes again.'],
+			[{ code: 'connection_scopes', scopes: null }, 'This store connection dates from before lynox recorded what a connection may read. So lynox read nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again.'],
+			[{ code: 'connection_scopes', scopes: null, partly: true }, 'This store connection dates from before lynox recorded what a connection may read. So lynox stopped reading, added nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again.'],
+			[{ code: 'erasing', partly: true }, 'This store connection is being removed. lynox added nothing and sent nothing. To keep using the store, ask lynox in the chat to connect it again once the removal is complete.'],
+			[{ code: 'store_unavailable' }, 'lynox reaches Shopify stores only on an instance that lynox runs. So the terms cannot be checked against the catalog here. Connecting again does not change that. lynox read nothing and sent nothing.'],
+			[{ code: 'connection_refused' }, 'The store refused to let its catalog be read. Ask lynox in the chat to connect the store again, then try again.'],
+		],
+	} as const;
+	const after = (): Card => makeCard({
+		version: 2,
+		accepted: [{ input: 'Kerze', term: 'kerze' }, { input: 'Lampe — Rot', term: 'lampe rot' }, { input: 'Regal', term: 'regal' }],
+		notInCatalog: ['fenster'],
+	});
+	const input = (): HTMLTextAreaElement => q('[data-keyword-card-typed-input]') as HTMLTextAreaElement;
+	const checkButton = (): HTMLButtonElement => q('[data-keyword-card-typed-check]') as HTMLButtonElement;
+	async function type(value: string): Promise<void> {
+		const field = input();
+		field.value = value;
+		field.dispatchEvent(new Event('input', { bubbles: true }));
+		await settle();
+	}
+
+	for (const lang of ['de', 'en'] as const) {
+		it(`checks the typed terms and shows the found one to tick and the other as not in the catalog read, in ${lang}`, async () => {
+			setLocale(lang);
+			typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1, alreadyFound: 0, alreadyMissing: 0, dropped: 0 } }, next: [after()] };
+			await render();
+			expect(text('[data-keyword-card-typed] label')).toBe(WORDS[lang].title);
+			expect(text('[data-keyword-card-typed] p')).toBe(WORDS[lang].hint);
+			expect(checkButton().textContent?.trim()).toBe(WORDS[lang].check);
+			// Nothing typed: nothing to check.
+			expect(checkButton().disabled).toBe(true);
+			await type('Kerze, fenster\n\n Kerze ');
+			expect(checkButton().disabled).toBe(false);
+			checkButton().click();
+			await settle();
+			const sent = calls.filter((c) => c.url.endsWith(`/keyword-cards/k1/typed`));
+			expect(sent).toHaveLength(1);
+			expect(sent[0]!.url).toMatch(/\/threads\/shop-chat\/keyword-cards\/k1\/typed$/);
+			expect(sent[0]!.method).toBe('POST');
+			// One term per line or comma, blanks dropped, the same spelling sent once.
+			expect(sent[0]!.body).toEqual({ version: 1, terms: ['Kerze', 'fenster'] });
+			// The found term is one to tick; the other is listed apart and cannot be ticked.
+			expect(checks().map((c) => c.getAttribute('data-keyword-term-check'))).toEqual(['kerze', 'lampe rot', 'regal']);
+			const apart = q('[data-keyword-card-not-in-catalog]')!;
+			expect([...apart.querySelectorAll('[data-keyword-term-box]')].map((b) => b.textContent)).toEqual(['fenster']);
+			expect(apart.querySelector('input')).toBeNull();
+			expect(text('[data-keyword-card-typed-result]')).toBe(WORDS[lang].result);
+			expect(input().value).toBe('');
+			expect(q('[data-keyword-card-typed-refusal]')).toBeNull();
+		});
+
+		it(`words a refused check by its code and adds nothing, in ${lang}`, async () => {
+			setLocale(lang);
+			typedAnswer = { status: 409, body: { error: 'This store connection is being removed. Nothing was added.', code: 'erasing' } };
+			await render();
+			await type('kerze');
+			checkButton().click();
+			await settle();
+			expect(text('[data-keyword-card-typed-refusal]')).toBe(WORDS[lang].erasing);
+			expect(q('[data-keyword-card-typed-result]')).toBeNull();
+			// What was typed stays, so it can be checked again.
+			expect(input().value).toBe('kerze');
+			expect(checks().map((c) => c.getAttribute('data-keyword-term-check'))).toEqual(['lampe rot', 'regal']);
+		});
+
+		it(`words each cause of a refused catalog read in its own sentence, in ${lang}`, async () => {
+			setLocale(lang);
+			for (const [body, words] of CAUSES[lang]) {
+				// A fresh card for each cause.
+				if (component) unmount(component);
+				component = undefined;
+				typedAnswer = { status: 409, body: { error: 'x', ...body } };
+				await render();
+				await type('kerze');
+				checkButton().click();
+				await settle();
+				expect(text('[data-keyword-card-typed-refusal]'), JSON.stringify(body)).toBe(words);
+				expect(q('[data-keyword-card-typed-result]')).toBeNull();
+			}
+		});
+
+		it(`says when more terms are typed than one check takes, and does not send them, in ${lang}`, async () => {
+			setLocale(lang);
+			await render();
+			await type(Array.from({ length: 201 }, (_, i) => `kerze${String(i)}`).join('\n'));
+			expect(text('[data-keyword-card-typed-too-many]')).toBe(WORDS[lang].tooMany);
+			expect(checkButton().disabled).toBe(true);
+			checkButton().click();
+			await settle();
+			expect(calls.some((c) => c.url.endsWith('/typed'))).toBe(false);
+		});
+	}
+
+	it('words every refusal code of the check in both languages', async () => {
+		const { typedTermsRefusalKey } = await import('./keyword-cards.js');
+		const { t } = await import('../i18n.svelte.js');
+		const codes = ['bad_request', 'not_found', 'stale', 'terms_invalid', 'unavailable', 'no_isolation', 'not_one_connection', 'erasing', 'chat_deleted', 'busy', 'rate_limited', 'store_changed', 'too_many', 'host_unknown', 'connection_refused', 'connection_scopes', 'store_unavailable', 'read_failed', 'timeout', 'aborted'];
+		for (const lang of ['de', 'en'] as const) {
+			setLocale(lang);
+			for (const key of [...codes.map((c) => typedTermsRefusalKey(409, c)), typedTermsRefusalKey(403, 'forbidden'), typedTermsRefusalKey(500, undefined)]) {
+				expect(t(key), `${key} ${lang}`).not.toBe(key);
+			}
+		}
+	});
+
+	it('keeps the terms ticked before the check', async () => {
+		setLocale('de');
+		typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1, alreadyFound: 0, alreadyMissing: 0, dropped: 0 } }, next: [after()] };
+		await render();
+		await tickTerm('regal');
+		await type('kerze');
+		checkButton().click();
+		await settle();
+		expect(checks().filter((c) => c.checked).map((c) => c.getAttribute('data-keyword-term-check'))).toEqual(['regal']);
+		q('[data-keyword-card-approve]')!.click();
+		await settle();
+		// The approval names the version the check left the list at.
+		expect(calls.filter((c) => c.url.endsWith('/decide')).map((c) => c.body)).toEqual([{ version: 2, selected: ['regal'], shown: SHOWN }]);
+	});
+
+	it('offers the field on a list none of whose terms were found, when the store has public products', async () => {
+		setLocale('de');
+		cards = [makeCard({ accepted: [], notInCatalog: ['wolke'] })];
+		await render();
+		expect(q('[data-keyword-card-typed-input]')).not.toBeNull();
+		expect(q('[data-keyword-card-approve]')).toBeNull();
+	});
+
+	it('shows the counts the server sends, in each of its forms, and says when the rest was there', async () => {
+		setLocale('de');
+		// Two forms found and new: the card after the check holds both.
+		const two = (version: number): Card => makeCard({
+			version,
+			accepted: [{ input: 'Kerze', term: 'kerze' }, { input: 'Lampe — Rot', term: 'lampe rot' }, { input: 'Regal', term: 'regal' }, { input: 'Wolke', term: 'wolke' }],
+		});
+		const answer = (version: number, added: Record<string, number>): typeof typedAnswer =>
+			({ status: 200, body: { card: two(version), typed: { found: [], notInCatalog: [] }, added }, next: [two(version)] });
+		const check = async (value: string): Promise<void> => { await type(value); checkButton().click(); await settle(); };
+		const rest = (): string | null => q('[data-keyword-card-typed-rest]')?.textContent?.trim() ?? null;
+		typedAnswer = answer(2, { found: 2, missing: 0, alreadyFound: 0, alreadyMissing: 0, dropped: 0 });
+		await render();
+		await check('Kerze, Wolke');
+		expect(text('[data-keyword-card-typed-result]')).toBe('2 gefunden, oben zum Anhaken.');
+		expect(rest()).toBeNull();
+		// Nothing new: all of them were there, never "none found".
+		typedAnswer = answer(3, { found: 0, missing: 0, alreadyFound: 1, alreadyMissing: 1, dropped: 0 });
+		await check('kerze, fenster');
+		expect(text('[data-keyword-card-typed-result]')).toBe('Alle schon vorhanden, nichts hinzugefügt.');
+		expect(rest()).toBeNull();
+		// Only a miss new, and a found term was there already: the misses alone, then the rest.
+		typedAnswer = answer(4, { found: 0, missing: 1, alreadyFound: 1, alreadyMissing: 0, dropped: 0 });
+		await check('kerze, regen');
+		expect(q('[data-keyword-card-typed-result]')!.firstChild?.textContent?.trim()).toBe('1 nicht im Katalog gefunden, nicht wählbar.');
+		expect(rest()).toBe('Die übrigen sind schon vorhanden.');
+		// Only a miss new, and nothing found: none found.
+		typedAnswer = answer(5, { found: 0, missing: 1, alreadyFound: 0, alreadyMissing: 0, dropped: 0 });
+		await check('wolke2');
+		expect(text('[data-keyword-card-typed-result]')).toBe('Keiner davon im Katalog gefunden, nicht wählbar.');
+		setLocale('en');
+		await settle();
+		expect(text('[data-keyword-card-typed-result]')).toBe('None of them found in the catalog, cannot be chosen.');
+		typedAnswer = answer(6, { found: 0, missing: 0, alreadyFound: 1, alreadyMissing: 0, dropped: 0 });
+		await check('kerze');
+		expect(text('[data-keyword-card-typed-result]')).toBe('All of them already there, nothing added.');
+		// The not-in-catalog list is full: the new misses were not there, so never "all there".
+		typedAnswer = answer(8, { found: 0, missing: 0, alreadyFound: 0, alreadyMissing: 0, dropped: 2 });
+		await check('regen, sturm');
+		expect(text('[data-keyword-card-typed-result]')).toBe('None of them found in the catalog, cannot be chosen.');
+		expect(rest()).toBeNull();
+		typedAnswer = answer(7, { found: 0, missing: 2, alreadyFound: 1, alreadyMissing: 0, dropped: 0 });
+		await check('kerze, regen, sturm');
+		expect(q('[data-keyword-card-typed-result]')!.firstChild?.textContent?.trim()).toBe('2 not found in the catalog, cannot be chosen.');
+		expect(rest()).toBe('The rest are already there.');
+		// The list is full and something was added: the misses it did not take count with the listed one,
+		// and no rest sentence, since the card does not show every term the check met.
+		typedAnswer = answer(9, { found: 1, missing: 1, alreadyFound: 1, alreadyMissing: 0, dropped: 2 });
+		await check('kerze, wolke, regen, sturm, hagel');
+		expect(text('[data-keyword-card-typed-result]')).toBe('1 found, ready to tick above. 3 not found in the catalog, cannot be chosen.');
+		expect(rest()).toBeNull();
+		typedAnswer = answer(10, { found: 0, missing: 1, alreadyFound: 1, alreadyMissing: 0, dropped: 2 });
+		await check('kerze, regen, sturm, hagel');
+		expect(text('[data-keyword-card-typed-result]')).toBe('3 not found in the catalog, cannot be chosen.');
+		expect(rest()).toBeNull();
+	});
+
+	it('offers no field to a mandate, nor on a decided list', async () => {
+		viewer = 'mandate';
+		await render();
+		expect(q('[data-keyword-card-typed]')).toBeNull();
+		if (component) unmount(component);
+		component = undefined;
+		resetSettingsViewer();
+		viewer = 'owner';
+		cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'], decidedAt: '2026-12-16T09:00:00Z' })];
+		await render();
+		expect(q('[data-keyword-card-typed]')).toBeNull();
 	});
 });

@@ -56,10 +56,12 @@ vi.mock('./observability.js', () => ({
 }));
 
 import { Agent } from './agent.js';
+import { channels } from './observability.js';
 import { EngineDb } from './engine-db.js';
 import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal } from './containment.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
+import { ToolSoftFailure } from './tool-soft-failure.js';
 import * as builtins from '../tools/builtin/index.js';
 import type { CRM } from './crm.js';
 
@@ -165,6 +167,63 @@ describe('dispatch in a contained chat', () => {
     expect(r.is_error).not.toBe(true);
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(recall.handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts no input and no error of its calls on the tool channel, which the debug log reads', async () => {
+    const recall = tool('memory_recall');
+    const fails = tool('memory_list');
+    vi.mocked(fails.handler).mockRejectedValue(new Error('failed on row Acme-4711'));
+    // A call that reports its failure itself (the soft way) rather than with a hard error.
+    const soft = tool('archive_search');
+    vi.mocked(soft.handler).mockRejectedValue(new ToolSoftFailure('no match', 'no match for row Acme-4711'));
+    const ended = (name: string): Record<string, unknown> => {
+      const call = vi.mocked(channels.toolEnd.publish).mock.calls.map((c) => c[0] as Record<string, unknown>).find((m) => m['name'] === name);
+      expect(call, name).toBeDefined();
+      return call!;
+    };
+    for (const chat of ['chat-shop', 'chat-free']) {
+      vi.mocked(channels.toolEnd.publish).mockClear();
+      const { agent } = agentWith([recall, fails, soft], { current: chat });
+      await dispatch(agent, 'memory_recall', { query: 'Acme-4711' });
+      await dispatch(agent, 'memory_list', { filter: 'Acme-4711' });
+      await dispatch(agent, 'archive_search', { query: 'Acme-4711' });
+      const ok = ended('memory_recall');
+      const failed = ended('memory_list');
+      const softly = ended('archive_search');
+      if (chat === 'chat-shop') {
+        expect(JSON.stringify([ok, failed, softly])).not.toContain('Acme-4711');
+        expect(ok['contained']).toBe(true);
+        expect(failed['contained']).toBe(true);
+        expect(failed['success']).toBe(false);
+        expect(softly['contained']).toBe(true);
+        expect(softly['success']).toBe(false);
+      } else {
+        // CONTROL: another chat's calls carry their input and error as before.
+        expect(String(ok['input'])).toContain('Acme-4711');
+        expect(String(failed['error'])).toContain('Acme-4711');
+        expect(String(softly['error'])).toContain('Acme-4711');
+        expect(ok['contained']).toBeUndefined();
+      }
+    }
+  });
+
+  it('leaves the input out when it cannot be read whether the chat read a store', async () => {
+    // The chat is clean until the handler ran; from then on the store cannot be read.
+    let armed = false;
+    const real = containment.isContained.bind(containment);
+    vi.spyOn(containment, 'isContained').mockImplementation((key) => {
+      if (armed) throw new Error('engine.db is gone');
+      return real(key);
+    });
+    const recall = tool('memory_recall');
+    vi.mocked(recall.handler).mockImplementation(async () => { armed = true; return 'ran'; });
+    vi.mocked(channels.toolEnd.publish).mockClear();
+    const { agent } = agentWith([recall], { current: 'chat-free' });
+    await dispatch(agent, 'memory_recall', { query: 'Acme-4711' });
+    const ended = vi.mocked(channels.toolEnd.publish).mock.calls.map((c) => c[0] as Record<string, unknown>).find((m) => m['name'] === 'memory_recall');
+    expect(ended).toBeDefined();
+    expect(ended!['contained']).toBe(true);
+    expect(JSON.stringify(ended)).not.toContain('Acme-4711');
   });
 
   it('refuses http_request to a host that is not the store\'s', async () => {

@@ -240,6 +240,30 @@ describe('the hosts an owner\'s stamp of a workflow carries (real engine)', () =
     expect((await card(wf))['sitesUnconfirmed']).toEqual({ count: 3, afterOutside: false });
   }, 120_000);
 
+  it('the confirm says whether the stamp held before it: over a holding one only the sites moved, after a goal edit it is a new stamp', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, TASK, null);
+    stampAsScheduled(wf);
+    const held = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+    const sites = await ask('POST', `/api/workflows/${wf}/confirm`, { expect: held.json['expect'] });
+    expect(sites.status).toBe(200);
+    expect(sites.json['sitesOnly']).toBe(true);
+    // A preview shown over the holding stamp, then an edit of the goal alone, as update_workflow
+    // makes it: the stamp is cleared, the steps and their digest stay, so the confirm passes.
+    const before = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+    expect(before.json['stampedAt']).not.toBeNull();
+    const history = engine.getRunHistory()!;
+    const cur = history.getWorkflowExact(wf)!;
+    history.insertPlannedPipeline({ ...cur, goal: 'prices, weekly', confirmedAt: undefined } as never, null);
+    const { forgetPipeline } = await import('../tools/builtin/pipeline.js');
+    forgetPipeline(wf);
+    expect(history.workflowStampState(history.getWorkflowExact(wf)!)).not.toBe('holds');
+    const fresh = await ask('POST', `/api/workflows/${wf}/confirm`, { expect: before.json['expect'] });
+    expect(fresh.status).toBe(200);
+    expect(fresh.json['sitesOnly']).toBe(false);
+    expect(history.workflowStampState(history.getWorkflowExact(wf)!)).toBe('holds');
+  }, 120_000);
+
   it('the card says when every run starts as having read outside content, and a mandate\'s card says nothing', async () => {
     const wf = `wf-${randomBytes(4).toString('hex')}`;
     await save(wf, 'Read https://shop.example.com/prices', null, 'conversation');
@@ -248,6 +272,21 @@ describe('the hosts an owner\'s stamp of a workflow carries (real engine)', () =
     expect(marked['sitesUnconfirmed']).toEqual({ count: 1, afterOutside: true });
     expect(sitesUnconfirmedLine(marked, 'owner')).toEqual({ key: 'workflow_library.sites_unconfirmed_outside_one', n: 1 });
     expect(sitesUnconfirmedLine(marked, 'mandate')).toBeNull();
+  }, 120_000);
+
+  it('the card of a workflow whose origin nothing records says that, not that it was written after outside content', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, 'Read https://shop.example.com/prices', null);
+    engine.getEngineDb()!.getDb().prepare('UPDATE workflows SET created_untrusted = NULL WHERE id = ?').run(wf);
+    stampAsScheduled(wf);
+    const legacy = await card(wf);
+    expect(legacy['sitesUnconfirmed']).toEqual({ count: 1, afterOutside: true, originUnrecorded: true });
+    expect(sitesUnconfirmedLine(legacy, 'owner')).toEqual({ key: 'workflow_library.sites_unconfirmed_unrecorded_one', n: 1 });
+    // Control: a recorded mark keeps the field to its two keys.
+    const marked = `wf-${randomBytes(4).toString('hex')}`;
+    await save(marked, 'Read https://shop.example.com/prices', null, 'conversation');
+    stampAsScheduled(marked);
+    expect(Object.keys((await card(marked))['sitesUnconfirmed'] as object).sort()).toEqual(['afterOutside', 'count']);
   }, 120_000);
 
   it('a workflow that runs as a person the owner let in says nothing of sites: its runs never get the list', async () => {

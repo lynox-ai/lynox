@@ -208,6 +208,86 @@ export interface ErasureContainers {
   readonly bulkRuns: readonly string[];
 }
 
+/**
+ * The containers engine.db's `contained` and history.db's copy record for one connection now: the
+ * one answer to "what does erasing this connection take", read by the erasure
+ * ({@link ContainmentErasure.containersOf}) and by the owner's archive, which names the same set.
+ */
+export function containersFor(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor'> | null, kind: string, connectionId: string): ErasureContainers {
+  const engine = db.prepare(
+    'SELECT container_kind, container_id FROM contained WHERE kind = ? AND connection_id = ?',
+  ).all(kind, connectionId) as Array<{ container_kind: string; container_id: string }>;
+  const threads = new Set(engine.filter((r) => r.container_kind === 'thread').map((r) => r.container_id));
+  for (const t of mirror?.threadsFor(kind, connectionId) ?? []) threads.add(t);
+  const bulkRuns = new Set(engine.filter((r) => r.container_kind === 'bulk_run').map((r) => r.container_id));
+  return { threads: [...threads].sort(), bulkRuns: [...bulkRuns].sort() };
+}
+
+/**
+ * The containers of every connection either record names, for the owner's archive: each
+ * connection of engine.db's `contained` and of history.db's copy, through {@link containersFor},
+ * without the containers `erased` says a finished erasure of that connection took. Throws when
+ * either cannot be read.
+ */
+export function containersOfAllConnections(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor' | 'allRows'> | null, erased: (kind: string, connectionId: string) => ErasureContainers = () => NO_CONTAINERS): ErasureContainers {
+  const connections = new Map<string, { kind: string; connectionId: string }>();
+  const add = (kind: string, connectionId: string): void => { connections.set(JSON.stringify([kind, connectionId]), { kind, connectionId }); };
+  for (const r of db.prepare('SELECT DISTINCT kind, connection_id FROM contained').all() as Array<{ kind: string; connection_id: string }>) add(r.kind, r.connection_id);
+  for (const r of mirror?.allRows() ?? []) add(r.kind, r.connectionId);
+  const threads = new Set<string>();
+  const bulkRuns = new Set<string>();
+  for (const c of connections.values()) {
+    const one = containersFor(db, mirror, c.kind, c.connectionId);
+    const gone = erased(c.kind, c.connectionId);
+    // Per container, not per connection: a chat contained again after the erasure is still named.
+    for (const t of one.threads) if (!gone.threads.includes(t)) threads.add(t);
+    for (const b of one.bulkRuns) if (!gone.bulkRuns.includes(b)) bulkRuns.add(b);
+  }
+  return { threads: [...threads].sort(), bulkRuns: [...bulkRuns].sort() };
+}
+
+const NO_CONTAINERS: ErasureContainers = Object.freeze({ threads: [], bulkRuns: [] });
+
+/**
+ * The containers one erasure froze at its mark, read strictly: both lists present and every id a
+ * string, or null. The column's default `{}` is a row the mark never stamped, so it is null too;
+ * only an explicit pair of lists is a stamp, empty lists included.
+ */
+export function frozenContainersOf(containersJson: string | null): ErasureContainers | null {
+  if (containersJson === null) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(containersJson); } catch { return null; }
+  if (!isRecord(parsed)) return null;
+  const ids = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v as string[] : null);
+  const threads = ids(parsed['threads']);
+  const bulkRuns = ids(parsed['bulkRuns']);
+  return threads === null || bulkRuns === null ? null : { threads, bulkRuns };
+}
+
+/**
+ * For the owner's archive: per connection, the containers its finished erasures froze. A
+ * finished erasure is the only one that took them all; a running or failed one may have left
+ * data, so it takes nothing off here. A finished erasure whose list cannot be read takes nothing
+ * off either: its containers are named again rather than left unnamed.
+ */
+export function finishedErasureContainers(db: Database.Database): (kind: string, connectionId: string) => ErasureContainers {
+  const byConnection = new Map<string, { threads: Set<string>; bulkRuns: Set<string> }>();
+  const rows = db.prepare("SELECT kind, connection_id, containers_json FROM containment_erasures WHERE state = 'done'").all() as Array<{ kind: string; connection_id: string; containers_json: string | null }>;
+  for (const r of rows) {
+    const frozen = frozenContainersOf(r.containers_json);
+    if (frozen === null) continue;
+    const key = JSON.stringify([r.kind, r.connection_id]);
+    const into = byConnection.get(key) ?? { threads: new Set<string>(), bulkRuns: new Set<string>() };
+    for (const t of frozen.threads) into.threads.add(t);
+    for (const b of frozen.bulkRuns) into.bulkRuns.add(b);
+    byConnection.set(key, into);
+  }
+  return (kind, connectionId) => {
+    const one = byConnection.get(JSON.stringify([kind, connectionId]));
+    return one === undefined ? NO_CONTAINERS : { threads: [...one.threads], bulkRuns: [...one.bulkRuns] };
+  };
+}
+
 /** A run's row, as this module reads it. */
 export interface ContainmentErasureRow {
   readonly id: string;
@@ -440,6 +520,29 @@ export class ContainmentErasure {
   begin(connectionId: string): ErasureBegin {
     const kind = 'api';
     // E6:pre
+    const pre = this.preconditions(kind, connectionId);
+    // The profile under this id could not be read: whose tokens it names, and what its delete
+    // would purge, cannot be told. Nothing is marked or erased; the record says so.
+    if (pre.kind === 'unreadable') return { kind: 'unreadable', id: this.writeUnreadableRecord(kind, connectionId) };
+    if (pre.kind !== 'go') return pre;
+    this.seams.betweenPreAndMark?.();
+    // E6:mark
+    const id = this.mark(kind, connectionId);
+    void this.runOnce(id);
+    return { kind: 'started', id };
+  }
+
+  /**
+   * Whether {@link begin} would start an erasure of `connectionId` now: the same preconditions,
+   * read without writing anything. What must happen while the connection can still send (its
+   * webhook subscriptions) waits for this, so a removal that is refused changes nothing.
+   */
+  wouldStart(connectionId: string): boolean {
+    return this.preconditions('api', connectionId).kind === 'go';
+  }
+
+  /** {@link begin}'s preconditions, in its order; writes nothing. */
+  private preconditions(kind: string, connectionId: string): Exclude<ErasureBegin, { readonly kind: 'unreadable' } | { readonly kind: 'started' }> | { readonly kind: 'unreadable' } | { readonly kind: 'go' } {
     if (!containmentErasureEnabled()) return { kind: 'off' };
     const open = this.openRowId(kind, connectionId);
     if (open !== null) return { kind: 'existing', id: open };
@@ -448,18 +551,10 @@ export class ContainmentErasure {
     const apiStore = this.deps.apiStore();
     if (!isStoreProfileId(apiStore, this.deps.containment(), connectionId)) return { kind: 'not_store' };
     const profile = apiStore?.storedProfile(connectionId);
-    if (profile === undefined && apiStore !== null && apiStore.unreadableSourceOf(connectionId) !== null) {
-      // The profile under this id could not be read: whose tokens it names, and what its delete
-      // would purge, cannot be told. Nothing is marked or erased; the record says so.
-      return { kind: 'unreadable', id: this.writeUnreadableRecord(kind, connectionId) };
-    }
+    if (profile === undefined && apiStore !== null && apiStore.unreadableSourceOf(connectionId) !== null) return { kind: 'unreadable' };
     const refusal = profile === undefined || apiStore === null ? null : apiStore.deleteRefusal(profile, this.deps.secretStore(), 'owner');
     if (refusal !== null) return { kind: 'refused', text: refusal };
-    this.seams.betweenPreAndMark?.();
-    // E6:mark
-    const id = this.mark(kind, connectionId);
-    void this.runOnce(id);
-    return { kind: 'started', id };
+    return { kind: 'go' };
   }
 
   /** The run of `id`: the one going, or a new one. Never rejects; a failure is logged. */
@@ -542,13 +637,7 @@ export class ContainmentErasure {
 
   /** The containers engine.db and history.db's copy record for the connection now. */
   containersOf(kind: string, connectionId: string): ErasureContainers {
-    const engine = this.deps.db.prepare(
-      'SELECT container_kind, container_id FROM contained WHERE kind = ? AND connection_id = ?',
-    ).all(kind, connectionId) as Array<{ container_kind: string; container_id: string }>;
-    const threads = new Set(engine.filter((r) => r.container_kind === 'thread').map((r) => r.container_id));
-    for (const t of this.deps.mirror?.threadsFor(kind, connectionId) ?? []) threads.add(t);
-    const bulkRuns = new Set(engine.filter((r) => r.container_kind === 'bulk_run').map((r) => r.container_id));
-    return { threads: [...threads].sort(), bulkRuns: [...bulkRuns].sort() };
+    return containersFor(this.deps.db, this.deps.mirror, kind, connectionId);
   }
 
   private openRowId(kind: string, connectionId: string): string | null {
@@ -1234,6 +1323,45 @@ export function storeErasureImportRefusal(provisioned: boolean = isProvisionedIn
   return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
 }
 
+/**
+ * Whether the owner can reach the retry of a failed erasure from the app. Until that way exists the
+ * erasure's view names neither the day its last local backup goes nor the retry: a sentence must not
+ * send the owner down a way they cannot see. The change that builds the way turns this on.
+ */
+export const ERASURE_RETRY_REACHABLE: boolean = false;
+
+// owner text: the last local backup goes at its age limit while a store connection's erasure stays failed.
+export function lastBackupGoesText(goesAt: Date): string {
+  return `On ${goesAt.toISOString().slice(0, 10)}, lynox deletes this instance's last local backup. lynox makes no new one until the erasure of the store data is through, or the backup would carry that data on. The erasure failed and has stopped. Ask lynox in the chat to start it again. Once it is through, lynox makes backups again.`;
+}
+
+/**
+ * What the erasure's view adds for its owner about the last local backup: only on an instance the
+ * hosting provisioned, whose backups are bound; only for an erasure that ended failed and keeps its
+ * mark, which holds the fresh backup back until the owner starts it again (one whose settings could
+ * not be read is released at once and holds nothing back); only while that backup has not gone yet;
+ * and only once the retry is reachable ({@link ERASURE_RETRY_REACHABLE}). `goesAt` is asked last:
+ * it reads the backups.
+ */
+export function lastBackupNotice(
+  view: Pick<ContainmentErasureView, 'state' | 'failedStep'>,
+  goesAt: () => Date | null,
+  provisioned: boolean,
+  now: Date,
+  reachable: boolean = ERASURE_RETRY_REACHABLE,
+): { readonly lastBackupGoesAt: string; readonly lastBackupNote: string } | null {
+  if (!reachable || !provisioned || view.state !== 'failed' || view.failedStep === 'profile_unreadable') return null;
+  const at = goesAt();
+  if (at === null || at <= now) return null;
+  return { lastBackupGoesAt: at.toISOString(), lastBackupNote: lastBackupGoesText(at) };
+}
+
+// owner text: a backup refused while a store connection's data is being erased.
+export function storeErasureBackupRefusal(provisioned: boolean = isProvisionedInstance()): string {
+  const head = 'lynox is erasing the data of a store connection on this instance, and a backup would carry that data on past the erasure. No backup was made. lynox makes backups again once the erasure has finished.';
+  return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
+}
+
 // owner text: a backup restore refused while a store connection's data is being erased.
 export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedInstance()): string {
   const head = 'lynox is erasing the data of a store connection on this instance, and a restore would replace that erasure\'s record. Nothing was restored or changed. Restore again once the erasure has finished.';
@@ -1246,13 +1374,37 @@ export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedI
  * a file that exists but cannot be read counts as holding one.
  */
 export function erasureOpenInFile(path: string): boolean {
-  if (!existsSync(path)) return false;
+  return erasureMarkInFile(path) !== 'none';
+}
+
+/**
+ * What a backup compares before and after its copy: null while a mark is open or the file cannot be
+ * read, else how many erasures the file has recorded and the last one's row. An erasure that was
+ * marked and released while the copy was made changes it.
+ */
+export function erasureStampInFile(path: string): string | null {
+  if (!existsSync(path)) return 'none';
   let db: Database.Database | null = null;
   try {
     db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
-    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined;
+    const row = db.prepare('SELECT COUNT(*) AS n, MAX(rowid) AS last, SUM(released_at IS NULL) AS open FROM containment_erasures').get() as { n: number; last: number | null; open: number | null };
+    return (row.open ?? 0) > 0 ? null : `${String(row.n)}:${String(row.last)}`;
   } catch (err) {
-    return !(err instanceof Error && err.message === 'no such table: containment_erasures');
+    return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : null;
+  } finally {
+    try { db?.close(); } catch { /* read-only handle */ }
+  }
+}
+
+/** The same with an open mark and an unreadable file told apart, for a caller that names the cause. */
+export function erasureMarkInFile(path: string): 'open' | 'none' | 'unreadable' {
+  if (!existsSync(path)) return 'none';
+  let db: Database.Database | null = null;
+  try {
+    db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
+    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined ? 'open' : 'none';
+  } catch (err) {
+    return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : 'unreadable';
   } finally {
     try { db?.close(); } catch { /* read-only handle */ }
   }

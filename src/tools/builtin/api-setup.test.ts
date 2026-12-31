@@ -789,6 +789,29 @@ describe('api_setup tool', () => {
       expect(existsSync(filePath)).toBe(false);
     });
 
+    it('deletes the webhook triggers\' store subscriptions once the person allowed the delete, while the profile is still there', async () => {
+      const agent = createMockAgent(new ApiStore());
+      await apiSetupTool.handler({ action: 'create', profile: SAMPLE_PROFILE }, agent);
+      const filePath = join(mockLynoxDir, 'apis', 'test-api.json');
+      const kept = vi.fn();
+      const seen: Array<{ id: string; there: boolean }> = [];
+      const before = vi.fn(async (id: string) => { seen.push({ id, there: existsSync(filePath) }); return { kept }; });
+      const withHook = { ...agent, toolContext: { ...agent.toolContext, beforeConnectionRemoved: before } };
+      expect(await apiSetupTool.handler({ action: 'delete', id: 'test-api' }, { ...withHook, promptUser: async () => 'deny' })).toContain('declined');
+      expect(before).not.toHaveBeenCalled();
+      expect(await apiSetupTool.handler({ action: 'delete', id: 'test-api' }, { ...withHook, promptUser: async () => 'allow' })).toContain('Deleted');
+      expect(seen).toEqual([{ id: 'test-api', there: true }]);
+      expect(kept).not.toHaveBeenCalled();
+    });
+
+    it('a delete that finds nothing to remove tells the triggers the connection stayed', async () => {
+      const agent = createMockAgent(new ApiStore());
+      const kept = vi.fn();
+      const withHook = { ...agent, toolContext: { ...agent.toolContext, beforeConnectionRemoved: async () => ({ kept }) } };
+      expect(await apiSetupTool.handler({ action: 'delete', id: 'nothing-here' }, { ...withHook, promptUser: async () => 'allow' })).toContain('not found');
+      expect(kept).toHaveBeenCalledTimes(1);
+    });
+
     it('runs the erasure sweep once the person allowed the delete, and not when they declined', async () => {
       const agent = createMockAgent(new ApiStore());
       await apiSetupTool.handler({ action: 'create', profile: SAMPLE_PROFILE }, agent);
@@ -904,6 +927,8 @@ describe('api_setup tool', () => {
     const save = (store: ApiStore, profile: ApiProfile): Promise<string> =>
       // An empty vault the slot check can read: a step without one is refused a built-in provider's profile.
       apiSetupTool.handler({ action: 'create', profile }, createMockAgent(store, EMPTY_VAULT, async () => 'allow')) as Promise<string>;
+    // A new store connection is saved under an id of its own, not the written "shop-admin".
+    const savedStore = (store: ApiStore): ApiProfile | undefined => store.getAll().find((p) => p.base_url.includes('acme.myshopify.com'));
 
     it.each([
       ['client_secret_key', 'MY_SECRET'],
@@ -916,37 +941,39 @@ describe('api_setup tool', () => {
       expect(result).toContain('"SHOPIFY_CLIENT_SECRET"');
       expect(result).toContain('connection form under Settings → API Profiles');
       expect(result).not.toContain(name);
-      expect(store.get('shop-admin')).toBeUndefined();
+      expect(savedStore(store)).toBeUndefined();
     });
 
     it('fills both names in for a profile that leaves them out', async () => {
       const store = new ApiStore();
       const result = await save(store, shopify());
       expect(result).toContain('Created API profile');
-      expect(store.get('shop-admin')?.auth?.oauth?.client_id_key).toBe('SHOPIFY_CLIENT_ID');
-      expect(store.get('shop-admin')?.auth?.oauth?.client_secret_key).toBe('SHOPIFY_CLIENT_SECRET');
+      expect(savedStore(store)?.id).toMatch(/^store-[0-9a-f]{12}$/);
+      expect(savedStore(store)?.auth?.oauth?.client_id_key).toBe('SHOPIFY_CLIENT_ID');
+      expect(savedStore(store)?.auth?.oauth?.client_secret_key).toBe('SHOPIFY_CLIENT_SECRET');
     });
 
     it('stores a store name typed in capitals as the lower-case store it is', async () => {
       const store = new ApiStore();
       const result = await save(store, shopify({ preset_params: { shop: 'Acme' } }));
       expect(result).toContain('Created API profile');
-      expect(store.get('shop-admin')?.auth?.oauth?.preset_params).toEqual({ shop: 'acme' });
+      expect(savedStore(store)?.auth?.oauth?.preset_params).toEqual({ shop: 'acme' });
     });
 
     it('still refuses a vault reference as the store, though lower case would hide its name', async () => {
       const store = new ApiStore();
       const result = await save(store, shopify({ preset_params: { shop: 'secret:SHOP_KEY' } }));
       expect(result).toContain('a vault reference cannot be a provider parameter');
-      expect(store.get('shop-admin')).toBeUndefined();
+      expect(savedStore(store)).toBeUndefined();
     });
 
     it('stores it in lower case on an update too', async () => {
       const store = new ApiStore();
       expect(await save(store, shopify())).toContain('Created API profile');
-      const result = await apiSetupTool.handler({ action: 'update', profile: shopify({ preset_params: { shop: 'ACME' } }) }, createMockAgent(store, EMPTY_VAULT, async () => 'allow')) as string;
+      const id = savedStore(store)!.id;
+      const result = await apiSetupTool.handler({ action: 'update', profile: { ...shopify({ preset_params: { shop: 'ACME' } }), id } }, createMockAgent(store, EMPTY_VAULT, async () => 'allow')) as string;
       expect(result).not.toContain('Error');
-      expect(store.get('shop-admin')?.auth?.oauth?.preset_params).toEqual({ shop: 'acme' });
+      expect(store.get(id)?.auth?.oauth?.preset_params).toEqual({ shop: 'acme' });
     });
 
     it('control: an oauth2 profile without a built-in provider keeps names of its own', async () => {

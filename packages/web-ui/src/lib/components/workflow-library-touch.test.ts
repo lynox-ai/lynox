@@ -46,7 +46,7 @@ describe('the workflow cards on a narrow or touch screen', () => {
     expect(classes, 'compact again only with a mouse at md and up').toEqual(expect.arrayContaining([
       'md:[@media(hover:hover)]:min-h-0', 'md:[@media(hover:hover)]:px-2', 'md:[@media(hover:hover)]:py-0.5', 'md:[@media(hover:hover)]:text-[10px]',
     ]));
-    expect(source.match(/\{actionSize\}/g) ?? [], 'the eight actions (stamp review, sites review and takeover included) and save/cancel').toHaveLength(10);
+    expect(source.match(/\{actionSize\}/g) ?? [], 'the nine actions (stamp review, sites review, takeover and origin confirm included) and save/cancel').toHaveLength(11);
   });
 
   it('makes the rename field as tall as its buttons on touch', () => {

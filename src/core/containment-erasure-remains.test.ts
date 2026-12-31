@@ -650,7 +650,7 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(h.enabled).toBe(0);
     // One whose settings never named the shop: its connection is gone, and it is switched off too.
     const plain = db().prepare("SELECT source_connection_id, condition_json, enabled FROM triggers WHERE id = 'plan-hook-x-plain'").get() as { source_connection_id: string | null; condition_json: string; enabled: number };
-    expect(plain).toEqual({ source_connection_id: null, condition_json: JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { order: '$.id' } } }), enabled: 0 });
+    expect(plain).toEqual({ source_connection_id: null, condition_json: JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { order: '$.id' }, state: 'connection_removed' } }), enabled: 0 });
     expect(t.findWebhookReceiver('rt-y')).toBeDefined();
     expect(db().prepare("SELECT * FROM triggers WHERE id = 'plan-hook-y'").get()).toEqual(before2);
   });

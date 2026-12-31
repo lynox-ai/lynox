@@ -40,6 +40,8 @@ vi.mock('../core/chat-context.js', async (importOriginal) => {
 
 const { LynoxHTTPApi } = await import('./http-api.js');
 const { originLineKeys, planLockLineShown } = await import('../../packages/web-ui/src/lib/stores/contained-way-out.js');
+const { readContainedView, containedNoticeKeys } = await import('../../packages/web-ui/src/lib/stores/contained-text.js');
+const { setContainmentErasureForTests } = await import('../core/containment-erasure.js');
 const { reloadConfig } = await import('../core/config.js');
 
 describe('the run route takes a contained-origin context (real engine)', () => {
@@ -218,6 +220,24 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       globalThis.fetch = realFetch;
       delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
       await post('/api/config', { bulk_runs_enabled: false, provider: 'anthropic', api_base_url: '', openai_model_id: '' }, 'PUT');
+    }
+  });
+
+  it('the config says what a chat that read a store keeps and where it reports, and the UI reads it', async () => {
+    const contained = async (): Promise<unknown> => {
+      const res = await fetch(`${baseUrl}/api/config`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      return (await res.json()) as unknown;
+    };
+    const off = await contained();
+    expect((off as Record<string, unknown>)['contained']).toEqual({ keeps: false, keyword_way: false, erasure: false });
+    expect(containedNoticeKeys(readContainedView(true, off))).toEqual({ title: 'contained.notice_title', body: ['contained.notice_body'] });
+    const restore = setContainmentErasureForTests(true);
+    try {
+      const on = await contained();
+      expect(((on as Record<string, unknown>)['contained'] as Record<string, unknown>)['erasure']).toBe(true);
+      expect(readContainedView(true, on).erasure).toBe(true);
+    } finally {
+      restore();
     }
   });
 

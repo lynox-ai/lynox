@@ -156,7 +156,7 @@ describe('the folder a database is copied to for its check', () => {
     plainDb('x.db');
     const entry = entryFor('x.db');
     nextWrite.fail = 'ENOSPC';
-    expect(verifyBackup(backup, [entry])).toEqual({ valid: false, errors: ['No room to check the database: x.db (ENOSPC)'], files_checked: 1 });
+    expect(verifyBackup(backup, [entry])).toEqual({ valid: false, errors: ['No room to check the database: x.db (ENOSPC)'], files_checked: 1, inconclusive: true });
     expect(nextWrite.fail).toBeNull(); // the write was tried
     expect(readdirSync(scratch)).toEqual([]);
   });
@@ -165,7 +165,7 @@ describe('the folder a database is copied to for its check', () => {
     plainDb('x.db');
     const entry = entryFor('x.db');
     nextWrite.fail = 'short';
-    expect(verifyBackup(backup, [entry])).toEqual({ valid: false, errors: ['No room to check the database: x.db (ENOSPC)'], files_checked: 1 });
+    expect(verifyBackup(backup, [entry])).toEqual({ valid: false, errors: ['No room to check the database: x.db (ENOSPC)'], files_checked: 1, inconclusive: true });
     expect(nextWrite.fail).toBeNull();
     expect(readdirSync(scratch)).toEqual([]);
   });
@@ -193,6 +193,7 @@ describe('the folder a database is copied to for its check', () => {
       valid: false,
       errors: [`No room to check the database: x.db (${BACKUP_CHECK_DIR} in the data directory is not a directory of this process)`],
       files_checked: 1,
+      inconclusive: true,
     });
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(afterOpen.created).toEqual([]);
@@ -210,6 +211,7 @@ describe('the folder a database is copied to for its check', () => {
         valid: false,
         errors: [`No room to check the database: x.db (${BACKUP_CHECK_DIR} in the data directory is not a directory of this process)`],
         files_checked: 1,
+        inconclusive: true,
       });
       expect(readdirSync(checkDir)).toEqual([]);
       expect(afterOpen.created).toEqual([]);
