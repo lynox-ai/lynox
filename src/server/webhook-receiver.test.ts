@@ -508,12 +508,19 @@ function hold(token: string, length: number | 'chunked'): Socket {
   return socket;
 }
 
-async function until(check: () => boolean, what: string): Promise<void> {
+/** Whether `check` comes true within 3 s. Asserted in the test, so a miss fails there. */
+async function reached(check: () => boolean): Promise<boolean> {
   const end = Date.now() + 3000;
   while (!check()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > end) return false;
     await new Promise((r) => setTimeout(r, 10));
   }
+  return true;
+}
+
+/** The answer's head, or a line saying none came: a server that waits fails the assertion. */
+function answerHead(path: string, contentLength: number): Promise<string> {
+  return answerWithoutBody(path, contentLength).catch((err: unknown) => `no answer: ${String(err)}`);
 }
 
 // The bytes being read at once are bounded for the instance and for each trigger, the
@@ -529,8 +536,8 @@ describe('the budget of bytes being read', () => {
   it('answers busy, with Retry-After and before a byte is read, once the instance budget is held', async () => {
     budget(4 * MAX_BODY);
     for (const id of ['t1', 't2', 't3', 't4']) held.push(hold(webhookTrigger(id), MAX_BODY));
-    await until(() => receiver.inflight.inUse() === 4 * MAX_BODY, 'four reservations');
-    const head = await answerWithoutBody(`/api/webhooks/${webhookTrigger('t5')}`, 1);
+    expect(await reached(() => receiver.inflight.inUse() === 4 * MAX_BODY)).toBe(true);
+    const head = await answerHead(`/api/webhooks/${webhookTrigger('t5')}`, 1);
     expect(head).toMatch(/^HTTP\/1\.1 503/);
     expect(head).toMatch(new RegExp(`\\r\\nretry-after: ${String(BUSY_RETRY_AFTER_SECONDS)}\\r\\n`, 'i'));
     expect(head).toMatch(/\r\nconnection: close\r\n/i);
@@ -543,8 +550,8 @@ describe('the budget of bytes being read', () => {
     budget(8 * MAX_BODY);
     const one = webhookTrigger('t1');
     held.push(hold(one, MAX_BODY), hold(one, MAX_BODY));
-    await until(() => receiver.inflight.inUse('t1') === 2 * MAX_BODY, 'the first trigger\'s share');
-    expect(await answerWithoutBody(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
+    expect(await reached(() => receiver.inflight.inUse('t1') === 2 * MAX_BODY)).toBe(true);
+    expect(await answerHead(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
     const res = await deliver(webhookTrigger('t2'), '{"id":21}');
     expect(res.status).toBe(200);
     expect(receiver.inflight.inUse('t2')).toBe(0);
@@ -554,25 +561,25 @@ describe('the budget of bytes being read', () => {
     budget(4 * MAX_BODY);
     const one = webhookTrigger('t1');
     held.push(hold(one, 'chunked'));
-    await until(() => receiver.inflight.inUse('t1') === MAX_BODY, 'the chunked reservation');
-    expect(await answerWithoutBody(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
+    expect(await reached(() => receiver.inflight.inUse('t1') === MAX_BODY)).toBe(true);
+    expect(await answerHead(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
   });
 
   it('refuses an unknown token as before while the budget is held: it reserves nothing', async () => {
     budget(4 * MAX_BODY);
     for (const id of ['t1', 't2', 't3', 't4']) held.push(hold(webhookTrigger(id), MAX_BODY));
-    await until(() => receiver.inflight.inUse() === 4 * MAX_BODY, 'four reservations');
-    expect(await answerWithoutBody(`/api/webhooks/${mintRouteToken().token}`, 1)).toMatch(/^HTTP\/1\.1 401/);
+    expect(await reached(() => receiver.inflight.inUse() === 4 * MAX_BODY)).toBe(true);
+    expect(await answerHead(`/api/webhooks/${mintRouteToken().token}`, 1)).toMatch(/^HTTP\/1\.1 401/);
   });
 
   it('gives the bytes back when the sender goes away mid-body', async () => {
     budget(4 * MAX_BODY);
     const one = webhookTrigger('t1');
     const socket = hold(one, MAX_BODY);
-    await until(() => receiver.inflight.inUse() === MAX_BODY, 'the reservation');
+    expect(await reached(() => receiver.inflight.inUse() === MAX_BODY)).toBe(true);
     socket.write('{"id":');
     socket.destroy();
-    await until(() => receiver.inflight.inUse() === 0, 'the release after the sender left');
+    expect(await reached(() => receiver.inflight.inUse() === 0)).toBe(true);
     expect(receiver.inflight.inUse('t1')).toBe(0);
     expect((await deliver(one, '{"id":22}')).status).toBe(200);
   });
@@ -616,7 +623,7 @@ describe('the budget of bytes being read', () => {
       socket.write(`POST /api/webhooks/${token} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{`);
     });
     expect(answer).toMatch(/^HTTP\/1\.1 401/);
-    await until(() => receiver.inflight.inUse() === 0, 'the release after the deadline');
+    expect(await reached(() => receiver.inflight.inUse() === 0)).toBe(true);
   });
 });
 
