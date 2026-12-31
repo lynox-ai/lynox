@@ -353,10 +353,10 @@ describe('a webhook trigger\'s row', () => {
 	it('the line of deliveries not kept, in both languages and both forms, with the limit the engine sends', () => {
 		const at = (iso: string): string => `[${iso}]`;
 		setLocale('de');
-		expect(notKeptLine({ count: 1, last_at: 'T', limit: 500 }, at)).toBe('Über der Grenze von 500 wartenden Ereignissen hat lynox 1 Ereignis nicht aufbewahrt, zuletzt [T].');
+		expect(notKeptLine({ count: 1, last_at: 'T', limit: 500 }, at)).toBe('Über der Grenze von 500 wartenden Ereignissen hat lynox am [T] 1 Ereignis nicht aufbewahrt.');
 		expect(notKeptLine({ count: 3, last_at: 'T', limit: 40 }, at)).toBe('Über der Grenze von 40 wartenden Ereignissen hat lynox 3 Ereignisse nicht aufbewahrt, zuletzt [T].');
 		setLocale('en');
-		expect(notKeptLine({ count: 1, last_at: 'T', limit: 500 }, at)).toBe('Above the limit of 500 waiting events, lynox did not keep 1 event, [T].');
+		expect(notKeptLine({ count: 1, last_at: 'T', limit: 500 }, at)).toBe('Above the limit of 500 waiting events, lynox did not keep 1 event on [T].');
 		expect(notKeptLine({ count: 3, last_at: 'T', limit: 500 }, at)).toBe('Above the limit of 500 waiting events, lynox did not keep 3 events, the last one [T].');
 		expect(t('triggers.webhook.events.empty_besides_not_kept')).toBe('No other events in the last 30 days that failed or did not run.');
 	});
