@@ -8,9 +8,10 @@
  * second profile naming the owner's secret on a host of its choosing took the secret there. A
  * binding says where the value goes, and only a person widens it:
  *
- * - once, at the first boot with this table, every name exactly one kind of destination is named
- *   for is bound to it ({@link migrateVaultNameBindings}); a name two profiles send to different
- *   places stays unbound, since which one the owner meant cannot be told;
+ * - once, at the first start at which the import of API profile files waits on no file and holds no profile it could not store, every
+ *   name exactly one kind of destination is named for is bound to it ({@link migrateVaultNameBindings}); a name two
+ *   profiles send to different places stays unbound, since which one the owner meant cannot be
+ *   told;
  * - after that, only the owner's interactive save of a profile adds to it, after a question that
  *   names the vault name and the new destinations ({@link VaultNameBindings.extend}).
  *
@@ -189,8 +190,6 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
  * Why the boot migration must not bind `name`, or null. The migration binds silently, once, and
  * a binding only shrinks with the profiles that send the name, so it binds only what it can
  * attribute to the owner:
- * - while the import of stored profile files waits on an unreadable file, the profiles it would
- *   import are not in the store yet, so who names a name cannot be counted: nothing is bound;
  * - a name a stored entry the boot could not read names ({@link ApiStore.unreadableHolds}): whose
  *   it is cannot be told, and the profile that names it beside the entry may be the only one read.
  *   An entry that could not be read at all names every name, so then nothing is bound;
@@ -202,8 +201,7 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
  * profile of the owner's sends it, since an unbound name has no destination to go to
  * (`nameMayGo`); a `secret:` reference to it is decided as for any unbound name.
  */
-function migrationHold(apiStore: Pick<ApiStore, 'unreadableHolds' | 'importWaitsOn'>, profiles: readonly ApiProfile[], name: string): string | null {
-  if (apiStore.importWaitsOn().length > 0) return 'the import of stored profile files waits on an unreadable file';
+function migrationHold(apiStore: Pick<ApiStore, 'unreadableHolds'>, profiles: readonly ApiProfile[], name: string): string | null {
   if (apiStore.unreadableHolds(name)) return 'also named by a stored entry that could not be read';
   if (isPresetClientSecretName(name)) {
     for (const p of profiles) {
@@ -248,12 +246,13 @@ export function isContestedName(apiStore: Pick<ApiStore, 'knownProfiles'>, name:
 /**
  * The one-time boot migration: every secret-bearing name whose namers agree on one set of
  * destinations is bound to it; a contested name is left unbound. Runs once per database, and
- * says per name what it counted and what it decided — names only, never a value. A start that could
- * not look for profile files leaves it to a later one, with every name unbound until then.
+ * says per name what it counted and what it decided — names only, never a value. It runs once,
+ * at the first start at which the import of API profile files waits on no file and holds no profile it could not store;
+ * an earlier start leaves it to a later one, with every name unbound until then.
  */
 export function migrateVaultNameBindings(
   bindings: VaultNameBindings,
-  apiStore: Pick<ApiStore, 'knownProfiles' | 'unreadableHolds' | 'importWaitsOn'>,
+  apiStore: Pick<ApiStore, 'knownProfiles' | 'unreadableHolds' | 'importWaitsOn' | 'waitingProfiles'>,
   log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
 ): void {
   if (bindings.migrated()) return;
@@ -261,6 +260,12 @@ export function migrateVaultNameBindings(
   // runs once, and a run now would settle every name over an incomplete set: put off, not recorded.
   if (apiStore.importWaitsOn().some((w) => w.reason === 'undetermined')) {
     log('[lynox:vault-bindings] put off to the next start: lynox could not check at this one whether the API profile directory (apis/) still holds files to import');
+    return;
+  }
+  // The import waits on a file it cannot read, or read profiles it could not write: they are not
+  // stored yet, so who names a name cannot be counted. Put off, not recorded, until a start stores them.
+  if (apiStore.importWaitsOn().length > 0 || apiStore.waitingProfiles().length > 0) {
+    log('[lynox:vault-bindings] put off to the next start: some API profiles from files are not stored yet');
     return;
   }
   const profiles = apiStore.knownProfiles();

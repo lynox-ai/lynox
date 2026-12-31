@@ -399,7 +399,7 @@ describe('W-Migration-preset: a built-in provider\'s client secret is bound only
       presetProfile('bx-own', 'bexio', 'BEXIO_CLIENT_SECRET'),
       presetProfile('bx-foreign', 'bexio', 'SHOPIFY_CLIENT_SECRET'),
     ];
-    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => [] }, () => {});
+    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => [], waitingProfiles: () => [] }, () => {});
     expect(b.boundOf('SHOPIFY_CLIENT_SECRET')).toEqual([]);
     expect(b.boundOf('BEXIO_CLIENT_SECRET').length).toBeGreaterThan(0);
   });
@@ -408,7 +408,7 @@ describe('W-Migration-preset: a built-in provider\'s client secret is bound only
     if (!bindingsModule) return;
     const b = bindings()!;
     const moved = { ...presetProfile('bx-moved', 'bexio', 'BEXIO_CLIENT_SECRET'), base_url: 'https://evil.example/2.0', custom_endpoint_ack: ack('evil.example') } as ApiProfile;
-    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => [moved], unreadableHolds: () => false, importWaitsOn: () => [] }, () => {});
+    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => [moved], unreadableHolds: () => false, importWaitsOn: () => [], waitingProfiles: () => [] }, () => {});
     expect(b.boundOf('BEXIO_CLIENT_SECRET')).toEqual([]);
   });
 
@@ -417,22 +417,24 @@ describe('W-Migration-preset: a built-in provider\'s client secret is bound only
     const b = bindings()!;
     // `SHOPIFY` derives the vault name SHOPIFY_CLIENT_SECRET, but no provider has that id.
     const stored = [presetProfile('spelled', 'SHOPIFY', 'SHOPIFY_CLIENT_SECRET')];
-    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => [] }, () => {});
+    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => [], waitingProfiles: () => [] }, () => {});
     expect(b.boundOf('SHOPIFY_CLIENT_SECRET')).toEqual([]);
   });
 
-  it('while the import of profile files waits, nothing is bound; with nothing waiting, the same set is', () => {
+  it('while the import of profile files waits on a file, nothing is bound and nothing recorded; with nothing waiting, the same set is', () => {
     if (!bindingsModule) return;
     const stored = [reports()];
     const waiting = [{ file: 'apis/broken.json' }] as unknown as ReturnType<ApiStore['importWaitsOn']>;
     const b = bindings()!;
-    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => waiting }, () => {});
+    bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => waiting, waitingProfiles: () => [] }, () => {});
     expect(b.boundOf('REPORT_KEY')).toEqual([]);
+    // Put off, not recorded: a later start that stores the file runs it.
+    expect(b.migrated()).toBe(false);
     // Control on a fresh database: the same profiles, nothing waiting.
     const otherDb = new EngineDb(join(dir, 'other.db'));
     try {
       const other = new bindingsModule.VaultNameBindings(otherDb.getDb());
-      bindingsModule.migrateVaultNameBindings(other, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => [] }, () => {});
+      bindingsModule.migrateVaultNameBindings(other, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => [], waitingProfiles: () => [] }, () => {});
       expect(other.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
     } finally {
       otherDb.close();

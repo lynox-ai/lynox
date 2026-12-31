@@ -173,3 +173,51 @@ describe('a file whose name cannot be stored', () => {
     expect(rowIds()).toEqual([]);
   });
 });
+
+describe('when the import transaction fails, the one-time binding of vault names waits for it', () => {
+  // The profiles the import read are not stored yet: a binding counted without them would settle each
+  // name over the stored rows alone, once.
+  const bearer = (id: string, key: string): ApiProfile => ({ ...open(id), auth: { type: 'bearer', vault_keys: [key] } });
+
+  it('is put off and not recorded, and the next start binds over the rows and the files together', async () => {
+    const { VaultNameBindings, migrateVaultNameBindings } = await import('./vault-name-bindings.js');
+    const dir = apisDir();
+    put(dir, bearer('file', 'FILE_KEY'));
+    const bindings = new VaultNameBindings(engine.getDb());
+    const log: string[] = [];
+    const held = start(dir, failingOnce());
+    expect(held.waitingProfiles().map((p) => p.id)).toEqual(['file']);
+    migrateVaultNameBindings(bindings, held, (line) => { log.push(line); });
+    expect(bindings.migrated()).toBe(false);
+    expect(log).toEqual(['[lynox:vault-bindings] put off to the next start: some API profiles from files are not stored yet']);
+
+    migrateVaultNameBindings(bindings, start(dir), () => {});
+    expect(bindings.migrated()).toBe(true);
+    expect(bindings.boundOf('FILE_KEY')).toEqual(['https://file.example']);
+  });
+
+  it('is put off the same way while the import waits on a file it cannot read, alone or beside a readable one', async () => {
+    const { VaultNameBindings, migrateVaultNameBindings } = await import('./vault-name-bindings.js');
+    const dir = apisDir();
+    writeFileSync(join(dir, 'broken.json'), '{ not json');
+    const bindings = new VaultNameBindings(engine.getDb());
+    const alone = start(dir);
+    expect(alone.importWaitsOn()).toHaveLength(1);
+    expect(alone.waitingProfiles()).toEqual([]);
+    migrateVaultNameBindings(bindings, alone, () => {});
+    expect(bindings.migrated()).toBe(false);
+
+    put(dir, bearer('file', 'FILE_KEY'));
+    const beside = start(dir);
+    expect(beside.waitingProfiles().map((p) => p.id)).toEqual(['file']);
+    migrateVaultNameBindings(bindings, beside, () => {});
+    expect(bindings.migrated()).toBe(false);
+
+    // The owner repairs the file: the next start imports both and binds over them.
+    put(dir, bearer('broken', 'BROKEN_KEY'));
+    migrateVaultNameBindings(bindings, start(dir), () => {});
+    expect(bindings.migrated()).toBe(true);
+    expect(bindings.boundOf('FILE_KEY')).toEqual(['https://file.example']);
+    expect(bindings.boundOf('BROKEN_KEY')).toEqual(['https://broken.example']);
+  });
+});
