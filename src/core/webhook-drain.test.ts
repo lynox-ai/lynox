@@ -625,7 +625,18 @@ describe('the webhook drain', () => {
       expect(pushed()).toHaveLength(1);
     });
 
-    it('tells the deliveries the receiver counted over the cap once, with their number, and the count stays for the page', async () => {
+    it('tells the deliveries the receiver counted over the cap of an otherwise idle trigger once, with their number', async () => {
+      const t = shopTrigger();
+      for (let i = 0; i < 5; i++) ledger.countNotKept(t);
+      await loop.tick();
+      const told = pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON));
+      expect(told).toHaveLength(1);
+      expect(told[0]!.body).toContain(`5 events were not run: ${QUEUE_FULL_REASON}`);
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON))).toHaveLength(1);
+    });
+
+    it('tells the counted deliveries together with stored ones of the same reason, and the count stays for the page', async () => {
       const t = shopTrigger();
       for (let i = 0; i < 5; i++) ledger.countNotKept(t);
       ledger.record({ triggerId: t, dedupKey: 'full-old', headers: {}, state: 'dropped', reason: QUEUE_FULL_REASON });
