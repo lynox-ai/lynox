@@ -5,8 +5,9 @@
  * not cover the *conventions* the two sides agree on out-of-band: the image
  * tags this repo publishes, the `repository_dispatch` payload the control
  * plane listens for, the container port and health path a tenant is wired to,
- * and the admin scope of the routes the control plane calls with the instance
- * admin bearer (the GDPR export, the store-erasure and workspace-status polls).
+ * and the admin scope of the routes the control plane polls or proxies by a
+ * pinned path with the instance admin bearer (among them the GDPR export, the
+ * store-erasure and workspace-status polls).
  * Those live here, deliberately outside the contract module — vendoring a
  * convention would couple the repos exactly where they are meant to stay
  * decoupled.
