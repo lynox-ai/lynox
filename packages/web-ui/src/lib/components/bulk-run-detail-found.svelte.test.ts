@@ -109,6 +109,46 @@ describe('a target the write found already holding its planned value', () => {
 		expect(inCell(cell!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
 	});
 
+	it('says a found entry to delete was removed already and shows no field under it, while a found update keeps its "(leer)"', async () => {
+		run = makeRun({ total: 2, changes: { update: 1, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [
+			targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true }),
+			targetAt(1, fields('Alt', ''), { found: true }),
+		];
+		await render();
+		const [gone, emptied] = cells();
+		expect(inCell(gone!, 'bulk-target-found')?.textContent).toBe(t('bulk.target.found_delete'));
+		expect(inCell(gone!, 'bulk-found-value')).toBeNull();
+		expect(inCell(gone!, 'bulk-field-name')).toBeNull();
+		expect(gone!.textContent).not.toContain(t('bulk.preview.empty_value'));
+		expect(inCell(emptied!, 'bulk-target-found')?.textContent).toBe(t('bulk.target.found'));
+		expect(inCell(emptied!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
+	});
+
+	it('keeps the shop link of a found entry to delete: it opens the product, which a delete leaves in place', async () => {
+		run = makeRun({ total: 1, changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true })];
+		await render();
+		const name = cells()[0]?.previousElementSibling as HTMLElement;
+		expect(name.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href')).toBe('https://demo.myshopify.com/admin/products/0');
+	});
+
+	it('says in the undo offer of a run with an entry to delete that found targets were already as planned', async () => {
+		run = makeRun({ total: 2, foundAsPlanned: 1, changes: { update: 1, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [targetAt(0, fields(null, 'X'), { written: true }), targetAt(1, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true })];
+		await render();
+		expect(target.querySelector('[data-testid="bulk-undo-explain"]')?.textContent).toContain('1\u00a0Ziel war schon im geplanten Stand und bleibt, wie es ist.');
+	});
+
+	it('words a found entry to delete in English too', async () => {
+		setLocale('en');
+		targets = [targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete', found: true })];
+		await render();
+		const [cell] = cells();
+		expect(inCell(cell!, 'bulk-target-found')?.textContent).toBe('Already removed. lynox deleted nothing here.');
+		expect(cell!.textContent).not.toContain('(empty)');
+	});
+
 	it('lists no markup change on a found target, and does on a written one', async () => {
 		const link = { kind: 'element' as const, namespace: 'html', element: 'a', attributes: [['href', 'https://x.example/']] as [string, string][], text: null, inTemplate: false };
 		const markup = [{ field: 'body_html', added: [link], removed: [], addsOutsideAllowlist: true }];

@@ -2255,7 +2255,7 @@ export function bulkListLabel(run: Pick<BulkRun, 'kind' | 'total'>, i18n: BulkI1
  *  whether the change arrived, or only those. The open ones are named apart from the written ones
  *  (the head's count), because the undo reads them first and resets only where the run's value is.
  *  Targets the write found already holding their value follow in a sentence of their own: they stay. */
-export function bulkUndoExplainText(run: Pick<BulkRunDetailData, 'undoableParts' | 'foundAsPlanned'>, i18n: BulkI18n): string {
+export function bulkUndoExplainText(run: Pick<BulkRunDetailData, 'undoableParts' | 'foundAsPlanned'> & { changes?: Pick<BulkRunDetailData['changes'], 'delete'> }, i18n: BulkI18n): string {
 	const open = run.undoableParts?.open ?? 0;
 	let text: string;
 	if (open === 0) text = i18n.t('bulk.undo.explain');
@@ -2268,7 +2268,10 @@ export function bulkUndoExplainText(run: Pick<BulkRunDetailData, 'undoableParts'
 	// said here, before the owner prepares it, as the approval's count leaves it out.
 	const found = run.foundAsPlanned ?? 0;
 	if (found <= 0) return text;
-	return `${text} ${i18n.tf(found === 1 ? 'bulk.undo.explain_found_one' : 'bulk.undo.explain_found', { n: String(found) })}`;
+	// An entry to delete that was gone already holds no value, so "held the planned value" is wrong
+	// for it. A run with a delete in it says "already as planned", which holds for every found target.
+	const key = (run.changes?.delete ?? 0) > 0 ? 'bulk.undo.explain_found_as_planned' : 'bulk.undo.explain_found';
+	return `${text} ${i18n.tf(found === 1 ? `${key}_one` : key, { n: String(found) })}`;
 }
 
 /** The undo approval's count sentence. `n` is every target the undo gives a value back; of those,

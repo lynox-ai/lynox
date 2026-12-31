@@ -1543,6 +1543,16 @@ describe('going on from a run that halted', () => {
 		expect(ex(undefined, 0, EN)).toBe(EN.t('bulk.undo.explain'));
 	});
 
+	it('says found targets were already as planned in a run with an entry to delete, not that they held the planned value', () => {
+		const ex = (found: number, deletes: number, i: BulkI18n) => bulkUndoExplainText({ undoableParts: { written: 4, open: 0 }, foundAsPlanned: found, changes: { delete: deletes } }, i);
+		expect(ex(2, 1, DE)).toBe(`${DE.t('bulk.undo.explain')} 2\u00a0Ziele waren schon im geplanten Stand und bleiben, wie sie sind.`);
+		expect(ex(1, 1, DE)).toBe(`${DE.t('bulk.undo.explain')} 1\u00a0Ziel war schon im geplanten Stand und bleibt, wie es ist.`);
+		expect(ex(3, 2, EN)).toBe(`${EN.t('bulk.undo.explain')} 3\u00a0targets were already as planned and stay as they are.`);
+		expect(ex(1, 1, EN)).toBe(`${EN.t('bulk.undo.explain')} 1\u00a0target was already as planned and stays as it is.`);
+		// No entry to delete in the run: the sentence as before.
+		expect(ex(2, 0, DE)).toBe(`${DE.t('bulk.undo.explain')} 2\u00a0Ziele hatten den geplanten Wert schon und bleiben, wie sie sind.`);
+	});
+
 	it('names targets of which it is open whether the change arrived apart from the written ones, in the undo offer', () => {
 		const ex = (written: number, open: number | null, i: BulkI18n) => bulkUndoExplainText(open === null ? {} : { undoableParts: { written, open } }, i);
 		// Only written targets, or an engine without the parts: the sentence as before.

@@ -1912,9 +1912,9 @@
 										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5{target.deselected ? ' [&>*:not([data-row-way])]:opacity-60' : ''}" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
 											{#if target.found !== true && (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="{translated ? '' : 'sm:hidden '}text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
-											<!-- Found already holding its planned value, the target was not written: its row says so and shows the value it holds, not a change lynox did not make. -->
-											{#if target.found === true}<div class="text-xs text-text-subtle" data-testid="bulk-target-found">{t('bulk.target.found')}</div>{/if}
-											{#if target.diff.kind === 'fields'}
+											<!-- Found already holding its planned value, the target was not written: its row says so and shows the value it holds, not a change lynox did not make. An entry to delete that was gone already is said to be removed, with no field under it: it holds no value, not an empty one. -->
+											{#if target.found === true}<div class="text-xs text-text-subtle" data-testid="bulk-target-found">{t(target.change === 'delete' ? 'bulk.target.found_delete' : 'bulk.target.found')}</div>{/if}
+											{#if target.diff.kind === 'fields' && !(target.found === true && target.change === 'delete')}
 												{#each target.diff.fields as f (f.field)}
 													<!-- A long value without spaces (HTML, a URL) breaks inside the cell instead of running past it. -->
 													<div class="[overflow-wrap:anywhere]">
