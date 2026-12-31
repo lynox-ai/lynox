@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { messageLanguage } from './message-language.js';
+import { messageLanguage, messageReading } from './message-language.js';
 
 describe('messageLanguage', () => {
   it('reads English messages as English, also with German names and places in them', () => {
@@ -93,5 +93,28 @@ describe('messageLanguage', () => {
   it('counts words spelled alike in both languages for neither side', () => {
     // "in", "an", "will", "am", "also", "so", "was", "die", "es", "da": none of them may decide.
     expect(messageLanguage('in an will am also so was die es da')).toBeNull();
+  });
+});
+
+describe('messageReading', () => {
+  it('tells a message in a third language from one too short to tell', () => {
+    expect(messageReading('Ciao, puoi preparare un\'offerta per la ditta Rossi entro venerdì?')).toBe('other');
+    expect(messageReading('Bonjour, pouvez-vous préparer une offre pour la société Dupont ?')).toBe('other');
+    expect(messageReading('ok, mach')).toBeNull();
+    expect(messageReading('Erledigt.')).toBeNull();
+    expect(messageReading('Done.')).toBeNull();
+  });
+
+  it('reads German and English as messageLanguage does, and is null wherever it is', () => {
+    const cases = [
+      'Schreib mir bitte eine kurze Offerte für die Keller AG über 20 Stunden Beratung.',
+      'Please draft a short quote for Nordglas GmbH for 20 hours of consulting.',
+      'Ciao, puoi preparare un\'offerta per la ditta Rossi entro venerdì?',
+      'ok',
+    ];
+    for (const m of cases) {
+      const reading = messageReading(m);
+      expect(reading === 'other' ? null : reading).toBe(messageLanguage(m));
+    }
   });
 });

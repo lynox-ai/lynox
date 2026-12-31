@@ -87,6 +87,17 @@ function count(text: string): Count {
 }
 
 export function messageLanguage(text: string): MessageLanguage | null {
+  const reading = messageReading(text);
+  return reading === 'other' ? null : reading;
+}
+
+/**
+ * {@link messageLanguage}, with its `null` split in two: `'other'` where the words are of another
+ * language the product offers (French, Italian, …), `null` where they do not settle it (too short,
+ * or mixed between German and English). A caller that falls back to the instance's set language
+ * does so only on `null`: a message in a third language is in that language, not in the set one.
+ */
+export function messageReading(text: string): MessageLanguage | 'other' | null {
   // Cut at a word's end, so a part of a word ("de" of "der") does not count as a word. A code
   // block or a quote the cut leaves open is removed up to the end, as it would be if it closed.
   const cut = text.length > MAX_CHARS;
@@ -99,7 +110,7 @@ export function messageLanguage(text: string): MessageLanguage | null {
     .replace(/\be-mail/gi, ' ')
     .replace(cut ? /[„“"«»][^„“"«»\n]*(?:[“"«»]|$)/g : /[„“"«»][^„“"«»\n]*[“"«»]/g, ' ');
   const all = count(plain);
-  if (all.other >= OTHER_WORDS) return null;
+  if (all.other >= OTHER_WORDS) return 'other';
   const language: MessageLanguage | null = all.de >= MIN_WORDS && all.de > 2 * all.en ? 'de'
     : all.en >= MIN_WORDS && all.en > 2 * all.de ? 'en'
     : null;

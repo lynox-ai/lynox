@@ -99,6 +99,8 @@ const CHIPS = [
 const USAGE = { input_tokens: 700, output_tokens: 150, cache_creation_input_tokens: null, cache_read_input_tokens: null };
 /** An answer in a language the message reader does not tell (`messageLanguage` → null). */
 const UNDECIDED_ANSWER = 'Bonjour, voici les trois tâches en retard. Laquelle voulez-vous traiter ?';
+/** An answer too short for the message reader to tell (`messageReading` → null, not `'other'`). */
+const SHORT_ANSWER = 'Erledigt.';
 const ANSWER = 'Es gibt 3 überfällige Aufgaben. Soll ich die Budget-E-Mail vorbereiten oder die SKU-Bereinigung priorisieren?';
 
 /**
@@ -269,17 +271,29 @@ describe('follow-up recovery — the call it makes', () => {
     expect(FOLLOW_UP_FALLBACK_SYSTEM).toContain('- Write labels in the SAME language as the answer.\n');
   });
 
-  it('names the language set on the instance where neither the message nor the answer tells', async () => {
+  it('names the language set on the instance where the answer is too short to tell', async () => {
     const { agent, inner, reply } = makeAgent({ language: 'de' });
     inner.tools = [suggestFollowUpsTool, bulkPlanTool];
     // The session names no language for the turn where one is set.
     agent.writtenIn = null;
-    await recover(inner, UNDECIDED_ANSWER);
+    await recover(inner, SHORT_ANSWER);
     const body = reply.mock.calls[0]![0] as Record<string, unknown>;
     expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
       '- Write labels in the SAME language as the answer.\n',
       '- The user has set German as their language. Write labels and tasks in German.\n',
     ));
+  });
+
+  it('keeps the general wording under an answer in a third language, set language or not', async () => {
+    // An Italian answer on a German instance: the chips belong in Italian, which "the SAME language
+    // as the answer" asks for; the set language would make them German.
+    for (const language of ['de', undefined]) {
+      const { agent, inner, reply } = makeAgent(language === undefined ? {} : { language });
+      inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+      agent.writtenIn = null;
+      await recover(inner, 'Ci sono tre attività in ritardo. Vuoi che prepari prima la mail per il budget?');
+      expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
+    }
   });
 
   it('follows the answer over the set language: an English answer on a German instance gets English chips', async () => {
@@ -306,7 +320,7 @@ describe('follow-up recovery — the call it makes', () => {
     const { agent, inner, reply } = makeAgent({ language: 'FR' });
     inner.tools = [suggestFollowUpsTool, bulkPlanTool];
     agent.writtenIn = null;
-    await recover(inner, UNDECIDED_ANSWER);
+    await recover(inner, SHORT_ANSWER);
     expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system'])
       .toContain('- The user has set French as their language. Write labels and tasks in French.\n');
   });

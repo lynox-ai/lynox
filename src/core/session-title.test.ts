@@ -40,6 +40,11 @@ describe('llmTitlePrompt', () => {
     expect(llmTitlePrompt('ok, mach', 'EN')).toContain('Write it in English, in Title Case. ');
   });
 
+  it('keeps the general sentence for a first message in a third language, set language or not', () => {
+    expect(llmTitlePrompt('Bonjour, pouvez-vous préparer une offre pour la société Dupont ?', 'de')).toBe(LLM_TITLE_PROMPT);
+    expect(llmTitlePrompt('Ciao, puoi preparare un\'offerta per la ditta Rossi entro venerdì?', 'en')).toBe(LLM_TITLE_PROMPT);
+  });
+
   it('follows the words over the set language: the chat model answers in the user\'s language', () => {
     const en = 'Please draft a short quote for Nordglas GmbH for 20 hours of consulting.';
     expect(llmTitlePrompt(en, 'de')).toBe(llmTitlePrompt(en));
