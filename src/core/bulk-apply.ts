@@ -415,6 +415,17 @@ async function applyRunEffect(
       haltReason: BULK_HALT_REASONS.markupRuleChanged, pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
     };
   }
+  // A translation's text the price rule now refuses, in a run previewed before that rule: halted
+  // before its writer is built as the markup rule's change is, with its own cause (`priceRuleChanged`).
+  if (apply !== null && apply.priceRuleChanged === true) {
+    if (ledger.halt(runId, BULK_HALT_REASONS.priceRuleChanged, lease) === 'lease') return displaced();
+    const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
+    return {
+      status: 'refused',
+      summary: summarize(ledger, runId, say.priceRuleChanged(nothingYet), say),
+      haltReason: BULK_HALT_REASONS.priceRuleChanged, pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.priceRuleChanged), say),
+    };
+  }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
   // before its writer is built, on the first call and on every resume. An undo of a run that was not
   // itself an undo restores what that run found and is not held back; an undo of an undo writes the
