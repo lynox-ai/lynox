@@ -29,6 +29,24 @@ describe('trySaveArtifact', () => {
 		await expect(trySaveArtifact(opts)).resolves.toEqual({ artifact: null, refusal: 'placeholder' });
 	});
 
+	it('names the refusal of a data card from a chat that read through a store connection', async () => {
+		const { trySaveArtifact } = await import('./artifacts.svelte.js');
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(409, { error: 'Nothing was saved.', code: 'artifact_stamp_type' })));
+		await expect(trySaveArtifact(opts)).resolves.toEqual({ artifact: null, refusal: 'stamp_type' });
+	});
+
+	it('names nothing for another refusal of such a chat, or that code with another status', async () => {
+		const { trySaveArtifact } = await import('./artifacts.svelte.js');
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(409, { error: 'Nothing was saved.', code: 'artifact_stamp_no_isolation' })));
+		await expect(trySaveArtifact(opts)).resolves.toEqual({ artifact: null, refusal: null });
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(409, { error: 'Not saved: this chat read data through a store connection.' })));
+		await expect(trySaveArtifact(opts)).resolves.toEqual({ artifact: null, refusal: null });
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(422, { error: 'Nothing was saved.', code: 'artifact_stamp_type' })));
+		await expect(trySaveArtifact(opts)).resolves.toEqual({ artifact: null, refusal: null });
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(409, { error: 'Nothing was saved.', code: 'artifact_placeholder' })));
+		await expect(trySaveArtifact(opts)).resolves.toEqual({ artifact: null, refusal: null });
+	});
+
 	it('names nothing for any other failure', async () => {
 		const { trySaveArtifact } = await import('./artifacts.svelte.js');
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(422, { error: 'Nothing was saved.' })));
@@ -58,5 +76,19 @@ describe('saveFailureText', () => {
 		expect(saveFailureText({ refusal: 'placeholder' }, 'fallback')).toBe(t('artifacts.placeholder_refused'));
 		expect(t('artifacts.placeholder_refused')).not.toBe('artifacts.placeholder_refused');
 		expect(saveFailureText({ refusal: null }, 'fallback')).toBe('fallback');
+	});
+
+	it('says why a data card from a store chat does not open, and where the data can be copied, in German and English', async () => {
+		const { saveFailureText } = await import('./artifacts.svelte.js');
+		const { setLocale, getLocale } = await import('../i18n.svelte.js');
+		const before = getLocale();
+		try {
+			setLocale('de');
+			expect(saveFailureText({ refusal: 'stamp_type' }, 'fallback')).toBe('Dieser Chat hat über eine Shop-Verbindung gelesen. Darum öffnet lynox Daten daraus nicht als eigenes Dokument. Du kannst sie auf der Karte kopieren.');
+			setLocale('en');
+			expect(saveFailureText({ refusal: 'stamp_type' }, 'fallback')).toBe('This chat read through a store connection, so lynox does not open data from it as a document of its own. You can copy them from the card.');
+		} finally {
+			setLocale(before);
+		}
 	});
 });

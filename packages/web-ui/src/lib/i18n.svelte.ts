@@ -45,6 +45,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'artifacts.back_to_chat': { de: 'Zurück zum Chat', en: 'Back to chat' },
 	'artifacts.saved': { de: 'Artifact gespeichert', en: 'Artifact saved' },
 	'artifacts.placeholder_refused': { de: 'Das ist nur ein Platzhalter des Assistenten, kein Dokument. Es wurde nichts gespeichert.', en: 'This is only the assistant’s placeholder, not a document. Nothing was saved.' },
+	'artifacts.stamp_type_refused': { de: 'Dieser Chat hat über eine Shop-Verbindung gelesen. Darum öffnet lynox Daten daraus nicht als eigenes Dokument. Du kannst sie auf der Karte kopieren.', en: 'This chat read through a store connection, so lynox does not open data from it as a document of its own. You can copy them from the card.' },
 	'artifacts.saved_chip': { de: 'In Artefakten gespeichert', en: 'Saved to artifacts' },
 	'artifacts.lost_badge': { de: 'Inhalt fehlt', en: 'Content missing' },
 	'artifacts.lost_title': { de: 'Der Inhalt dieses Dokuments ging beim Speichern verloren', en: 'This document’s content was lost when it was saved' },

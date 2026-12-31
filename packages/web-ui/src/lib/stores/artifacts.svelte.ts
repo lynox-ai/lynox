@@ -71,8 +71,10 @@ export interface SaveArtifactOpts {
 }
 
 /** Why the server refused a save, where it named a reason the UI can say in the person's
- *  language: `placeholder` is content that is only the assistant's placeholder, not a document. */
-export type SaveArtifactRefusal = 'placeholder';
+ *  language: `placeholder` is content that is only the assistant's placeholder, not a document;
+ *  `stamp_type` is a save from a chat that read through a store connection of a type other than
+ *  markdown or mermaid (a data card), which such a chat keeps on the card. */
+export type SaveArtifactRefusal = 'placeholder' | 'stamp_type';
 
 /** A save that did not happen carries `refusal` for a refusal the UI can name, and `null` for
  *  every other failure. */
@@ -95,6 +97,10 @@ export async function trySaveArtifact(opts: SaveArtifactOpts): Promise<SaveArtif
 			const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
 			if (body?.code === 'artifact_placeholder') return { artifact: null, refusal: 'placeholder' };
 		}
+		if (res.status === 409) {
+			const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+			if (body?.code === 'artifact_stamp_type') return { artifact: null, refusal: 'stamp_type' };
+		}
 	} catch {
 		// non-critical
 	}
@@ -103,7 +109,9 @@ export async function trySaveArtifact(opts: SaveArtifactOpts): Promise<SaveArtif
 
 /** The text for a save that did not happen: the refusal's own, or `fallback`. */
 export function saveFailureText(result: { refusal: SaveArtifactRefusal | null }, fallback: string): string {
-	return result.refusal === 'placeholder' ? t('artifacts.placeholder_refused') : fallback;
+	if (result.refusal === 'placeholder') return t('artifacts.placeholder_refused');
+	if (result.refusal === 'stamp_type') return t('artifacts.stamp_type_refused');
+	return fallback;
 }
 
 /** The saved artifact, or `null` for any save that did not happen. */
