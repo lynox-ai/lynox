@@ -1554,9 +1554,11 @@
 {#snippet targetLanguage(language: string | null)}
 	{language !== null ? ' ' : ''}{#if language !== null}<span class="whitespace-nowrap text-text-subtle" data-testid="bulk-target-language">·&nbsp;{language}</span>{/if}
 {/snippet}
-{#snippet targetName(target: { key: string; title?: string | undefined; titleShared?: true | undefined; handle?: string | undefined; image?: BulkTargetImage | undefined })}
+{#snippet targetName(target: { key: string; title?: string | undefined; titleShared?: true | undefined; handle?: string | undefined; image?: BulkTargetImage | undefined; found?: boolean | undefined; change?: string | undefined })}
 	{@const name = bulkTargetName(run?.targetSystem ?? '', target)}
 	{@const language = name.locale !== undefined ? bulkLanguageName(name.locale, getLocale()) : null}
+	<!-- An entry to delete that was gone already at the write is linked to nothing: the link would open what is no longer there. -->
+	{@const gone = target.found === true && target.change === 'delete'}
 	{@const wooId = name.adminUrl === null ? bulkWooProductId(run?.targetSystem ?? '', target.key) : null}
 	{@const wooVariation = name.adminUrl === null ? bulkWooVariationIds(run?.targetSystem ?? '', target.key) : null}
 	<!-- A WooCommerce product without a slug is told apart by the id its next line shows already. -->
@@ -1570,7 +1572,7 @@
 		{:else}
 			<span class="block text-sm" data-testid="bulk-target-image-name">{bulkImageName(undefined, target.image, i18n)}</span>
 		{/if}
-		{#if name.adminUrl !== null}<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>{/if}
+		{#if name.adminUrl !== null && !gone}<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>{/if}
 	{:else if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title, second)}
 		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
@@ -1594,7 +1596,9 @@
 		<code dir="ltr" class="inline-block max-w-full text-xs {BULK_NAME_FIT} [unicode-bidi:isolate-override]" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
 	{:else if target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title, second, language)}
-		<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>
+		{#if !gone}<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>{/if}
+	{:else if gone}
+		<span class="text-sm" data-testid="bulk-target-gone">{tf('bulk.target.product', { n: name.number ?? '' })}</span>{@render targetLanguage(language)}
 	{:else}
 		<a class="text-sm underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{tf('bulk.target.product', { n: name.number ?? '' })}<span aria-hidden="true"> ↗</span></a>{@render targetLanguage(language)}
 	{/if}
