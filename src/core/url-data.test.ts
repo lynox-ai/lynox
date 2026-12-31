@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ADDRESS_PART_MAX_CHARS, addressCarriesData, headersCarryData, shownAddress, shownHeaders } from './url-data.js';
+import { ADDRESS_PART_MAX_CHARS, addressCarriesData, bodyCarriesData, headersCarryData, shownAddress, shownBody, shownHeaders } from './url-data.js';
 import { maskSecretPatterns } from './secret-store.js';
 
 // A 71-character run, as base64 of real data looks.
@@ -80,6 +80,73 @@ describe('shownAddress', () => {
 
   it('an address that does not parse shows nothing', () => {
     expect(shownAddress('not a url', mask, 'en')).toBeNull();
+  });
+});
+
+describe('bodyCarriesData', () => {
+  const search = (value: string): string => JSON.stringify([{ field: 'name_1', value, criteria: 'like' }]);
+
+  it('flags a body past the bound as a whole, and not one at it', () => {
+    const at = JSON.stringify({ q: 'a'.repeat(ADDRESS_PART_MAX_CHARS - 8) });
+    expect(at.length).toBe(ADDRESS_PART_MAX_CHARS);
+    expect(bodyCarriesData(at)).toBeNull();
+    expect(bodyCarriesData(JSON.stringify({ q: 'a'.repeat(ADDRESS_PART_MAX_CHARS - 7) }))).toBe('long');
+  });
+
+  it('flags an encoded run in a value as sent', () => {
+    expect(bodyCarriesData(search(RUN))).toBe('encoded');
+  });
+
+  it('flags an encoded run that escapes split in the body as sent, in the value JSON reads', () => {
+    const escaped = [...RUN].map((c, i) => (i % 10 === 5 ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c)).join('');
+    const body = `{"q":"${escaped}"}`;
+    expect(/[A-Za-z0-9+/=]{64,}/.test(body)).toBe(false);
+    expect(bodyCarriesData(body)).toBe('encoded');
+  });
+
+  it('flags a run as sent that the escape before it lengthens, though JSON reads it shorter', () => {
+    // As sent, the "n" of the escape starts the run: 65 characters, with a lower-case letter.
+    // As JSON reads it, a line break stands before 64 characters with no lower-case letter.
+    const body = `{"q":"\\n${'A1'.repeat(32)}"}`;
+    expect(JSON.parse(body)).toEqual({ q: `\n${'A1'.repeat(32)}` });
+    expect(/[a-z]/.test((JSON.parse(body) as { q: string }).q)).toBe(false);
+    expect(bodyCarriesData(body)).toBe('encoded');
+  });
+
+  it('reads keys and nested values as JSON reads them', () => {
+    const key = `{"${[...RUN].map((c, i) => (i % 10 === 5 ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c)).join('')}":1}`;
+    expect(bodyCarriesData(key)).toBe('encoded');
+    const deep = `{"a":[{"b":["${[...RUN].map((c, i) => (i % 10 === 5 ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c)).join('')}"]}]}`;
+    expect(bodyCarriesData(deep)).toBe('encoded');
+  });
+
+  it('counts a body that does not read as JSON as carrying data', () => {
+    expect(bodyCarriesData('name_1=Muster')).toBe('encoded');
+    expect(bodyCarriesData('')).toBe('encoded');
+  });
+
+  it('CONTROL: a search for names, numbers and dates carries nothing', () => {
+    expect(bodyCarriesData(search('Muster AG'))).toBeNull();
+    expect(bodyCarriesData(JSON.stringify([{ field: 'updated_at', value: '2026-12-01 00:00:00', criteria: '>' }, { field: 'id', value: 4711, criteria: '=' }]))).toBeNull();
+  });
+});
+
+describe('shownBody', () => {
+  const mask = (text: string): string => maskSecretPatterns(text);
+
+  it('cuts a long value to its start and its length, and masks a credential', () => {
+    const token = `ghp_${'A1b2C3d4E5'.repeat(2)}`;
+    const shown = shownBody(JSON.stringify({ q: RUN, t: token }), mask, 'en');
+    expect(shown.startsWith(`{"q":"${RUN.slice(0, 12)}…(${String(RUN.length)} characters)","t":"***`)).toBe(true);
+    expect(shown).not.toContain(token);
+    expect(shownBody(JSON.stringify({ q: RUN }), mask, 'de')).toBe(`{"q":"${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)"}`);
+  });
+
+  it('shows at most the cap and then the length as sent', () => {
+    const body = JSON.stringify(Array.from({ length: 30 }, (_, i) => ({ v: `Muster ${String(i)}` })));
+    const shown = shownBody(body, mask, 'en');
+    expect(shown.endsWith(`…(${String(body.length)} characters)`)).toBe(true);
+    expect(shown.length).toBeLessThan(body.length);
   });
 });
 

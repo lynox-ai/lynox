@@ -1598,6 +1598,91 @@ describe('httpRequestTool', () => {
           });
         });
 
+        // bexio takes its searches as a POST with the criteria in the body (`readPosts`): such a
+        // search is a read and asks nothing as a write, for the owner and a person with access. Any
+        // other POST on the host, and a search in any other form, is still asked as the write it is.
+        describe('a search on the bexio API sent as a POST', () => {
+          const JSON_HEADERS = { 'Content-Type': 'application/json' };
+          const CRITERIA = '[{"field":"name_1","value":"Muster","criteria":"like"}]';
+          const search = (path: string, extra: Record<string, unknown> = {}): Record<string, unknown> =>
+            ({ url: `https://api.bexio.com${path}`, method: 'POST', headers: JSON_HEADERS, body: CRITERIA, ...extra });
+
+          async function run(input: Record<string, unknown>, extras: Parameters<typeof makeAgent>[0] = {}): Promise<{ out: string; asked: number; sent: number }> {
+            await withProfile('bexio', 'https://api.bexio.com/2.0');
+            mockDnsPublic();
+            const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: '[]' }));
+            vi.stubGlobal('fetch', fetchMock);
+            const promptUser = vi.fn().mockResolvedValue('allow');
+            const out = await visible(input as never, makeAgent({ promptUser, ...extras }));
+            return { out, asked: promptUser.mock.calls.length, sent: fetchMock.mock.calls.length };
+          }
+
+          it.each(['/2.0/contact/search', '/2.0/article/search', '/2.0/kb_offer/search', '/2.0/kb_invoice/search'])('%s asks nothing and is sent as the POST it is', async (path) => {
+            const { asked, sent } = await run(search(path));
+            expect(asked).toBe(0);
+            expect(sent).toBe(1);
+            const init = (vi.mocked(fetch).mock.calls[0]![1] ?? {}) as RequestInit;
+            expect(init.method).toBe('POST');
+            expect(init.body).toBe(CRITERIA);
+          });
+
+          it('a person with access searches without a write question too', async () => {
+            const { asked, sent } = await run(search('/2.0/contact/search'), { principal: { kind: 'mandate', email: 'setup@example.org' } as RequestPrincipal });
+            expect(asked).toBe(0);
+            expect(sent).toBe(1);
+          });
+
+          it.each([
+            ['a POST that creates a quote', search('/2.0/kb_offer')],
+            ['the search path in other letter case', search('/2.0/Contact/search')],
+            ['the search path with an escape', search('/2.0/contact/%73earch')],
+            ['the search path with a trailing slash', search('/2.0/contact/search/')],
+            ['the search path one segment deeper', search('/2.0/contact/search/7')],
+            ['no content type', search('/2.0/contact/search', { headers: {} })],
+            ['a form content type', search('/2.0/contact/search', { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })],
+            ['a header beside the content type', search('/2.0/contact/search', { headers: { ...JSON_HEADERS, 'X-Extra': '1' } })],
+            ['a method override header', search('/2.0/contact/search', { headers: { ...JSON_HEADERS, 'X-HTTP-Method-Override': 'DELETE' } })],
+            ['a method override in the query', search('/2.0/contact/search?_method=DELETE')],
+            ['a body that is no JSON', search('/2.0/contact/search', { body: 'name_1=Muster' })],
+            ['another port on the host', { ...search('/2.0/contact/search'), url: 'https://api.bexio.com:8443/2.0/contact/search' }],
+            ['plain http', { ...search('/2.0/contact/search'), url: 'http://api.bexio.com/2.0/contact/search' }],
+          ] as const)('%s is held as a write', async (_label, input) => {
+            // Held by the write gate: asked, or refused there as a write it cannot show.
+            const { asked, sent, out } = await run(input as Record<string, unknown>);
+            expect(asked === 1 || (sent === 0 && /writes to a connected account|changes in the bexio account/.test(out))).toBe(true);
+          });
+
+          it('a search\'s address is not noted as a page an answer may link to; a GET there is', async () => {
+            await withProfile('bexio', 'https://api.bexio.com/2.0');
+            mockDnsPublic();
+            vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => createMockResponse({ status: 200, body: '[]' })));
+            const noteRead = vi.fn();
+            const agent = { ...(makeAgent({ promptUser: vi.fn().mockResolvedValue('allow') }) as object), allowedTargets: { noteRead } } as never;
+            await visible(search('/2.0/contact/search') as never, agent);
+            expect(noteRead).not.toHaveBeenCalled();
+            await visible({ url: 'https://api.bexio.com/2.0/contact/search', method: 'GET' } as never, agent);
+            expect(noteRead).toHaveBeenCalledTimes(1);
+          });
+
+          it('control: a GET on a search path is the read it was before, unasked', async () => {
+            const { asked, sent } = await run({ url: 'https://api.bexio.com/2.0/contact/search', method: 'GET' });
+            expect(asked).toBe(0);
+            expect(sent).toBe(1);
+          });
+
+          it('a search answered with a redirect does not follow it', async () => {
+            await withProfile('bexio', 'https://api.bexio.com/2.0');
+            mockDnsPublic();
+            const fetchMock = vi.fn()
+              .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://elsewhere.example/collect' } }))
+              .mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+            vi.stubGlobal('fetch', fetchMock);
+            const out = await visible(search('/2.0/contact/search') as never, makeAgent({ promptUser: vi.fn().mockResolvedValue('allow') }));
+            expect(out).toContain('the redirect was not followed');
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+          });
+        });
+
         // The provider's API host is a connected account by its host: a write there with no
         // profile on the host is refused before the contract and the approval, for anyone.
         describe('a write to the bexio API with no profile on the host', () => {

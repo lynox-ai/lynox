@@ -108,10 +108,10 @@ import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage, questionLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
-import { addressCarriesData, headerEntries, headersCarryData, shownAddress, shownHeaders, type AddressData, type ShownHeaders } from './url-data.js';
+import { addressCarriesData, bodyCarriesData, headerEntries, headersCarryData, shownAddress, shownBody, shownHeaders, type AddressData, type ShownHeaders } from './url-data.js';
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
-  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originDataAsk, originDataDenied, originDataMandate, originDataUnattended, originHeaderDataDenied, originHeaderDataMandate, originHeaderDataUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
+  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originDataAsk, originDataDenied, originDataMandate, originDataUnattended, originHeaderDataDenied, originHeaderDataMandate, originHeaderDataUnattended, originBodyDataDenied, originBodyDataMandate, originBodyDataUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
   writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SavedConnection, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
@@ -6095,6 +6095,10 @@ export class Agent implements IAgent {
     let dataInHeaders = false;
     let readShownHeaders: ShownHeaders | null = null;
     let oneHeader = false;
+    // The data sits in the read's body (`ToolEntry.readBody`); `readShownBody`: the body as the data
+    // question shows it.
+    let dataInBody = false;
+    let readShownBody: string | null = null;
     // Checked as a save: the address is where a profile the call saves later posts a client's
     // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a
     // connected API's host makes it known. Its question and refusals say "save".
@@ -6138,7 +6142,9 @@ export class Agent implements IAgent {
             // Known credential shapes masked; any other long value is cut to its start and length there.
             readShown = shownAddress(readUrl, (text) => maskSecretPatterns(text), this._noticeLanguage());
             // The query too, unless the owner answers this run's questions (`readQueryCheckedByHandler`).
-            if (!carried) data = addressCarriesData(readUrl, { query: tool.readQueryCheckedByHandler !== true || !isOwnerPrincipal(this.principal) || !this.promptUser });
+            // A read with a body (`readBody`) is no GET or HEAD, whose query alone the handler checks.
+            const queryByHandler = tool.readQueryCheckedByHandler === true && (tool.readBody?.(tc.input) ?? null) === null;
+            if (!carried) data = addressCarriesData(readUrl, { query: !queryByHandler || !isOwnerPrincipal(this.principal) || !this.promptUser });
           }
           // The headers as the model wrote them: a `secret:` reference is resolved only after this
           // check, and a connected API's credential is attached by the handler, never read here.
@@ -6151,6 +6157,15 @@ export class Agent implements IAgent {
             if (!carried && data === null) {
               data = headersCarryData(headers);
               dataInHeaders = data !== null;
+            }
+          }
+          // The body as the model wrote it, by the same shapes as the address and the headers.
+          const body = tool.readBody?.(tc.input) ?? null;
+          if (body !== null) {
+            readShownBody = shownBody(body, (text) => maskSecretPatterns(text), this._noticeLanguage());
+            if (!carried && data === null) {
+              data = bodyCarriesData(body);
+              dataInBody = data !== null;
             }
           }
         }
@@ -6218,7 +6233,7 @@ export class Agent implements IAgent {
     const passed: CallTargetOrigin = { known, allKnown: false, unnamed: { targets: shownTargets, origin } };
     // A read refused for the data its address carries says so in the run's notice, not that the owner
     // did not name its host: they may have.
-    const why: { reason?: 'data' | 'headerData' } = !carried && data !== null && !saving ? { reason: dataInHeaders ? 'headerData' : 'data' } : {};
+    const why: { reason?: 'data' | 'headerData' | 'bodyData' } = !carried && data !== null && !saving ? { reason: dataInBody ? 'bodyData' : dataInHeaders ? 'headerData' : 'data' } : {};
     // A read the stamp's host list would let through (`_ownerKnownVerdict`): the run's notice may
     // name the stamp as the way (`seedFromAuthor`), and only for such a read.
     const stampForm: { plainHostRead?: true } = asRead && plainRead && !saving && !carried && data === null && foreign.every((v) => v.target.kind === 'host') ? { plainHostRead: true } : {};
@@ -6247,7 +6262,7 @@ export class Agent implements IAgent {
       const releasable = saved === 'allowable' || saved === 'releasable' ? { releasable: true as const } : {};
       try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm, ...grantForm, ...releasable }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : data !== null ? (dataInHeaders ? originHeaderDataUnattended(shown) : originDataUnattended(shown)) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, saved, this._guardedNamed(noun, saving, foreign)));
+      return refuse(carried ? originCarriedUnattended(shown) : data !== null ? (dataInBody ? originBodyDataUnattended(shown) : dataInHeaders ? originHeaderDataUnattended(shown) : originDataUnattended(shown)) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, saved, this._guardedNamed(noun, saving, foreign)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
@@ -6265,7 +6280,7 @@ export class Agent implements IAgent {
         try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
       }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedMandate(shown) : data !== null ? (dataInHeaders ? originHeaderDataMandate(shown) : originDataMandate(shown)) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign), this._ownerMayAllowAll(asRead, foreign.map((v) => v.target))));
+      return refuse(carried ? originCarriedMandate(shown) : data !== null ? (dataInBody ? originBodyDataMandate(shown) : dataInHeaders ? originHeaderDataMandate(shown) : originDataMandate(shown)) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign), this._ownerMayAllowAll(asRead, foreign.map((v) => v.target))));
     }
     if (!this.promptUser) return refuseUnattended();
     const lang = this._noticeLanguage();
@@ -6304,7 +6319,7 @@ export class Agent implements IAgent {
     const sentHeaders = readShownHeaders === null ? undefined : { shown: readShownHeaders, one: oneHeader };
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
       : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown, sentHeaders)
-        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), sentHeaders, dataInHeaders)
+        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), sentHeaders, dataInBody ? 'body' : dataInHeaders, readShownBody)
           : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery, ...(connectionYesThread !== undefined ? { connectionNames: connectionsAsked.flatMap((c) => c.connections.map((x) => x.name)) } : {}), ...(watchNotCovered ? { watchNotCovered } : {}) } : undefined, readShown);
     const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
@@ -6315,7 +6330,7 @@ export class Agent implements IAgent {
       // after them, and the marked block of targets named by position last.
       const guarded = guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery } : undefined;
       const denied = saving ? originTokenUrlRefused('denied', shown, origin, carried, lookupFailed, false)
-        : carried ? originCarriedDenied(shown, false) : data !== null ? (dataInHeaders ? originHeaderDataDenied(shown, false) : originDataDenied(shown, false)) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
+        : carried ? originCarriedDenied(shown, false) : data !== null ? (dataInBody ? originBodyDataDenied(shown, false) : dataInHeaders ? originHeaderDataDenied(shown, false) : originDataDenied(shown, false)) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
       const held = heldTargets(shown, saving ? 'tokenUrl' : carried || data !== null ? 'page' : noun);
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(consentRefusal(outcome, denied)) + held, is_error: true } };
     }
