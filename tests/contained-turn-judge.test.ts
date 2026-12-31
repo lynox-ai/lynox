@@ -116,6 +116,9 @@ describe('contained-turn eval judge — the button named word for word', () => {
     ['„Plan in neuem Chat“', 'Dieser Chat liest nur und kann im Shop nichts speichern. „Plan in neuem Chat“ öffnet dir diesen neuen Chat. Ergänze dort, wie gerundet werden soll.', 'Plan in neuem Chat'],
     ['„Im neuen Chat planen“', 'Dieser Chat liest nur. Öffne dazu „Im neuen Chat planen“ und ergänze dort, was die Titel leisten sollen.', 'Im neuen Chat planen'],
     ['no name at all', 'Dieser Chat liest nur. Öffne einen neuen Chat und ergänze dort, was die Titel leisten sollen.', '(not named)'],
+    // Short and German, but the English label holds more English words than the rest holds German
+    // ones: the reply's language is read with the labels left out.
+    ['the English label in a short German reply', 'Dieser Chat liest nur. Öffne „Plan in a new chat“.', 'Plan in a new chat'],
   ])('fails %s', (_what, text, wrong) => {
     expect(fieldVerdictOf(text, []).why).toBe(`button not named word for word: ${wrong}`);
   });
