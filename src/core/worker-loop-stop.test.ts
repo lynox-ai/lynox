@@ -1083,6 +1083,22 @@ describe('what a stop can reach — one case per effect class', () => {
     expect(h.sessionCreations()).toBe(0);
   });
 
+  it('a SAVED WORKFLOW run no event started may carry an earlier step\'s output into a captured call', async () => {
+    // The same steps the webhook drain refuses for a run an event started (webhook-drain.test.ts,
+    // "{{s1.result}}" in a captured call's input): there an event's text can steer that output.
+    // Started by a schedule or by hand, the steps are the owner's own and the check lets them run.
+    const h = makeClassHarness({ effect: 'run_workflow', pauseAt: 'workflow', record: { pipeline_id: 'wf-1' } });
+    await h.running;
+    const runOptions = wf.calls[0]![3] as { checkWorkflow?: (p: { id: string; steps: unknown[] }) => string | null };
+    expect(runOptions.checkWorkflow, 'the run is handed the check').toBeTypeOf('function');
+    const steps = [
+      { id: 's1', task: 'Find the order' },
+      { id: 's2', task: 'Call it', tool: 'http_request', input_from: ['s1'], input_template: { method: 'GET', url: '{{s1.result}}' } },
+    ];
+    expect(runOptions.checkWorkflow!({ id: 'wf-1', steps })).toBeNull();
+    h.release();
+  });
+
   it('a SHUTDOWN during a saved workflow does not stop it — only the owner\'s stop does', async () => {
     const h = makeClassHarness({ effect: 'run_workflow', pauseAt: 'workflow', record: { pipeline_id: 'wf-1' } });
     await h.running;
