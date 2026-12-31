@@ -483,6 +483,8 @@ vi.mock('../core/engine.js', () => ({
       workflowMandateShaped: vi.fn().mockReturnValue(false),
       // A workflow here was saved by a chat that read nothing from outside: its preview marks no site.
       workflowReadsForeign: vi.fn().mockReturnValue(false),
+      // ...and records where it came from: nothing for the owner to confirm (`origin-confirm.ts`).
+      workflowOriginConfirmable: vi.fn().mockReturnValue(false),
       workflowStampDigest: vi.fn().mockReturnValue('digest-1'),
       getWorkflowExact: vi.fn().mockReturnValue(undefined),
       getTask: vi.fn().mockReturnValue({ id: 'sched-1', enabled: 0 }),
@@ -1910,6 +1912,111 @@ describe('LynoxHTTPApi', () => {
           expect(await rowsFor({ cookie: `lynox_session=${webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token}` })).toEqual([['old-1', false], ['own-1', false], ['remind-1', false]]);
         } finally { [ref['getTaskManager'], ref['getWorkerLoop']] = saved; }
       });
+    });
+
+    describe('confirm a workflow\'s origin', () => {
+      const OLD = { id: 'wf-old', name: 'Bericht', goal: 'Send the weekly report', steps: [{ id: 's1', task: 'send the report', tool: 'send_email', input_template: { to: 'anna@firma.ch' } }], parameters: [{ name: 'month', description: '', type: 'string', defaultValue: 'May' }] };
+      const SHOWN = 'a'.repeat(64);
+      const withHistory = async <T>(shown: { expect: string } | 'not_confirmable' | undefined, outcome: string, run: (confirmed: Array<[string, string]>) => Promise<T>): Promise<T> => {
+        const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const saved = ref['getRunHistory'];
+        const confirmed: Array<[string, string]> = [];
+        ref['getRunHistory'] = () => ({
+          getWorkflowExact: (id: string) => (id === OLD.id ? OLD : undefined),
+          workflowOriginConfirmExpect: () => shown,
+          confirmWorkflowOrigin: (id: string, expect: string) => { confirmed.push([id, expect]); return outcome; },
+        });
+        try { return await run(confirmed); } finally { ref['getRunHistory'] = saved; }
+      };
+      const post = (headers: Record<string, string>, body: unknown, id = OLD.id): Promise<Response> => fetch(`${baseUrl}/api/workflows/${id}/confirm-origin`, {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const owner = (): Record<string, string> => ({ cookie: `lynox_session=${webUiLoginSession(TEST_SECRET, null)!.token}` });
+
+      it('the owner\'s browser session sees the steps and confirms what the preview showed', async () => {
+        repayRateWindow();
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          const res = await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: owner() });
+          expect(res.status).toBe(200);
+          const shown = await res.json() as { name: string; goal: string; steps: Array<{ task: string; tool: unknown; inputTemplate: unknown }>; parameters: unknown; expect: string };
+          // The goal the run takes, and each step's recorded call: what the owner confirms is what runs.
+          expect([shown.name, shown.goal, shown.expect]).toEqual(['Bericht', 'Send the weekly report', SHOWN]);
+          expect(shown.steps.map((st) => [st.task, st.tool, st.inputTemplate])).toEqual(Array.of(['send the report', 'send_email', { to: 'anna@firma.ch' }]));
+          expect(shown.parameters).toEqual(Array.of({ name: 'month', default: 'May' }));
+          const ok = await post(owner(), { expect: shown.expect });
+          expect(ok.status).toBe(200);
+          expect(await ok.json()).toEqual({ confirmed: true });
+          expect(confirmed).toEqual(Array.of([OLD.id, SHOWN]));
+        });
+      });
+
+      it('a token is refused, the owner\'s own included, and nothing is confirmed', async () => {
+        repayRateWindow();
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          const res = await post(authHeaders(), { expect: SHOWN });
+          expect(res.status).toBe(403);
+          expect(((await res.json()) as { code?: string }).code).toBe('session_only');
+          expect(confirmed).toEqual([]);
+        });
+      });
+
+      it('a mandate\'s session is refused for the preview and the confirmation, and nothing is confirmed', async () => {
+        repayRateWindow();
+        const member = { cookie: `lynox_session=${webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token}` };
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          expect((await post(member, { expect: SHOWN })).status).toBe(403);
+          expect((await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: member })).status).toBe(403);
+          expect(confirmed).toEqual([]);
+        });
+      });
+
+      it('without "expect" nothing is confirmed', async () => {
+        repayRateWindow();
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
+          const res = await post(owner(), {});
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { code?: string }).code).toBe('expect_required');
+          expect(confirmed).toEqual([]);
+        });
+      });
+
+      it('answers what the store decided: changed, not confirmable, not found', async () => {
+        repayRateWindow();
+        for (const [outcome, status, code] of Array.of(['changed', 409, 'changed'] as const, ['not_confirmable', 409, 'not_confirmable'] as const, ['not_found', 404, undefined] as const)) {
+          await withHistory({ expect: SHOWN }, outcome, async () => {
+            const res = await post(owner(), { expect: SHOWN });
+            expect(res.status).toBe(status);
+            expect(((await res.json()) as { code?: string }).code).toBe(code);
+          });
+        }
+        // A workflow the confirmation does not accept has no preview either, and no row none at all.
+        await withHistory('not_confirmable', 'confirmed', async () => {
+          const res = await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: owner() });
+          expect(res.status).toBe(409);
+          expect(((await res.json()) as { code?: string }).code).toBe('not_confirmable');
+        });
+        await withHistory(undefined, 'confirmed', async (confirmed) => {
+          expect((await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: owner() })).status).toBe(404);
+          expect((await post(owner(), { expect: SHOWN }, 'wf-none')).status).toBe(404);
+          expect(confirmed).toEqual([]);
+        });
+      });
+    });
+
+    it('no tool reaches the route that confirms a workflow\'s origin', () => {
+      const hits: string[] = [];
+      const walk = (dir: string): void => {
+        for (const name of readdirSync(dir)) {
+          const path = join(dir, name);
+          if (statSync(path).isDirectory()) { walk(path); continue; }
+          if (!path.endsWith('.ts') || path.endsWith('.test.ts')) continue;
+          const text = readFileSync(path, 'utf8');
+          if (text.includes('confirm-origin') || text.includes('confirmWorkflowOrigin') || text.includes('confirmOwnerOrigin')) hits.push(path.slice(path.indexOf('src/')));
+        }
+      };
+      walk(join(import.meta.dirname, '..'));
+      // Positive control: the scan finds the route and the store.
+      expect(hits.sort()).toEqual(['src/core/run-history.ts', 'src/core/workflow-store.ts', 'src/server/http-api.ts']);
     });
 
     it('no tool reaches the route that confirms a trigger\'s recipients', () => {
@@ -19081,6 +19188,27 @@ describe('LynoxHTTPApi', () => {
       ]);
     });
 
+    it('GET /api/workflows/library flags a workflow whose origin the owner can confirm, for the owner only', async () => {
+      mockHistoryGetPlannedPipelines.mockReturnValue([
+        { id: 'wf-old', manifest_name: 'Old', manifest_json: JSON.stringify({ template: true, name: 'Old', steps: [{ id: 's1', task: 't' }] }), step_count: 1, started_at: '2026-05-21T00:00:00Z' },
+        { id: 'wf-new', manifest_name: 'New', manifest_json: JSON.stringify({ template: true, name: 'New', steps: [{ id: 's1', task: 't' }] }), step_count: 1, started_at: '2026-05-21T00:00:00Z' },
+      ]);
+      const history = (api as unknown as { engine: { getRunHistory: () => { workflowOriginConfirmable: ReturnType<typeof vi.fn> } } }).engine.getRunHistory();
+      history.workflowOriginConfirmable.mockImplementation((id: string) => id === 'wf-old');
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      const flags = async (): Promise<Array<[string, unknown]>> =>
+        ((await (await jsonFetch('/api/workflows/library')).json()) as { workflows: Array<{ id: string; originConfirmable?: unknown }> }).workflows.map((w) => [w.id, w.originConfirmable]);
+      try {
+        expect(await flags()).toEqual(Array.of(['wf-old', true], ['wf-new', undefined]));
+        api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'ida@kanzlei.example', mandateId: 'grant-ida' }));
+        expect(await flags()).toEqual(Array.of(['wf-old', undefined], ['wf-new', undefined]));
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
+        history.workflowOriginConfirmable.mockReturnValue(false);
+      }
+    });
+
     it('GET /api/workflows/library drops malformed steps, keeps raw step_count', async () => {
       mockHistoryGetPlannedPipelines.mockReturnValue([
         { id: 'wf-m', manifest_name: 'Mixed', manifest_json: JSON.stringify({
@@ -30539,7 +30667,7 @@ describe('mandate stance of every user route', () => {
 
     it('refuses a mandate at an owner-only GET when it comes as HEAD, which runs the GET handler', async () => {
       const closed = users().filter(r => r.method === 'GET' && r.stance?.kind === 'owner-only');
-      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/keyword-settings', 'GET /api/plugin-door-allows', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/triggers/webhook/stance-probe/events', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
+      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/keyword-settings', 'GET /api/plugin-door-allows', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/triggers/webhook/stance-probe/events', 'GET /api/workflows/stance-probe/confirm-origin-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
       api.setPrincipalResolverForTesting(() => MANDATE);
       for (const r of closed) {
         const res = await jsonFetch(concrete(r.path), { method: 'HEAD' });

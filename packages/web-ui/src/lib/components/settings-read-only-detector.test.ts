@@ -44,6 +44,7 @@ const EXEMPT: Record<string, string> = {
 	'WebhookTriggerPanel.svelte': 'Mounted only by TriggersView, and shown only where the list names the owner as its reader (`viewer === \'owner\'`) and webhook triggers are switched on; a mandate never sees the form, and the route refuses anyone but the owner\'s browser session.',
 	'WebhookTriggerDetails.svelte': 'Mounted only by TriggersView at a row that carries the `webhook` field, which the trigger list sends to the owner alone; a mandate\'s list has no such row part, so it never sees the buttons.',
 	'WorkflowTakeoverDialog.svelte': 'Mounted only by WorkflowLibraryView, behind its takeover button, which shows only where the person\'s access ended and only to a known owner (`ownerActs`); the library route gives a mandate no `runs_as` to show it at.',
+	'OriginConfirm.svelte': 'Mounted only by WorkflowLibraryView, behind "Confirm workflow", which shows only to a known owner (`ownerActs`) at a row the library marks `originConfirmable`; the library route sends that mark to the owner alone, so a mandate never sees it.',
 };
 /**
  * Pages outside the settings that write through an owner-only route: the actions on them (approve,
@@ -264,7 +265,7 @@ describe('every page that writes through an owner-only route has a read-only vie
 	});
 
 	it('exempts only pages the scan finds, each with its reason', () => {
-		expect(Object.keys(EXEMPT)).toEqual(['BulkRunsSetting.svelte', 'BulkRunsView.svelte', 'ContactsView.svelte', 'FileBrowserView.svelte', 'AccessTrailView.svelte', 'ChatView.svelte', 'ApprovalsView.svelte', 'OnboardingBasics.svelte', 'PersonErasurePanel.svelte', 'StampConfirm.svelte', 'TriggersView.svelte', 'RecipientConfirm.svelte', 'ChatKeywordCards.svelte', 'WebhookTriggerPanel.svelte', 'WebhookTriggerDetails.svelte', 'WorkflowTakeoverDialog.svelte']);
+		expect(Object.keys(EXEMPT)).toEqual(['BulkRunsSetting.svelte', 'BulkRunsView.svelte', 'ContactsView.svelte', 'FileBrowserView.svelte', 'AccessTrailView.svelte', 'ChatView.svelte', 'ApprovalsView.svelte', 'OnboardingBasics.svelte', 'PersonErasurePanel.svelte', 'StampConfirm.svelte', 'TriggersView.svelte', 'RecipientConfirm.svelte', 'ChatKeywordCards.svelte', 'WebhookTriggerPanel.svelte', 'WebhookTriggerDetails.svelte', 'WorkflowTakeoverDialog.svelte', 'OriginConfirm.svelte']);
 		for (const name of OUTSIDE_SETTINGS) expect(pages.map((p) => basename(p))).toContain(name);
 		expect(Object.keys(HIDDEN)).toEqual(['SetupBanner.svelte', 'WorkspaceSecurityView.svelte', 'SecretsView.svelte', 'KeysView.svelte', 'CalendarSettings.svelte']);
 		for (const [name, reason] of [...Object.entries(EXEMPT), ...Object.entries(HIDDEN)]) {

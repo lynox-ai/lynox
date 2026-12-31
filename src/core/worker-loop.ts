@@ -5581,7 +5581,7 @@ export class WorkerLoop {
     // `resultNamed`).
     const reportNamed = (name: string | null, refusals: readonly OriginRefusal[] = result.originRefusals ?? []): { lines: string[]; report: string } => {
       const originNotice = this.#originRefusedNotice(task, refusals, name);
-      const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantWithheldUnrecorded === true ? unrecordedGrantNotice(noticeLanguage(this.engine.config?.language)) : result.grantNote] : []), ...(result.writeNotes ?? [])];
+      const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantWithheldUnrecorded === true ? unrecordedGrantNotice(noticeLanguage(this.engine.config?.language), result.grantWithheldOriginConfirmable === true) : result.grantNote] : []), ...(result.writeNotes ?? [])];
       return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `\u2022 ${l}`).join('\n')}` : '' };
     };
     const { report: grantReport } = reportNamed(task.title);
