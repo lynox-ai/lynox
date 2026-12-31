@@ -104,6 +104,15 @@ describe('bodyCarriesData', () => {
     expect(bodyCarriesData(body)).toBe('encoded');
   });
 
+  it('flags a run as sent that the escape before it lengthens, though JSON reads it shorter', () => {
+    // As sent, the "n" of the escape starts the run: 65 characters, with a lower-case letter.
+    // As JSON reads it, a line break stands before 64 characters with no lower-case letter.
+    const body = `{"q":"\\n${'A1'.repeat(32)}"}`;
+    expect(JSON.parse(body)).toEqual({ q: `\n${'A1'.repeat(32)}` });
+    expect(/[a-z]/.test((JSON.parse(body) as { q: string }).q)).toBe(false);
+    expect(bodyCarriesData(body)).toBe('encoded');
+  });
+
   it('reads keys and nested values as JSON reads them', () => {
     const key = `{"${[...RUN].map((c, i) => (i % 10 === 5 ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c)).join('')}":1}`;
     expect(bodyCarriesData(key)).toBe('encoded');
