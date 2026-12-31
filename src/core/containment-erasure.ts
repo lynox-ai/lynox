@@ -1391,7 +1391,8 @@ function utcDay(at: string): string {
  * counts and days agree with each other:
  * - held: an unreleased run that ended failed at the `files` step, or whose `flat-files` entry is
  *   pending; `runs` counts them and `since` is the earliest one's mark day;
- * - open: every unreleased run, at any step, failed or running;
+ * - open: every unreleased run, at any step, failed or running; `open_latest` is the newest one's
+ *   mark time in full, so a run replaced on the same day shows;
  * - `left_count`/`left_code` from the import's state row only (the last recorded pass), never from a
  *   pass this process keeps in memory; `0` and null without that row.
  * Throws when either table cannot be read: the route answers 503, never zeros.
@@ -1403,8 +1404,8 @@ export function storeErasureFilesStatus(db: Database.Database): StoreErasureFile
        WHERE released_at IS NULL
          AND (failed_step = 'files' OR (json_valid(sinks_json) AND json_extract(sinks_json, '$."flat-files".state') = 'pending'))`,
     ).get() as { n: number; since: string | null };
-    const open = db.prepare('SELECT COUNT(*) AS n, MIN(marked_at) AS since FROM containment_erasures WHERE released_at IS NULL')
-      .get() as { n: number; since: string | null };
+    const open = db.prepare('SELECT COUNT(*) AS n, MIN(marked_at) AS since, MAX(marked_at) AS latest FROM containment_erasures WHERE released_at IS NULL')
+      .get() as { n: number; since: string | null; latest: string | null };
     const left = db.prepare('SELECT left_count, left_code FROM api_flat_import WHERE id = 1')
       .get() as { left_count: number; left_code: string | null } | undefined;
     const leftCount = left !== undefined && Number.isSafeInteger(left.left_count) && left.left_count >= 0 ? left.left_count : 0;
@@ -1415,6 +1416,7 @@ export function storeErasureFilesStatus(db: Database.Database): StoreErasureFile
       runs: held.n,
       open_runs: open.n,
       open_since: open.n > 0 && open.since !== null ? utcDay(open.since) : null,
+      open_latest: open.n > 0 && open.latest !== null ? new Date(open.latest).toISOString() : null,
       left_count: leftCount,
       left_code: leftCode,
     };

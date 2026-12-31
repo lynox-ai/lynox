@@ -150,7 +150,7 @@ describe('nothing of the import state reaches the unauthenticated health answer'
     // The control plane's own answer about store erasures: none of its keys is a health key.
     const status = iface(at('contract/http.ts'), 'StoreErasureFilesStatus');
     const keys = [...status.matchAll(/(\w+)\??:/g)].map((m) => m[1]!);
-    expect(keys).toEqual(['held', 'since', 'runs', 'open_runs', 'open_since', 'left_count', 'left_code']);
+    expect(keys).toEqual(['held', 'since', 'runs', 'open_runs', 'open_since', 'open_latest', 'left_count', 'left_code']);
     for (const key of keys) {
       expect(health, key).not.toMatch(new RegExp(`\\b${key}\\b`));
       expect(collect, key).not.toMatch(new RegExp(`\\b${key}\\b`));

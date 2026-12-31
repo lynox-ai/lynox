@@ -231,7 +231,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const res = await status();
       expect(res.status).toBe(200);
       const text = await res.text();
-      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', left_count: 0, left_code: null });
+      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', open_latest: '2026-12-03T10:00:00.000Z', left_count: 0, left_code: null });
       expect(text).not.toMatch(/conn-|r1|r2|r3|127\.0\.0\.1|localhost/);
     });
 
@@ -245,10 +245,20 @@ describe('the routes over the profile files from before engine.db (real engine)'
 
     it('only a run failed at the vault: not held, one open, from its day; a released run is not open', async () => {
       run('v', { state: 'failed', failedStep: 'vault', markedAt: '2026-12-05T12:00:00.000Z' });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', open_latest: '2026-12-05T12:00:00.000Z', left_count: 0, left_code: null });
       db().prepare('DELETE FROM containment_erasures').run();
       run('done', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T12:00:00.000Z', released: true });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, open_latest: null, left_count: 0, left_code: null });
+    });
+
+    it('a held run replaced by a new held run on the same day keeps the day and moves open_latest', async () => {
+      run('old', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T09:00:00.000Z' });
+      const before = await (await status()).json() as Record<string, unknown>;
+      expect(before).toMatchObject({ held: true, runs: 1, open_runs: 1, open_since: '2026-12-05', open_latest: '2026-12-05T09:00:00.000Z' });
+      db().prepare('DELETE FROM containment_erasures').run();
+      run('new', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T11:00:00.000Z' });
+      const after = await (await status()).json() as Record<string, unknown>;
+      expect(after).toMatchObject({ held: true, runs: 1, open_runs: 1, open_since: '2026-12-05', open_latest: '2026-12-05T11:00:00.000Z' });
     });
 
     it('a read that fails answers 503, never zeros', async () => {
@@ -332,7 +342,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const contract = readFileSync(join(import.meta.dirname, '..', 'contract', 'http.ts'), 'utf8');
       const iface = /export interface StoreErasureFilesStatus \{([\s\S]*?)\n\}/.exec(contract)![1]!;
       const fields = [...iface.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]!);
-      expect(fields.length).toBe(7);
+      expect(fields.length).toBe(8);
       for (const f of fields) expect(keys).not.toContain(f);
       expect(keys.filter((k) => /erasure|flat|apis|left_/i.test(k))).toEqual([]);
     });

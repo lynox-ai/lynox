@@ -737,6 +737,9 @@ export function isStoreErasureLeftCode(v: unknown): v is string {
  *   earliest marked on `since`, a UTC day `YYYY-MM-DD`, null when none waits);
  * - `open_runs`, `open_since`: every unreleased erasure, at any step, and the earliest one's day;
  *   `held: false` with `open_runs > 0` is an erasure that stands for another reason;
+ * - `open_latest`: when the newest unreleased erasure was marked, a full ISO time, null when none is
+ *   open. A run marked after a reading is newer than every run open at that reading, so a reader
+ *   that kept this value sees a run replaced on the same day, which the day alone hides;
  * - `left_count`, `left_code`: what the engine's last recorded pass over the directory left, and
  *   why ({@link STORE_ERASURE_LEFT_CODES}); `0` and null when it records none.
  */
@@ -746,6 +749,7 @@ export interface StoreErasureFilesStatus {
   runs: number;
   open_runs: number;
   open_since: string | null;
+  open_latest: string | null;
   left_count: number;
   left_code: string | null;
 }

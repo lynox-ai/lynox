@@ -731,7 +731,7 @@ describe('the one deletion of the cleanup module', () => {
     const inside = body.getText(file);
     expect(fn!.getText(file).split('.prepare(').length).toBe(inside.split('.prepare(').length);
     expect(inside.split('.prepare(').length - 1).toBe(3);
-    for (const key of ['held:', 'since:', 'runs:', 'open_runs:', 'open_since:', 'left_count:', 'left_code:']) expect(inside, key).toContain(key);
+    for (const key of ['held:', 'since:', 'runs:', 'open_runs:', 'open_since:', 'open_latest:', 'left_count:', 'left_code:']) expect(inside, key).toContain(key);
   });
 
   it('the erasure sweep runs the cleanup and the resume of runs held at files before it resumes the open runs', () => {
