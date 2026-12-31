@@ -49,7 +49,7 @@ import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallS
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, normalizeWritePath, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyAdminApiVersion, shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
@@ -3451,6 +3451,8 @@ interface HttpRequestInput {
 // an override names other writes, every write the request names, as the approval keys them
 // (`PATCH+POST`): a server may run any of them.
 function httpOutwardWrite(input: HttpRequestInput): string | null {
+  // A provider's search sent as a POST is the read it is (`presetReadPost`), for everyone.
+  if (presetReadPost(input)) return null;
   const headers = input.headers ?? {};
   const body = gateBodyReadings(input.body, headers);
   const method = effectiveWriteMethod(input.method ?? 'GET', headers, input.url, body) ?? 'OVERRIDE';
@@ -3495,6 +3497,45 @@ export function shopifyGraphqlRead(input: HttpRequestInput): boolean {
     if ('refusal' in reading || reading.mutates) return false;
     const query = (JSON.parse(input.body) as { query: string }).query;
     return query.trim() !== '' && graphqlDocumentOnlyReads(query);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a request is a provider's search sent as a `POST` (`OAuthPreset.readPosts`): it changes
+ * nothing, so it is a read, for the owner and a person with access alike. Every condition must
+ * hold, and anything that throws is no read:
+ *  - https on one of the provider's API hosts exactly, no port, no credentials, no fragment;
+ *  - the path is one the provider lists, exactly as `normalizeWritePath` gives it: no escape, no
+ *    other letter case, no other segment;
+ *  - the query, if any, is plain `key=value` pairs, as a connected account's write allows;
+ *  - the method is `POST` as written, and no override names another (header, query, body);
+ *  - the body is a JSON text sent as written, with `content-type` `application/json` and at most
+ *    `accept` beside it, from the values a connected account's write may set unshown.
+ * The path alone makes nothing a read: a GET or HEAD there is what it is anyway.
+ */
+export function presetReadPost(input: HttpRequestInput): boolean {
+  try {
+    if (input.method !== 'POST' || typeof input.body !== 'string') return false;
+    const url = new URL(input.url);
+    if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || url.password !== '' || url.hash !== '') return false;
+    const preset = OAUTH_PRESETS.ids().map((id) => OAUTH_PRESETS.get(id)).find((p) => p?.readPosts !== undefined && p.apiHosts.includes(url.hostname));
+    if (preset === undefined || url.pathname.includes('%')) return false;
+    const { path, ambiguous } = normalizeWritePath(url.pathname);
+    if (ambiguous || path !== url.pathname || !(preset.readPosts ?? []).includes(path)) return false;
+    if (!url.search.slice(1).split('&').every((pair) => pair === '' || PLAIN_QUERY_PAIR.test(pair))) return false;
+    const headers = input.headers ?? {};
+    const names = Object.keys(headers).map((name) => name.trim().toLowerCase());
+    if (new Set(names).size !== names.length || !names.includes('content-type')) return false;
+    for (const [name, value] of Object.entries(headers)) {
+      if (headerShowing(name.trim().toLowerCase(), value, undefined) !== 'key' || !STORE_READ_HEADERS.has(name.trim().toLowerCase())) return false;
+    }
+    if (repairStrayCloseTag(input.body, headers) !== null) return false;
+    JSON.parse(input.body);
+    const named = writeMethodsNamed('POST', headers, input.url, input.body);
+    if (effectiveWriteMethod('POST', headers, input.url, input.body) !== 'POST' || named.length !== 1 || named[0] !== 'POST') return false;
+    return !bodyOverrideUnread('POST', headers, input.url, input.body);
   } catch {
     return false;
   }
@@ -3593,9 +3634,12 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   readUrl: (input) => input.url,
   readQueryCheckedByHandler: true,
   readHeaders: (input) => input.headers ?? null,
+  // A provider's search sent as a POST is a read that carries a body (`presetReadPost`).
+  readBody: (input) => (presetReadPost(input) ? input.body ?? null : null),
   readAddress: (input) => (httpOutwardWrite(input) === null && Object.keys(input.headers ?? {}).length === 0 && (input.body ?? '') === '' ? input.url : null),
   // The same method read the other way round: a GET or HEAD reads at the URL, host and path.
   outwardRead: (input) => {
+    if (presetReadPost(input)) return httpTarget('POST', input.url);
     const method = effectiveWriteMethod(input.method ?? 'GET', input.headers ?? {}, input.url, gateBodyReadings(input.body, input.headers ?? {})) ?? 'OVERRIDE';
     return isReadMethod(method) ? httpTarget(method, input.url) : null;
   },
@@ -3751,6 +3795,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       blockedVerbatim('Blocked: the method, or a method override (an X-HTTP-Method-Override-style header, or a `_method` query parameter or body field), is not an HTTP method. Send the request with a method name, or without the override.');
     }
     const gatedMethod = effective;
+    // A provider's search sent as a POST (`presetReadPost`) is gated as the read it is: no write
+    // gate below holds it, for the owner and a person with access alike. It is still sent and
+    // logged as the POST it is (`method`, `effectiveWriteMethod`).
+    const readPost = presetReadPost(input);
+    const writes = isWriteMethod(gatedMethod) && !readPost;
     // Gated as the strongest method only because the body may carry an override this check
     // cannot read: the question and the refusals say so, and never name a delete the request
     // does not name (`bodyOverrideUnread`). Every check still reads `gatedMethod`.
@@ -3761,7 +3810,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // The approval and the outbound-effect table are keyed by the URL's host. A header a
     // server or proxy routes on instead (`Host`, `X-Forwarded-Host`, `X-Original-URL`, …)
     // would send the write somewhere the question did not name.
-    const retarget = isWriteMethod(gatedMethod) ? retargetingHeader(headers) : undefined;
+    const retarget = writes ? retargetingHeader(headers) : undefined;
     if (retarget !== undefined) {
       blockedVerbatim(`Blocked: ${writeShown} to ${service()} sets a header that re-targets the request (${retarget.trim().toLowerCase()}), which a write may not do. Send it without one.`);
     }
@@ -3773,7 +3822,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // way round. A request that is not a write is refused when its URL carries a mutation.
     const graphqlEndpoint = isGraphqlEndpoint(input.url);
     let graphqlMutates = false;
-    if (graphqlEndpoint && isWriteMethod(gatedMethod)) {
+    if (graphqlEndpoint && writes) {
       // Some servers read `query` from the URL before the body (express-graphql, graphene-django),
       // so a write there carries nothing in its URL: no list of parameter names a server might read.
       // The query string a proxy may make of a `?` decoded in the path counts as well. The one
@@ -3822,13 +3871,13 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // Every profile on the host counts, a host two profiles share included, and the host is read
     // without trailing root dots, which name the same host to DNS and a different key to the
     // profile map.
-    const presetOnHost = isWriteMethod(gatedMethod) ? presetProfilesOnHost(input.url, toolContext) : [];
+    const presetOnHost = writes ? presetProfilesOnHost(input.url, toolContext) : [];
     // A provider's API host (`apiHosts`) is a connected account by its host, not by a stored
     // profile: a write there goes through a profile on the host, which `attachEngineManagedAuth`
     // holds to the provider. With no profile on the host there is no account to read the write's
     // context from and no credential of the engine's to send, so the write is refused before
     // anything else is decided. Reads are not held.
-    const claimant = isWriteMethod(gatedMethod) ? hostClaimant(input.url) : undefined;
+    const claimant = writes ? hostClaimant(input.url) : undefined;
     if (claimant !== undefined && (!toolContext?.apiStore || profilesOnHost(input.url, toolContext.apiStore).length === 0)) {
       // The way out is the same for the owner and a mandate: a mandate connects an account through
       // a preset on a profile it wrote itself (§3.13, N10a). A run without a profile store has
@@ -3895,7 +3944,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // checked; `gateReading` (`outbound-write.ts`) is compared before and after.
     const readingNow = (): string => gateReading(method, headers, input.url, gateBodyReadings(input.body, headers));
     const readBeforeAttach = readingNow();
-    const auth = await attachEngineManagedAuth(input.url, headers, toolContext, agent, isWriteMethod(gatedMethod), containerOf(agent));
+    const auth = await attachEngineManagedAuth(input.url, headers, toolContext, agent, writes, containerOf(agent));
     // A refusal means nothing was sent — a failed call, not a quiet one. It is
     // phrased for the model (`Error: api_profile "x" is oauth2 but the vault has
     // no access_token …`), so it goes to the ledger verbatim.
@@ -4192,7 +4241,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const keyedMethod = named.join('+');
     // The write as the refusals of this gate name it, from the same reading as the key.
     const refusedAs = writeForNote(sentMethod, gatedMethod, shownNamed, unreadBody);
-    const governing = isWriteMethod(gatedMethod) ? agent.governingContract() : null;
+    const governing = writes ? agent.governingContract() : null;
     const contract = governing?.contract;
     // A field whose value sets off such an effect (a WooCommerce order's status, a product's stock)
     // counts the same, on a host with or without a connected account: the same table a bulk run
@@ -4234,13 +4283,13 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const liftedBy = contractGrantsWrite ? grantIdOf(contract) : undefined;
     if (liftedBy !== undefined) noteGrantLift({ grantId: liftedBy, entry: 'v1' });
     const approvalHost = normalizeApprovalHost(new URL(input.url).hostname);
-    const remembers = isWriteMethod(gatedMethod) && gatedMethod !== 'DELETE' && !graphqlMutates && !outboundEffect && !connectedAccount && isOwnerPrincipal(agent.principal);
+    const remembers = writes && gatedMethod !== 'DELETE' && !graphqlMutates && !outboundEffect && !connectedAccount && isOwnerPrincipal(agent.principal);
     // A write held by a plugin's door alone, in the owner's session, may offer a second yes: this
     // door on this shop treated like other writes from now on (`guard-door`). Only where that door
     // is all that holds it (`pluginDoorOffer`), and nothing the tool holds besides: a connected
     // account, a GraphQL mutation, a delete. The door offered is the one read here, and the reply
     // route stores that one, never one the answer names.
-    const doorOffer = outboundEffect && isWriteMethod(gatedMethod) && gatedMethod !== 'DELETE' && !graphqlMutates && !connectedAccount && isOwnerPrincipal(agent.principal)
+    const doorOffer = outboundEffect && writes && gatedMethod !== 'DELETE' && !graphqlMutates && !connectedAccount && isOwnerPrincipal(agent.principal)
       ? pluginDoorOffer(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers)
       : null;
     const consentKind = doorOffer !== null ? 'guard-door' as const : 'guard' as const;
@@ -4262,7 +4311,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const ownerStoreRead = isOwnerPrincipal(agent.principal)
       && presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')
       && shopifyGraphqlRead(input);
-    const asksForWrite = isWriteMethod(gatedMethod) && !contractGrantsWrite && !ownerStoreRead;
+    const asksForWrite = writes && !contractGrantsWrite && !ownerStoreRead;
     const askedHeaders = asksForWrite ? headersShown(headers) : { lines: [], names: [], keyed: [] };
     // The write the question shows: the key of its approval, of the answer parallel calls share,
     // and of a redirect hop the approval still covers.
@@ -4331,7 +4380,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         // Only on a store host, where a form exists that is read without a question (`ownerStoreRead`);
         // another provider keeps its note. A body that is not shown whole never reaches the question
         // on a connected account (refused below), so the note's pointer to the body below holds.
-        const queryOnly = connectedAccount && graphqlEndpoint && isWriteMethod(gatedMethod) && !graphqlMutates
+        const queryOnly = connectedAccount && graphqlEndpoint && writes && !graphqlMutates
           ? queryOnlyNote(input, presetOnHost, isOwnerPrincipal(agent.principal))
           : undefined;
         // One gate for body, query, headers, path and host, on what is sent, not on whether the question
@@ -4607,7 +4656,8 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       const askedUrl = new URL(input.url);
       // A store read that was not asked follows no redirect: a 307 or 308 would send its `POST` and
       // body on to a target no read was decided for. Refused as a hop that needs its own question.
-      const redirectGuard = ownerStoreRead
+      // Nor does a provider's search read (`presetReadPost`), for the same reason.
+      const redirectGuard = ownerStoreRead || readPost
         ? (): 'consent' => 'consent'
         : (contractGrantsWrite && contract !== undefined)
         ? (nextUrl: string, redirectMethod: string): boolean => {
@@ -4626,7 +4676,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               // No contract grants a write to a connected account, on a hop either.
               (!isWriteMethod(hop) || (presetProfilesOnHost(nextUrl, toolContext).length === 0 && hostClaimant(nextUrl) === undefined));
           }
-        : isWriteMethod(gatedMethod)
+        : writes
           ? (nextUrl: string, redirectMethod: string): true | 'consent' => {
               const hopBody = gateBodyReadings(input.body, headers);
               const hop = effectiveWriteMethod(redirectMethod, headers, nextUrl, hopBody);

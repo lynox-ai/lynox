@@ -337,6 +337,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   readHeaders?: ((input: TInput) => Readonly<Record<string, string>> | null) | undefined;
   /**
+   * The body a read sends, for a tool whose read can carry one (a provider's search sent as a
+   * `POST`); `null` for none. While the latch is set, a read whose body carries data
+   * (`bodyCarriesData`) is asked about whatever its host, as one whose address or headers do, and
+   * its question shows the body, masked (`shownBody`).
+   */
+  readBody?: ((input: TInput) => string | null) | undefined;
+  /**
    * A refusal the handler would give for this call anyway, read before anyone is asked about it:
    * the call ends with this text as its error and nobody answers a question that cannot change
    * the outcome. `null` means nothing: every check after it (where the targets come from, the
