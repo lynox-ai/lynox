@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import ts from 'typescript';
+import { enclosingName, mentions, parseSource, printed } from '../../tests/helpers/source-calls.js';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -141,9 +143,11 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
     });
   }
 
-  // The accepted limit: a mandate tells the two causes apart only by what
-  // the run is, its target, which it reads as the owner does. On the same target the two read alike.
-  it('gives a mandate the same answer for either owner-only cause on the same target, apart from the run\'s own id and time', async () => {
+  // The routes add nothing of the cause for a mandate: two runs alike but for their owner-only
+  // cause read alike. On a real run the two never share a target (below), so what a mandate tells
+  // apart it tells by the target, which it reads as the owner does: the accepted limit.
+  // These two runs are made alike on purpose, to read the routes alone.
+  it('gives a mandate the same answer for two runs alike but for their owner-only cause, apart from each run\'s id and time', async () => {
     const chat = await newChat();
     const [a, b] = [await haltedOn(OWNER_ONLY[0][1], chat), await haltedOn(OWNER_ONLY[1][1], chat)];
     for (const read of [detail, listed]) {
@@ -155,6 +159,45 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
       const [oa, ob] = [await read(a), await read(b)];
       expect(oa.haltKey).not.toBe(ob.haltKey);
     }
+  });
+
+  // What the limit rests on: the two causes follow from the target. An unchecked write form is
+  // one only a provider has, so a local run never halts on it; a changed table is raised only where
+  // a local table is read or written. Should either change, the run's history and a mandate's push,
+  // which word the two causes apart, would say more than the target does: this fails first.
+  it('halts on an unchecked write form only on a provider\'s run, never on a local one', async () => {
+    const ledger = new BulkLedger(db(), null);
+    for (const targetSystem of ['workspace', 'data_store'] as const) {
+      const id = ledger.recordDryRun({
+        createdBy: await newChat(), principal: OWNER_PRINCIPAL, targetSystem, scope: 'mem',
+        ...(targetSystem === 'data_store' ? { targetCollection: 'items' } : {}),
+        targets: [{ key: 'k1', before: { absent: false, value: 'a' }, after: 'b' }],
+      }).id;
+      expect(ledger.writeFormUnconfirmed(id), targetSystem).toBe(false);
+    }
+  });
+
+  it('raises a changed table only where a local table is read or written', () => {
+    const sites: string[] = [];
+    const root = join(import.meta.dirname, '..');
+    const files = (readdirSync(root, { recursive: true }) as string[])
+      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'));
+    // The census reads the source: one that finds none would pass for the wrong reason.
+    expect(files.length).toBeGreaterThan(100);
+    for (const file of files) {
+      const text = readFileSync(join(root, file), 'utf8');
+      if (!text.includes('targetCollectionChanged')) continue;
+      const sf = parseSource(text, file);
+      for (const node of mentions(sf, 'targetCollectionChanged')) {
+        const at = node.parent;
+        // Raised: handed to a call (`halt(…)`, `ledger.halt(…)`) or to `new BulkWriterHalt(…)`.
+        const raised = ts.isPropertyAccessExpression(at) && at.name === node && printed(at.expression, sf) === 'BULK_HALT_REASONS'
+          && (ts.isCallExpression(at.parent) || ts.isNewExpression(at.parent));
+        if (raised) sites.push(`${file} ${enclosingName(node) ?? '?'}`);
+      }
+    }
+    // A new site: check that it is a local table's, then name it here.
+    expect(sites.sort()).toEqual(['core/bulk-apply.ts bulkWriterFor', 'core/bulk-apply.ts dataStoreWriter', 'core/bulk-judge.ts runBulkJudge']);
   });
 
   it('gives a model one line for both owner-only causes, so the line names neither', () => {

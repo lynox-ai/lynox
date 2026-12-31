@@ -678,7 +678,7 @@ export const bulkHaltOwnerOnly = (): ReadonlySet<string> =>
 export const BULK_HALT_OWNER_ONLY_KEY = 'ownerOnly';
 export const BULK_HALT_OWNER_ONLY_SHOWN = 'This run cannot go on for now. Only the owner of this instance can see why and resolve it. If you need the run, ask the owner.';
 /** The line of `bulk_status` for an owner-only halt (`bulkHaltForModel`), the same for both causes. */
-export const BULK_HALT_OWNER_ONLY_STATUS = 'Halted: the user sees on its run page, outside this chat, why the run stopped and what it takes to go on.';
+export const BULK_HALT_OWNER_ONLY_STATUS = 'Halted: the user sees on its run page, outside this chat, why the run stopped and whether it can go on.';
 
 /**
  * The fixed sentence a model, or a mandate's history and push, reads for an owner-only halt
@@ -690,7 +690,8 @@ export const BULK_HALT_OWNER_ONLY_STATUS = 'Halted: the user sees on its run pag
 export function bulkHaltForModel(reason: string | null, where: 'status' | 'history', lang: NoticeLanguage): string | null {
   if (reason === null || !bulkHaltOwnerOnly().has(reason)) return null;
   const R = BULK_HALT_REASONS;
-  // One line for both causes: two would tell a model which cause it is.
+  // One line for both causes, so the line names neither. A model still tells them apart by the
+  // run's target, as the history's sentences below do: the two never share one.
   if (where === 'status') return BULK_HALT_OWNER_ONLY_STATUS;
   if (reason === R.writeFormUnconfirmed) return ownerContinues()[lang][reason] ?? ONLY_OWNER_RESOLVES[lang];
   return lang === 'de'
