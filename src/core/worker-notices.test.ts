@@ -11,7 +11,7 @@ import {
 import { PUSH_BODY_MAX } from './escalation.js';
 import { BULK_NOTICES, BULK_STORE_REACH_REFUSALS, bulkHaltForReaders, bulkPushTitle, type BulkNotices } from './bulk-notices.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
-import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
 import { EVENT_STOPPED, OWN_FAILURE_REASONS, REMINDER_BODY_MAX } from './worker-loop.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 
@@ -69,7 +69,7 @@ function workerSamples(n: WorkerNotices): Record<string, string> {
 const STORED_EVENT_REASONS = {
   noReason: NO_REASON_RECORDED, runFailed: EVENT_RUN_FAILED_EN, triggerNotLive: EVENT_TRIGGER_NOT_LIVE, shopMoved: EVENT_SHOP_MOVED,
   valuesUnreadable: EVENT_VALUES_UNREADABLE, mappingRefused: EVENT_MAPPING_REFUSED, asks: WEBHOOK_ASKS_RESULT,
-  accessEnded: ACCESS_ENDED_RESULT, mandateUnstamped: MANDATE_UNSTAMPED_RESULT, planEnded: PLAN_ENDED_RESULT,
+  accessEnded: ACCESS_ENDED_RESULT, accessEndedPaused: ACCESS_ENDED_PAUSED_RESULT, mandateUnstamped: MANDATE_UNSTAMPED_RESULT, planEnded: PLAN_ENDED_RESULT,
   firstRun: firstRunUnconfirmedReason('wf-orders'), holdNotStarted: EVENT_HOLD_NOT_STARTED, readRefused: EVENT_READ_REFUSED, readRefusedAndFailed: EVENT_READ_REFUSED_AND_FAILED,
   readLeftOut: EVENT_READ_LEFT_OUT, readLeftOutAndFailed: EVENT_READ_LEFT_OUT_AND_FAILED,
 } as const;
@@ -103,6 +103,7 @@ const DE_WORKER: Readonly<Record<string, string>> = {
   'eventReason.mappingRefused': 'Nicht ausgeführt: Ein Wert aus dem Ereignis bestimmt in diesem Workflow, womit ein Schritt läuft; erlaubt ist er nur im Aufgabentext. Ändere den Workflow oder bitte lynox im Chat, den Schritt zu finden. Dieses Ereignis läuft nicht mehr.',
   'eventReason.asks': 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
   'eventReason.accessEnded': 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
+  'eventReason.accessEndedPaused': 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet. Der Plan ist pausiert, bis der Inhaber ihn übernimmt.',
   'eventReason.mandateUnstamped': 'Diesen Zeitplan hat jemand eingerichtet oder geändert, dem du Zugang gegeben hast. Er läuft erst nach deiner Bestätigung unter Automation → Trigger; übersprungen.',
   'eventReason.planEnded': 'Diesen Zeitplan oder seinen Workflow hat jemand eingerichtet oder geändert, dessen Zugang beendet ist; darum läuft er nicht.',
   'eventReason.firstRun': 'Workflow „wf-orders“ ist vor dem ersten Lauf noch nicht bestätigt; der Auslöser ist darum aus. Plane den Workflow in der Bibliothek ein und schalte den Auslöser wieder ein.',

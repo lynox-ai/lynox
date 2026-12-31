@@ -1446,6 +1446,52 @@ describe('the webhook drain', () => {
     }
   });
 
+  it('tells the owner once of an event its paused plan ended when the pause\'s notice was already sent', async () => {
+    const restore = setPlanPauseForTests(true);
+    try {
+      const t = sharedTrigger();
+      const id = deliver(t);
+      // The same race as above, but the pause's notice was claimed before this event ended: it
+      // will not be sent again, so nothing but the drain can tell of the event.
+      const ends = vi.fn(() => {
+        engineDb.getDb().prepare('UPDATE triggers SET paused_at = ?, pause_noticed_at = ? WHERE id = ?').run(Date.now(), Math.floor(Date.now() / 1000) - 60, t);
+        return { endRow: () => null };
+      });
+      (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = ends;
+      await loop.tick();
+      await settled(t, id, 'failed');
+      expect(eventOf(t, id).reason).toMatch(/access has ended/);
+      await loop.tick();
+      await loop.tick();
+      expect(pushes('access has ended')).toBe(1);
+      expect(pushes(EVENT_RUN_FAILED)).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it('tells the owner of an event its paused plan ended once the pause is switched off', async () => {
+    const restore = setPlanPauseForTests(true);
+    try {
+      const t = sharedTrigger();
+      const id = deliver(t);
+      const ends = vi.fn(() => {
+        engineDb.getDb().prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(Date.now(), t);
+        return { endRow: () => null };
+      });
+      (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = ends;
+      await loop.tick();
+      await settled(t, id, 'failed');
+      // Switched off before the event is reported: no pause notice will be sent.
+      setPlanPauseForTests(false);
+      await loop.tick();
+      await loop.tick();
+      expect(pushes('access has ended')).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
   it('runs an event as the owner\'s when the owner took the plan over after the drain read its trigger', async () => {
     const restore = setPlanPauseForTests(true);
     try {

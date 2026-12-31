@@ -5277,6 +5277,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'approvals.expires': { de: 'läuft ab {date}', en: 'expires {date}' },
 	'approvals.origin_workflow': { de: 'aus einem Workflow', en: 'from a workflow' },
 	'approvals.origin_task': { de: 'aus einer Aufgabe', en: 'from a task' },
+	'approvals.origin_webhook': { de: 'aus einem Webhook-Ereignis', en: 'from a webhook event' },
 	'approvals.open_thread': { de: 'Chat öffnen', en: 'Open chat' },
 	'approvals.setup.set_up_by': { de: 'Eingerichtet von {name}', en: 'Set up by {name}' },
 	'approvals.setup.last_changed_by': { de: 'Geändert von {name}', en: 'Changed by {name}' },
