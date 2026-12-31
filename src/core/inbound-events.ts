@@ -1,11 +1,11 @@
 /**
  * The ledger of verified inbound webhook deliveries (`inbound_events`, engine.db v47).
  *
- * Under the trigger's cap of waiting events, recording is what the receiver's 200 means: the insert either adds a row (a new event) or
- * meets the unique `dedup_key` (a delivery whose signed content is already here, which starts
- * nothing). The key is unique per instance, not per trigger, because one provider secret
- * verifies at every trigger of that provider: a body recorded at one trigger is a duplicate at
- * all of them.
+ * Under the trigger's cap of waiting events, recording is what the receiver's 200 means: the
+ * insert either adds a row (a new event) or meets the unique `dedup_key` (a delivery whose
+ * signed content is already here, which starts nothing). The key is unique per instance, not
+ * per trigger, because one provider secret verifies at every trigger of that provider: a body
+ * recorded at one trigger is a duplicate at all of them.
  *
  * Rows move `received` → `running` → `done` | `failed` | `dropped`, or `received` → `dropped`
  * when the drain refuses to run one; the owner's start by hand moves a `failed` one that kept its
@@ -14,7 +14,8 @@
  * that lost the race changes nothing. The erasure of a store connection clears the headers and
  * values of the deliveries that name its shop (`store-host-remains.ts`), and drops the ones still
  * waiting; their rows and keys stay. It also clears a reason that names the shop, on any row.
- * A verified delivery over the trigger's cap of waiting events is no row here: the receiver only
+ * A new verified delivery for the trigger's shop over its cap of waiting events is no row here
+ * (one from another shop is still a dropped row, a duplicate is neither): the receiver only
  * counts it ({@link InboundEventStore.countNotKept}), so its body has no key, and sent again once
  * the queue drained it is a new event.
  * Nothing deletes a row, and no boot sweep

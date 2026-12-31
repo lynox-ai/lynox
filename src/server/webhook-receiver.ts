@@ -12,8 +12,9 @@
  *    Retry-After, its body unread. Reading has a deadline, so a sender that trickles gives its
  *    reservation back.
  * 3. The verifier checks the raw bytes. Nothing is stored before it passes.
- * 4. The verified delivery is recorded in `inbound_events`; recording is the 200. Over the
- *    trigger's cap of waiting events it is only counted (`webhook_overflow`), and still answered 200.
+ * 4. The verified delivery is recorded in `inbound_events`; recording is the 200. A new delivery
+ *    for the trigger's shop over its cap of waiting events is only counted (`webhook_overflow`),
+ *    and still answered 200.
  *
  * Every refusal answers the same status and body, whether the token is unknown, the trigger is
  * switched off, the body is too large or the signature is wrong. Equal timing is not promised:
