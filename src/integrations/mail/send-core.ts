@@ -580,6 +580,45 @@ export function previewAddressList(addrs: ReadonlyArray<MailAddress>): string {
 }
 
 /**
+ * The same list for the question itself: each address its own value, the commas the question's.
+ * The answered line (`mailLine`) names the addresses one by one, and the page shows it only where
+ * each of its values stands in the question as well.
+ */
+export function previewAddressValues(addrs: ReadonlyArray<MailAddress>): PromptText {
+  return joinPrompts(addrs.map((a) => pv`${singleLine(a.address)}`), ', ');
+}
+
+/** Most recipients, To, Cc and Bcc together, a mail's answered line names; with more it keeps its usual form. */
+export const MAIL_LINE_MAX_RECIPIENTS = 3;
+
+/**
+ * The answered question of a mail in one line, or `undefined` where it keeps its usual form: more
+ * than {@link MAIL_LINE_MAX_RECIPIENTS} recipients, none in To, or no subject to end on. Every
+ * address and the subject as the question shows them (`previewAddressValues`, `singleLine`).
+ */
+export function mailLine(
+  language: DialogLanguage,
+  kind: 'send' | 'reply',
+  lists: { to: ReadonlyArray<MailAddress>; cc: ReadonlyArray<MailAddress>; bcc?: ReadonlyArray<MailAddress> | undefined },
+  subject: string,
+): PromptText | undefined {
+  const bcc = lists.bcc ?? [];
+  if (lists.to.length === 0 || lists.to.length + lists.cc.length + bcc.length > MAIL_LINE_MAX_RECIPIENTS) return undefined;
+  const shown = singleLine(subject);
+  if (shown.trim() === '') return undefined;
+  const addresses = (list: ReadonlyArray<MailAddress>): string[] => list.map((a) => singleLine(a.address));
+  const said = MAIL_DIALOG[language];
+  return kind === 'send'
+    ? said.sendLine(addresses(lists.to), addresses(lists.cc), addresses(bcc), shown)
+    : said.replyLine(addresses(lists.to), addresses(lists.cc), shown);
+}
+
+/** The answered line of a `mail_send` question (`mailLine`); none for a mass send. */
+export function buildSendLine(ctx: SendCoreBeforeSendCtx, language: DialogLanguage = 'en'): PromptText | undefined {
+  return ctx.isMassSend ? undefined : mailLine(language, 'send', ctx, ctx.subject);
+}
+
+/**
  * The address a mail from this provider goes out from: what `send` puts in From, which for
  * Gmail is the live profile of the connected Google account rather than the configured one.
  */
@@ -640,10 +679,10 @@ export function buildSendPreview(ctx: SendCoreBeforeSendCtx, language: DialogLan
     return said.massSend(String(ctx.uniqueRecipientCount), from, recipients, singleLine(ctx.subject), bodyPreview);
   }
   const copies = joinPrompts([
-    ctx.cc.length > 0 ? said.cc(previewAddressList(ctx.cc)) : pv``,
-    ctx.bcc.length > 0 ? said.bcc(previewAddressList(ctx.bcc)) : pv``,
+    ctx.cc.length > 0 ? said.cc(previewAddressValues(ctx.cc)) : pv``,
+    ctx.bcc.length > 0 ? said.bcc(previewAddressValues(ctx.bcc)) : pv``,
   ], '');
-  return said.send(previewAddressList(ctx.to), copies, singleLine(ctx.subject), from, bodyPreview);
+  return said.send(previewAddressValues(ctx.to), copies, singleLine(ctx.subject), from, bodyPreview);
 }
 
 /**

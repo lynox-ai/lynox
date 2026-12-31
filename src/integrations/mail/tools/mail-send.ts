@@ -12,7 +12,7 @@
 import type { IAgent, ToolEntry } from '../../../types/index.js';
 import type { MailContext } from '../context.js';
 import {
-  buildSendPreview,
+  buildSendPreview, buildSendLine,
   parseAddressList,
   recipientFieldTargets,
   sendMail,
@@ -156,8 +156,9 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
           }
           if (!promptUser) return false;
           const preview = buildSendPreview(sendCtx, agent.dialogLanguage ?? 'en');
+          const line = buildSendLine(sendCtx, agent.dialogLanguage ?? 'en');
           // Only the `send` key sends; a label, a typed "ja" or any other text does not.
-          consent = decideConsent('send', await promptUser(preview, consentOptions('send'), consentMeta('send')));
+          consent = decideConsent('send', await promptUser(preview, consentOptions('send'), consentMeta('send', line !== undefined ? { line } : undefined)));
           return consent === 'send';
         },
       };
