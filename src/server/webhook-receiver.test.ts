@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createHmac, createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { connect } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { InboundEventStore } from '../core/inbound-events.js';
 import { MANDATE_TAG_PREFIX } from '../core/request-principal.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { WebhookDeliveryCounts, windowStartOf } from '../core/webhook-alarm.js';
-import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, WebhookReceiver, isCanonicalRequestPath, redactWebhookPath, webhookRouteToken } from './webhook-receiver.js';
+import { BUSY_RETRY_AFTER_SECONDS, MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, WebhookReceiver, isCanonicalRequestPath, redactWebhookPath, webhookRouteToken, type WebhookReceiverDeps } from './webhook-receiver.js';
 
 /**
  * The receiver against a real engine database and a real HTTP server, so the order inside a
@@ -31,6 +31,7 @@ let engine: EngineDb;
 let triggers: TriggerStore;
 let ledger: InboundEventStore;
 let receiver: WebhookReceiver;
+let deps: WebhookReceiverDeps;
 let server: Server;
 let base: string;
 let secretValue: string | null;
@@ -140,13 +141,14 @@ beforeEach(async () => {
     vaultKeys: [], status: 'active',
   });
   counts = new WebhookDeliveryCounts(engine, () => ALARM_NOW);
-  receiver = new WebhookReceiver({
+  deps = {
     findReceiver: (hash) => triggers.findWebhookReceiver(hash),
     connection: (id) => connections.get(id),
     secret: (name) => (name === 'SHOPIFY_CLIENT_SECRET' ? secretValue : null),
     ledger,
     count: (id, outcome) => { counts.count(id, outcome); },
-  }, { maxBodyBytes: MAX_BODY, failureLimit: FAILURE_LIMIT });
+  };
+  receiver = new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, failureLimit: FAILURE_LIMIT });
   server = createServer((req, res) => {
     const token = webhookRouteToken(new URL(req.url ?? '/', 'http://localhost').pathname);
     if (token === null) { res.writeHead(404); res.end(); return; }
@@ -489,6 +491,117 @@ describe('the failure budget', () => {
     const body = '{"id":9}';
     expect((await deliver(two, body)).status).toBe(200);
     expect((await deliver(two, body)).status).toBe(200);
+  });
+});
+
+/**
+ * Open a request that announces a body (a length, or chunked) and send none of it, so the
+ * receiver holds a reservation for it while it waits. The socket stays open until destroyed.
+ */
+function hold(token: string, length: number | 'chunked'): Socket {
+  const { port } = new URL(base);
+  const socket = connect(Number(port), '127.0.0.1');
+  socket.on('error', () => { /* destroyed by the test or the server */ });
+  const framing = length === 'chunked' ? 'Transfer-Encoding: chunked' : `Content-Length: ${String(length)}`;
+  socket.write(`POST /api/webhooks/${token} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nx-shopify-shop-domain: ${SHOP_HOST}\r\n${framing}\r\n\r\n`);
+  return socket;
+}
+
+async function until(check: () => boolean, what: string): Promise<void> {
+  const end = Date.now() + 3000;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+// The bytes being read at once are bounded for the instance and for each trigger, the
+// sender is told to come back, and every way out of a read gives its bytes back.
+describe('the budget of bytes being read', () => {
+  const held: Socket[] = [];
+  afterEach(() => { for (const s of held.splice(0)) s.destroy(); });
+
+  function budget(maxInflightBytes: number, readTimeoutMs?: number): void {
+    receiver = new WebhookReceiver(deps, { maxBodyBytes: MAX_BODY, failureLimit: FAILURE_LIMIT, maxInflightBytes, readTimeoutMs });
+  }
+
+  it('answers busy, with Retry-After and before a byte is read, once the instance budget is held', async () => {
+    budget(4 * MAX_BODY);
+    for (const id of ['t1', 't2', 't3', 't4']) held.push(hold(webhookTrigger(id), MAX_BODY));
+    await until(() => receiver.inflight.inUse() === 4 * MAX_BODY, 'four reservations');
+    const head = await answerWithoutBody(`/api/webhooks/${webhookTrigger('t5')}`, 1);
+    expect(head).toMatch(/^HTTP\/1\.1 503/);
+    expect(head).toMatch(new RegExp(`\\r\\nretry-after: ${String(BUSY_RETRY_AFTER_SECONDS)}\\r\\n`, 'i'));
+    // Busy judges nothing about the sender: no failure is counted.
+    expect(receiver.failures.size).toBe(0);
+    expect(counts.window('t5', windowStartOf(ALARM_NOW))).toBeUndefined();
+  });
+
+  it('lets one trigger hold a quarter of it, while another trigger is still answered', async () => {
+    budget(8 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    held.push(hold(one, MAX_BODY), hold(one, MAX_BODY));
+    await until(() => receiver.inflight.inUse('t1') === 2 * MAX_BODY, 'the first trigger\'s share');
+    expect(await answerWithoutBody(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
+    const res = await deliver(webhookTrigger('t2'), '{"id":21}');
+    expect(res.status).toBe(200);
+    expect(receiver.inflight.inUse('t2')).toBe(0);
+  });
+
+  it('reserves the whole cap for a body without a length', async () => {
+    budget(4 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    held.push(hold(one, 'chunked'));
+    await until(() => receiver.inflight.inUse('t1') === MAX_BODY, 'the chunked reservation');
+    expect(await answerWithoutBody(`/api/webhooks/${one}`, 1)).toMatch(/^HTTP\/1\.1 503/);
+  });
+
+  it('refuses an unknown token as before while the budget is held: it reserves nothing', async () => {
+    budget(4 * MAX_BODY);
+    for (const id of ['t1', 't2', 't3', 't4']) held.push(hold(webhookTrigger(id), MAX_BODY));
+    await until(() => receiver.inflight.inUse() === 4 * MAX_BODY, 'four reservations');
+    expect(await answerWithoutBody(`/api/webhooks/${mintRouteToken().token}`, 1)).toMatch(/^HTTP\/1\.1 401/);
+  });
+
+  it('gives the bytes back when the sender goes away mid-body', async () => {
+    budget(4 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    const socket = hold(one, MAX_BODY);
+    await until(() => receiver.inflight.inUse() === MAX_BODY, 'the reservation');
+    socket.write('{"id":');
+    socket.destroy();
+    await until(() => receiver.inflight.inUse() === 0, 'the release after the sender left');
+    expect(receiver.inflight.inUse('t1')).toBe(0);
+    expect((await deliver(one, '{"id":22}')).status).toBe(200);
+  });
+
+  it('gives the bytes back on a refusal and on an acceptance', async () => {
+    budget(4 * MAX_BODY);
+    const one = webhookTrigger('t1');
+    expect((await deliver(one, '{"id":23}', { 'x-shopify-hmac-sha256': sign('other') })).status).toBe(401);
+    expect(receiver.inflight.inUse()).toBe(0);
+    expect((await deliver(one, '{"id":23}')).status).toBe(200);
+    expect(receiver.inflight.inUse()).toBe(0);
+  });
+
+  it('refuses a sender that trickles once reading takes longer than allowed, and gives its bytes back', async () => {
+    budget(4 * MAX_BODY, 200);
+    const token = webhookTrigger('t1');
+    const { port } = new URL(base);
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), '127.0.0.1');
+      held.push(socket);
+      let data = '';
+      const timer = setTimeout(() => { reject(new Error(`no answer to a trickling body: ${data}`)); }, 2000);
+      socket.on('data', (chunk: Buffer) => {
+        data += chunk.toString('utf8');
+        if (data.includes('\r\n\r\n')) { clearTimeout(timer); resolve(data); }
+      });
+      socket.on('error', () => { /* closed by the server */ });
+      socket.write(`POST /api/webhooks/${token} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{`);
+    });
+    expect(answer).toMatch(/^HTTP\/1\.1 401/);
+    await until(() => receiver.inflight.inUse() === 0, 'the release after the deadline');
   });
 });
 

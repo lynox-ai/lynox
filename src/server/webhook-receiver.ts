@@ -6,13 +6,19 @@
  * 1. The token is hashed and looked up before any body byte is read. A miss, a trigger that
  *    does not accept deliveries now, or one without what its verifier needs answers the one
  *    refusal and closes the connection unread.
- * 2. The body is read as bytes, capped, before anything parses it.
+ * 2. The body is read as bytes, capped, before anything parses it. Before the first byte, its
+ *    length is reserved from one budget for all triggers ({@link InflightBytes}), of which one
+ *    trigger may hold a quarter; when there is no room the request is answered 503 with
+ *    Retry-After, its body unread. Reading has a deadline, so a sender that trickles gives its
+ *    reservation back.
  * 3. The verifier checks the raw bytes. Nothing is stored before it passes.
  * 4. The verified delivery is recorded in `inbound_events`; recording is the 200.
  *
  * Every refusal answers the same status and body, whether the token is unknown, the trigger is
  * switched off, the body is too large or the signature is wrong. Equal timing is not promised:
- * the token's 256 bits are the defence against guessing, not the answer.
+ * the token's 256 bits are the defence against guessing, not the answer. The one other answer is
+ * the busy 503 of step 2. It tells that a token is known, but only while the budget is full, and
+ * an unknown token reserves nothing: only a sender who already holds a token can fill it.
  *
  * Rate limits: an unknown token creates no limiter key; it costs one indexed lookup. Failures at
  * a known token are counted per trigger ({@link FailureBudget}). A verified new delivery is never
@@ -96,6 +102,46 @@ export const QUEUE_FULL_REASON = `The trigger already had ${String(MAX_WAITING_E
  * verified, because before verification nothing tells junk from a genuine delivery. Each
  * request is bounded by the body cap. The count is what the failure alarm reads.
  */
+/**
+ * Bytes being read at once, across every trigger: N slow bodies at a known token would otherwise
+ * hold up to N times the body cap. One trigger may hold at most a share of it, so a token that
+ * got out cannot lock out the deliveries of every other trigger. In memory and per process. A
+ * reservation is taken before the first byte and given back once reading has ended: read in
+ * full, cut off, abandoned or past its deadline.
+ */
+export class InflightBytes {
+  private used = 0;
+  private readonly perKey = new Map<string, number>();
+  readonly perKeyLimit: number;
+
+  constructor(readonly limit: number, share = 4) {
+    this.perKeyLimit = Math.floor(limit / share);
+  }
+
+  /** Reserve `bytes` for `key`; false, and nothing reserved, when either budget has no room. */
+  reserve(key: string, bytes: number): boolean {
+    const held = this.perKey.get(key) ?? 0;
+    if (this.used + bytes > this.limit || held + bytes > this.perKeyLimit) return false;
+    this.used += bytes;
+    this.perKey.set(key, held + bytes);
+    return true;
+  }
+
+  release(key: string, bytes: number): void {
+    this.used = Math.max(0, this.used - bytes);
+    const held = (this.perKey.get(key) ?? 0) - bytes;
+    if (held > 0) this.perKey.set(key, held); else this.perKey.delete(key);
+  }
+
+  /** Bytes reserved now, all keys or one (tests). */
+  inUse(key?: string): number {
+    return key === undefined ? this.used : this.perKey.get(key) ?? 0;
+  }
+}
+
+/** How long a sender is asked to wait after the busy answer. */
+export const BUSY_RETRY_AFTER_SECONDS = 10;
+
 export class FailureBudget {
   private readonly windows = new Map<string, { count: number; resetAt: number }>();
 
@@ -147,6 +193,10 @@ export interface WebhookReceiverDeps {
 export interface WebhookReceiverOptions {
   /** Largest body read; a larger one is refused before verification. */
   maxBodyBytes?: number | undefined;
+  /** Bytes read at once across all triggers; a request that does not fit is answered busy. */
+  maxInflightBytes?: number | undefined;
+  /** How long reading one body may take; past it the body is refused and its bytes given back. */
+  readTimeoutMs?: number | undefined;
   failureLimit?: number | undefined;
   failureWindowMs?: number | undefined;
   now?: (() => number) | undefined;
@@ -161,9 +211,15 @@ type Verification = (
 export class WebhookReceiver {
   readonly maxBodyBytes: number;
   readonly failures: FailureBudget;
+  readonly inflight: InflightBytes;
+  readonly readTimeoutMs: number;
 
   constructor(private readonly deps: WebhookReceiverDeps, opts: WebhookReceiverOptions = {}) {
     this.maxBodyBytes = opts.maxBodyBytes ?? 1024 * 1024;
+    this.inflight = new InflightBytes(opts.maxInflightBytes ?? 32 * 1024 * 1024);
+    // A provider sends a body in one go; a sender that trickles must not hold its reservation
+    // until the server's own request timeout.
+    this.readTimeoutMs = opts.readTimeoutMs ?? 15_000;
     this.failures = new FailureBudget(opts.failureLimit ?? 30, opts.failureWindowMs ?? 15 * 60_000, opts.now);
   }
 
@@ -189,7 +245,16 @@ export class WebhookReceiver {
       refuse(req, res);
       return;
     }
-    const body = await readCapped(req, this.maxBodyBytes);
+    // A body without a length (chunked) may run to the cap, so the cap is what it reserves.
+    const reserved = req.headers['content-length'] === undefined ? this.maxBodyBytes : declared;
+    // Not a failure: nothing about the sender was judged, and the alarm blames the secret.
+    if (!this.inflight.reserve(trigger.id, reserved)) { busy(req, res); return; }
+    let body: Buffer | null;
+    try {
+      body = await readCapped(req, this.maxBodyBytes, this.readTimeoutMs);
+    } finally {
+      this.inflight.release(trigger.id, reserved);
+    }
     if (body === null) {
       this.failures.charge(trigger.id);
       refuse(req, res);
@@ -281,30 +346,46 @@ function refuse(req: IncomingMessage, res: ServerResponse): void {
   res.end('{"error":"Unauthorized"}', () => { req.destroy(); });
 }
 
+/** The busy answer: the budget of bytes being read has no room; the body stays unread. */
+function busy(req: IncomingMessage, res: ServerResponse): void {
+  res.writeHead(503, {
+    'Content-Type': 'application/json',
+    'Retry-After': String(BUSY_RETRY_AFTER_SECONDS),
+    'Connection': 'close',
+  });
+  res.end('{"error":"Busy"}', () => { req.destroy(); });
+}
+
 /**
- * The body as bytes, or `null` once it passes `maxBytes` (reading stops there) or when the
- * sender goes away before its end.
+ * The body as bytes, or `null` once it passes `maxBytes` (reading stops there), when the sender
+ * goes away before its end, or when `timeoutMs` passes first. Every way out settles, so the
+ * caller's reservation is always given back.
  */
-function readCapped(req: IncomingMessage, maxBytes: number): Promise<Buffer | null> {
+function readCapped(req: IncomingMessage, maxBytes: number, timeoutMs: number): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
     let done = false;
+    const finish = (value: Buffer | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      req.off('data', onData);
+      if (value === null) req.pause();
+      resolve(value);
+    };
     const onData = (chunk: Buffer): void => {
       if (done) return;
       bytes += chunk.length;
-      if (bytes > maxBytes) {
-        done = true;
-        req.off('data', onData);
-        req.pause();
-        resolve(null);
-        return;
-      }
+      if (bytes > maxBytes) { finish(null); return; }
       chunks.push(chunk);
     };
+    const timer = setTimeout(() => { finish(null); }, timeoutMs);
     req.on('data', onData);
-    req.on('end', () => { if (!done) { done = true; resolve(Buffer.concat(chunks)); } });
-    req.on('error', () => { if (!done) { done = true; resolve(null); } });
+    req.on('end', () => { finish(Buffer.concat(chunks)); });
+    req.on('error', () => { finish(null); });
+    // A sender that goes away mid-body with neither `end` nor `error`.
+    req.on('close', () => { finish(null); });
   });
 }
 
