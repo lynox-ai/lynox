@@ -8,7 +8,7 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { BULK_HALT_REASONS, BulkLedger } from '../core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../core/request-principal.js';
-import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN, bulkHaltOwnerOnly } from '../core/bulk-notices.js';
+import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN, BULK_HALT_OWNER_ONLY_STATUS, bulkHaltForModel, bulkHaltOwnerOnly } from '../core/bulk-notices.js';
 import { mintBulkContract } from '../core/bulk-external.js';
 import { recordPlannerOrigin } from '../core/planner-origin.js';
 import { BULK_RUN_MANDATE_NEUTRAL, BULK_RUN_MANDATE_SEES } from './bulk-run-reader.js';
@@ -140,6 +140,28 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
       }
     });
   }
+
+  // The accepted limit: a mandate tells the two causes apart only by what
+  // the run is, its target, which it reads as the owner does. On the same target the two read alike.
+  it('gives a mandate the same answer for either owner-only cause on the same target, apart from the run\'s own id and time', async () => {
+    const chat = await newChat();
+    const [a, b] = [await haltedOn(OWNER_ONLY[0][1], chat), await haltedOn(OWNER_ONLY[1][1], chat)];
+    for (const read of [detail, listed]) {
+      const [ra, rb] = [await read(a, mandateCookie()), await read(b, mandateCookie())] as unknown as [Record<string, unknown>, Record<string, unknown>];
+      expect(Object.keys(ra).sort()).toEqual(Object.keys(rb).sort());
+      const differ = Object.keys(ra).filter((k) => JSON.stringify(ra[k]) !== JSON.stringify(rb[k]));
+      expect(differ.filter((k) => k !== 'id' && k !== 'createdAt')).toEqual([]);
+      // Control: the owner reads the two apart.
+      const [oa, ob] = [await read(a), await read(b)];
+      expect(oa.haltKey).not.toBe(ob.haltKey);
+    }
+  });
+
+  it('gives a model one line for both owner-only causes, so the line names neither', () => {
+    const lines = OWNER_ONLY.map(([, text]) => bulkHaltForModel(text, 'status', 'en'));
+    expect(lines).toEqual([BULK_HALT_OWNER_ONLY_STATUS, BULK_HALT_OWNER_ONLY_STATUS]);
+    expect(bulkHaltForModel(BULK_HALT_REASONS.consentOutdated, 'status', 'en')).toBeNull();
+  });
 
   it('gives a mandate a halt that is not owner-only as it gives the owner', async () => {
     const id = await haltedOn(BULK_HALT_REASONS.consentOutdated);

@@ -359,7 +359,7 @@ describe('a data-store run halts on a table it may not write to', () => {
     // the reason would tell a chat that does not see the table that a store chat's data is in it.
     for (const input of [{ run_id: runId }, {}]) {
       const said = await bulkStatusTool.handler(input, planner());
-      expect(said).toContain('Halted: this run cannot go on. The user sees why on its run page, outside this chat.');
+      expect(said).toContain('Halted: the user sees on its run page, outside this chat, why the run stopped and what it takes to go on.');
       expect(said).not.toContain('continue');
       expect(said).not.toContain('store chat');
       expect(said).not.toContain(BULK_HALT_REASONS.targetCollectionChanged);
