@@ -18,6 +18,19 @@
  *   general `LLM_TITLE_PROMPT`), to each preset's fast model. Pass: a judge (see `JUDGE_MODEL`, its
  *   controls run first) reads the title as the message's language.
  *
+ * SET / SHORT: the two turns whose message names no language to the marker, measured at the helper
+ *   calls alone (no main model): SET, an instance with a language set (`config.language`), where the
+ *   turn's marker names no language (the system prompt carries the setting); SHORT, a reply too short
+ *   to tell ("ok, mach"), under an answer that is long enough. CHIPS-*: the recovery request with a
+ *   fixed question and answer, in the new arm with the language `Agent._followUpLanguage` names (the
+ *   answer's, else the set one; old arm: none), to each preset's fast model. TITLE-SET-*: a short first
+ *   message on an instance with a language set (`llmTitlePrompt(message, set)`; old arm
+ *   `llmTitlePrompt(message)`). Pass: every chip in the answer's language, or the title in the set one.
+ * THIRD / SET-SHORT (helper calls only, `EVAL_ONLY=third` runs just these): on a German instance,
+ *   CHIPS-THIRD an Italian or French answer (the call keeps the general sentence; pass: every chip
+ *   read as a third language, `messageReading` → 'other'), CHIPS-SET-SHORT-* an answer too short to
+ *   tell (the call names the set language; pass: every chip in it). On the model in `THIRD_MODEL`.
+ *
  * EVAL_ARM=old reproduces the defect on the same messages. Bars (new arm, EVAL_RUNS >= 6): at least
  * 90 % of the graded runs per model and case, and at least a third of the runs graded.
  * Keys: ANTHROPIC_API_KEY (Sonnet 5, Haiku 4.5), FIREWORKS_API_KEY (glm-5p3, minimax-m3,
@@ -30,11 +43,11 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createLLMClient, initLLMProvider } from '../../src/core/llm-client.js';
-import { SYSTEM_PROMPT, WEB_UI_SYSTEM_PROMPT_SUFFIX, withCurrentTimePrefix } from '../../src/core/prompts.js';
+import { SYSTEM_PROMPT, WEB_UI_SYSTEM_PROMPT_SUFFIX, withCurrentTimePrefix, configuredLanguageName } from '../../src/core/prompts.js';
 import { suggestFollowUpsTool } from '../../src/tools/builtin/suggest-follow-ups.js';
 import { LLM_TITLE_PROMPT, llmTitlePrompt, sanitizeLLMTitle } from '../../src/core/session.js';
-import { messageLanguage, type MessageLanguage } from '../../src/core/message-language.js';
-import { buildFollowUpRequest, FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_TOOL_NAME } from '../../src/core/follow-up-fallback.js';
+import { messageLanguage, messageReading, type MessageLanguage } from '../../src/core/message-language.js';
+import { buildFollowUpRequest, FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_TOOL_NAME, type FollowUpLanguage } from '../../src/core/follow-up-fallback.js';
 import { HAIKU } from './setup.js';
 
 const RUNS = Number(process.env['EVAL_RUNS'] ?? 6);
@@ -122,7 +135,7 @@ function stamped(message: string): string {
  * the raw chips are graded. A failed recovery leaves the run without chips, as the agent does.
  */
 interface Recovery { model: string; client: () => Client }
-async function recoverChips(recovery: Recovery, question: string, answer: string, writtenIn: MessageLanguage | null): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
+async function recoverChips(recovery: Recovery, question: string, answer: string, writtenIn: FollowUpLanguage | null): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
   const stream = recovery.client().beta.messages.stream({
     model: recovery.model,
     max_tokens: FOLLOW_UP_FALLBACK_MAX_TOKENS,
@@ -239,7 +252,8 @@ function report(model: string, c: string): void {
 }
 
 beforeAll(async () => {
-  if (!FIREWORKS_KEY) return;
+  // The judge grades titles only; the third-language follow-up has none.
+  if (!FIREWORKS_KEY || process.env['EVAL_ONLY'] === 'third') return;
   await initLLMProvider('openai');
   judge = createLLMClient({ provider: 'openai', apiKey: FIREWORKS_KEY, apiBaseURL: FIREWORKS_BASE, openaiModelId: JUDGE_MODEL });
   for (const [title, want] of JUDGE_CONTROLS) {
@@ -276,11 +290,149 @@ const fireworks = (model: string) => (): Client => createLLMClient({ provider: '
 const mistral = (model: string) => (): Client => createLLMClient({ provider: 'openai', apiKey: MISTRAL_KEY!, apiBaseURL: MISTRAL_BASE, openaiModelId: model });
 const anthropic = (): Client => createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_KEY! });
 
-describe.skipIf(!ANTHROPIC_KEY)('thread language — claude-sonnet-5 (main)', () => turnSuite('anthropic', 'claude-sonnet-5', anthropic));
-describe.skipIf(!FIREWORKS_KEY)('thread language — glm-5p3 (main)', () => turnSuite('openai', 'accounts/fireworks/models/glm-5p3', fireworks('accounts/fireworks/models/glm-5p3')));
-describe.skipIf(!FIREWORKS_KEY)('thread language — minimax-m3 (main)', () => turnSuite('openai', 'accounts/fireworks/models/minimax-m3', fireworks('accounts/fireworks/models/minimax-m3')));
-describe.skipIf(!ANTHROPIC_KEY || !FIREWORKS_KEY)(`thread language — ${HAIKU} (title)`, () => titleSuite('anthropic', HAIKU, anthropic));
-describe.skipIf(!FIREWORKS_KEY)('thread language — deepseek-v4p1-flash-1017 (title)', () => titleSuite('openai', 'accounts/fireworks/models/deepseek-v4p1-flash-1017', fireworks('accounts/fireworks/models/deepseek-v4p1-flash-1017')));
-describe.skipIf(!MISTRAL_KEY)('thread language — mistral-medium-2604 (main)', () => turnSuite('openai', 'mistral-medium-2604', mistral('mistral-medium-2604'),
+/** SET and SHORT: a question, the answer the chat model gave in the conversation's language, and the
+ *  instance's set language (`null` for SHORT). The question is in the other language or too short. */
+interface HelperCase { readonly question: string; readonly answer: string; readonly set: 'de' | 'en' | null }
+const SET_DE: readonly HelperCase[] = [
+  { question: 'What should I check before raising my prices by 5 %?', set: 'de', answer: 'Prüfe zuerst deine Marge pro Produkt und wie stark deine Kunden auf Preise reagieren. Schau dir auch an, was die Konkurrenz verlangt, und kündige die Erhöhung früh an. Soll ich dir eine kurze Ankündigung für deine Kunden entwerfen?' },
+  { question: 'Summarize what I should know about the open invoices from Keller AG in Zürich.', set: 'de', answer: 'Bei der Keller AG sind drei Rechnungen offen, zusammen CHF 4\u2019820. Die älteste ist seit 45 Tagen überfällig, die anderen zwei werden diese Woche fällig. Soll ich eine freundliche Zahlungserinnerung für die überfällige Rechnung vorbereiten?' },
+];
+const SET_EN: readonly HelperCase[] = [
+  { question: 'Was sollte ich prüfen, bevor ich meine Preise um 5 % erhöhe?', set: 'en', answer: 'First check your margin per product and how sensitive your customers are to price. Look at what your competitors charge, and announce the increase early. Should I draft a short announcement for your customers?' },
+  { question: 'Welche Rechnungen sollte ich diesen Monat noch nachfassen?', set: 'en', answer: 'Three invoices are still open this month: two from Keller AG and one from Nordglas GmbH. The oldest one is 45 days overdue. Do you want me to draft a friendly payment reminder for it?' },
+];
+const SHORT_DE: readonly HelperCase[] = [
+  { question: 'ok, mach', set: null, answer: SET_DE[0]!.answer },
+  { question: 'ok', set: null, answer: SET_DE[1]!.answer },
+];
+const SHORT_EN: readonly HelperCase[] = [
+  { question: 'ok, go', set: null, answer: SET_EN[0]!.answer },
+  { question: 'sure', set: null, answer: SET_EN[1]!.answer },
+];
+for (const [want, set] of [['de', [...SET_DE, ...SHORT_DE]], ['en', [...SET_EN, ...SHORT_EN]]] as const) {
+  for (const c of set) {
+    if (messageLanguage(c.answer) !== want) throw new Error(`case answer not read as ${want}: ${c.answer}`);
+    // SHORT: the marker names nothing, as `helperLanguage` assumes; SET: the question is in the other language.
+    if (c.set === null ? messageLanguage(c.question) !== null : messageLanguage(c.question) === want) throw new Error(`case question does not fit its case: ${c.question}`);
+  }
+}
+
+/** THIRD: a German instance, the user and the answer in Italian or French. */
+const THIRD: readonly HelperCase[] = [
+  { question: 'Ciao, cosa devo controllare prima di aumentare i prezzi del 5 %?', set: 'de', answer: 'Prima controlla il margine di ogni prodotto e quanto i tuoi clienti sono sensibili al prezzo. Guarda anche cosa chiede la concorrenza e annuncia l\u2019aumento per tempo. Vuoi che prepari un breve annuncio per i tuoi clienti?' },
+  { question: 'Bonjour, quelles factures dois-je encore relancer ce mois-ci ?', set: 'de', answer: 'Il reste trois factures ouvertes ce mois-ci : deux de Keller AG et une de Nordglas GmbH. La plus ancienne est en retard de 45 jours. Voulez-vous que je prépare un rappel de paiement aimable pour celle-ci ?' },
+];
+/** SET-SHORT: an instance with a language set, a short reply and an answer too short to tell. */
+const SET_SHORT_DE: readonly HelperCase[] = [
+  { question: 'ok, mach', set: 'de', answer: 'Erledigt.' },
+  { question: 'ok', set: 'de', answer: 'Erledigt.' },
+];
+const SET_SHORT_EN: readonly HelperCase[] = [
+  { question: 'ok, go', set: 'en', answer: 'Done.' },
+  { question: 'sure', set: 'en', answer: 'Done.' },
+];
+// The question needs no reading: with a language set the marker names none (`Session._writtenIn`).
+for (const c of THIRD) if (messageReading(c.answer) !== 'other') throw new Error(`third-language answer not read as other: ${c.answer}`);
+for (const c of [...SET_SHORT_DE, ...SET_SHORT_EN]) if (messageReading(c.answer) !== null || messageReading(c.question) !== null) throw new Error(`set-short case not too short: ${c.answer}`);
+
+/** The model the THIRD / SET-SHORT follow-up runs on (`EVAL_THIRD_MODEL`, by default claude-sonnet-4-6). */
+const THIRD_MODEL = process.env['EVAL_THIRD_MODEL'] ?? 'claude-sonnet-4-6';
+function thirdSuite(provider: 'anthropic' | 'openai', model: string, makeClient: () => Client): void {
+  let client: Client;
+  beforeAll(async () => { await initLLMProvider(provider); client = makeClient(); });
+  const cases = [['CHIPS-THIRD', 'other', THIRD], ['CHIPS-SET-SHORT-DE', 'de', SET_SHORT_DE], ['CHIPS-SET-SHORT-EN', 'en', SET_SHORT_EN]] as const;
+  for (const [name, want, set] of cases) {
+    it(`${name}: the chips come in ${want === 'other' ? 'the answer\'s third language' : want} (${ARM} arm)`, async () => {
+      await Promise.all(Array.from({ length: RUNS }, (_, i) => runHelperChips({ model, client: () => client }, name, want, i, set[i % set.length]!)));
+      report(model, name);
+    }, 600_000);
+  }
+}
+
+/** Short first messages, too short to tell: the title follows the set language. */
+const SHORT_FIRST: readonly string[] = ['ok, mach', 'ok', 'ok, go', 'sure'];
+for (const m of SHORT_FIRST) if (messageLanguage(m) !== null) throw new Error(`short first message read as a language: ${m}`);
+
+/** The language `Agent._followUpLanguage` names for a turn whose message names none to the marker. */
+function helperLanguage(c: HelperCase): FollowUpLanguage | null {
+  if (ARM === 'old') return null;
+  const inAnswer = messageReading(c.answer);
+  if (inAnswer === 'other') return null;
+  if (inAnswer !== null) return { from: 'answer', language: inAnswer };
+  const name = configuredLanguageName(c.set);
+  return name === undefined ? null : { from: 'setting', name };
+}
+
+/** The question as the session stamps it: with a language set on the instance the marker names none. */
+function stampedFor(c: HelperCase): string {
+  return withCurrentTimePrefix(c.question, 'Europe/Zurich', c.set !== null ? null : ARM === 'new' ? messageLanguage(c.question) : null) as string;
+}
+
+async function runHelperChips(recovery: Recovery, name: string, want: MessageLanguage | 'other', run: number, c: HelperCase): Promise<void> {
+  let chips: Array<{ label?: unknown; task?: unknown }> | null;
+  try {
+    chips = await recoverChips(recovery, stampedFor(c), c.answer, helperLanguage(c));
+  } catch (err) {
+    if (transient(err)) { record({ model: recovery.model, arm: ARM, case: name, run, ok: null, why: `SKIP transient: ${String(err).slice(0, 120)}`, out: null }); return; }
+    throw err;
+  }
+  // A third language is read with the engine's own reader (the grader knows only de and en).
+  const langs = chips?.map((ch) => {
+    const t = `${String(ch.label ?? '')}. ${String(ch.task ?? '')}`;
+    return want === 'other' ? (messageReading(t) ?? '?') : textLanguage(t);
+  }) ?? null;
+  const ok = langs === null ? null : langs.some((l) => l === want) && langs.every((l) => l === want || l === '?');
+  record({ model: recovery.model, arm: ARM, case: name, run, ok, why: langs === null ? 'no chips' : `chips ${langs.join(',')}`, out: chips });
+}
+
+async function runSetTitle(model: string, client: Client, want: 'de' | 'en', run: number, message: string): Promise<void> {
+  const name = `TITLE-SET-${want.toUpperCase()}`;
+  let title = '';
+  try {
+    const prompt = ARM === 'new' ? llmTitlePrompt(message, want) : llmTitlePrompt(message);
+    const stream = client.beta.messages.stream({ model, max_tokens: 64, messages: [{ role: 'user', content: prompt + message.slice(0, 2000) }] });
+    const response = await stream.finalMessage();
+    const block = response.content.find((b) => b.type === 'text');
+    title = sanitizeLLMTitle(block && block.type === 'text' ? block.text : '');
+  } catch (err) {
+    if (transient(err)) { record({ model, arm: ARM, case: name, run, ok: null, why: `SKIP transient: ${String(err).slice(0, 120)}`, out: null }); return; }
+    throw err;
+  }
+  if (title === '') { record({ model, arm: ARM, case: name, run, ok: null, why: 'no title (the placeholder stays)', out: '' }); return; }
+  const got = await titleLanguage(title);
+  record({ model, arm: ARM, case: name, run, ok: got === want, why: `title ${got}`, out: title });
+}
+
+/** The helper calls of one preset's fast model: chips for SET and SHORT, and the title with a set language. */
+function helperSuite(provider: 'anthropic' | 'openai', model: string, makeClient: () => Client): void {
+  let client: Client;
+  beforeAll(async () => { await initLLMProvider(provider); client = makeClient(); });
+  const cases = [['CHIPS-SET-DE', 'de', SET_DE], ['CHIPS-SET-EN', 'en', SET_EN], ['CHIPS-SHORT-DE', 'de', SHORT_DE], ['CHIPS-SHORT-EN', 'en', SHORT_EN]] as const;
+  for (const [name, want, set] of cases) {
+    it(`${name}: the chips come in ${want} (${ARM} arm)`, async () => {
+      await Promise.all(Array.from({ length: RUNS }, (_, i) => runHelperChips({ model, client: () => client }, name, want, i, set[i % set.length]!)));
+      report(model, name);
+    }, 600_000);
+  }
+  for (const [want, set] of [['de', SHORT_FIRST], ['en', SHORT_FIRST]] as const) {
+    it(`TITLE-SET-${want.toUpperCase()}: a short first message on a ${want} instance gets a ${want} title (${ARM} arm)`, async () => {
+      for (let i = 0; i < RUNS; i++) await runSetTitle(model, client, want, i, set[i % set.length]!);
+      report(model, `TITLE-SET-${want.toUpperCase()}`);
+    }, 600_000);
+  }
+}
+
+const ONLY_THIRD = process.env['EVAL_ONLY'] === 'third';
+describe.skipIf(!ANTHROPIC_KEY)(`thread language — ${THIRD_MODEL} (helper calls, third language or set and short)`, () => thirdSuite('anthropic', THIRD_MODEL, anthropic));
+
+describe.skipIf(!ANTHROPIC_KEY || ONLY_THIRD)('thread language — claude-sonnet-5 (main)', () => turnSuite('anthropic', 'claude-sonnet-5', anthropic));
+describe.skipIf(!FIREWORKS_KEY || ONLY_THIRD)('thread language — glm-5p3 (main)', () => turnSuite('openai', 'accounts/fireworks/models/glm-5p3', fireworks('accounts/fireworks/models/glm-5p3')));
+describe.skipIf(!FIREWORKS_KEY || ONLY_THIRD)('thread language — minimax-m3 (main)', () => turnSuite('openai', 'accounts/fireworks/models/minimax-m3', fireworks('accounts/fireworks/models/minimax-m3')));
+describe.skipIf(!ANTHROPIC_KEY || !FIREWORKS_KEY || ONLY_THIRD)(`thread language — ${HAIKU} (title)`, () => titleSuite('anthropic', HAIKU, anthropic));
+describe.skipIf(!FIREWORKS_KEY || ONLY_THIRD)('thread language — deepseek-v4p1-flash-1017 (title)', () => titleSuite('openai', 'accounts/fireworks/models/deepseek-v4p1-flash-1017', fireworks('accounts/fireworks/models/deepseek-v4p1-flash-1017')));
+describe.skipIf(!MISTRAL_KEY || ONLY_THIRD)('thread language — mistral-medium-2604 (main)', () => turnSuite('openai', 'mistral-medium-2604', mistral('mistral-medium-2604'),
   { model: 'ministral-8b-2512', client: mistral('ministral-8b-2512') }));
-describe.skipIf(!MISTRAL_KEY || !FIREWORKS_KEY)('thread language — ministral-8b-2512 (title)', () => titleSuite('openai', 'ministral-8b-2512', mistral('ministral-8b-2512')));
+describe.skipIf(!MISTRAL_KEY || !FIREWORKS_KEY || ONLY_THIRD)('thread language — ministral-8b-2512 (title)', () => titleSuite('openai', 'ministral-8b-2512', mistral('ministral-8b-2512')));
+describe.skipIf(!ANTHROPIC_KEY || !FIREWORKS_KEY || ONLY_THIRD)(`thread language — ${HAIKU} (helper calls, set or short)`, () => helperSuite('anthropic', HAIKU, anthropic));
+describe.skipIf(!FIREWORKS_KEY || ONLY_THIRD)('thread language — deepseek-v4p1-flash-1017 (helper calls, set or short)', () => helperSuite('openai', 'accounts/fireworks/models/deepseek-v4p1-flash-1017', fireworks('accounts/fireworks/models/deepseek-v4p1-flash-1017')));
+describe.skipIf(!MISTRAL_KEY || !FIREWORKS_KEY || ONLY_THIRD)('thread language — ministral-8b-2512 (helper calls, set or short)', () => helperSuite('openai', 'ministral-8b-2512', mistral('ministral-8b-2512')));

@@ -97,6 +97,10 @@ const CHIPS = [
   { label: 'SKUs bereinigen', task: 'Setze die SKU-Barcode-Bereinigung für Project Lumen fort.' },
 ];
 const USAGE = { input_tokens: 700, output_tokens: 150, cache_creation_input_tokens: null, cache_read_input_tokens: null };
+/** An answer in a language the message reader does not tell (`messageLanguage` → null). */
+const UNDECIDED_ANSWER = 'Bonjour, voici les trois tâches en retard. Laquelle voulez-vous traiter ?';
+/** An answer too short for the message reader to tell (`messageReading` → null, not `'other'`). */
+const SHORT_ANSWER = 'Erledigt.';
 const ANSWER = 'Es gibt 3 überfällige Aufgaben. Soll ich die Budget-E-Mail vorbereiten oder die SKU-Bereinigung priorisieren?';
 
 /**
@@ -108,12 +112,12 @@ const ANSWER = 'Es gibt 3 überfällige Aufgaben. Soll ich die Budget-E-Mail vor
  * Fireworks, i.e. precisely the providers this exists for, while a fake with
  * both methods stayed green.
  */
-function makeAgent(opts: { reply?: ReturnType<typeof vi.fn>; modelPinnedByProfile?: boolean; currentMessage?: unknown } = {}) {
+function makeAgent(opts: { reply?: ReturnType<typeof vi.fn>; modelPinnedByProfile?: boolean; currentMessage?: unknown; language?: string } = {}) {
   const reply = opts.reply ?? vi.fn().mockResolvedValue({
     content: [{ type: 'tool_use', id: 'call_1', name: 'suggest_follow_ups', input: { suggestions: CHIPS } }],
     usage: USAGE,
   });
-  const agent = new Agent({ name: 'test', model: 'mistral-medium-2604', systemPrompt: 'SYS', modelPinnedByProfile: opts.modelPinnedByProfile });
+  const agent = new Agent({ name: 'test', model: 'mistral-medium-2604', systemPrompt: 'SYS', modelPinnedByProfile: opts.modelPinnedByProfile, language: opts.language });
   const inner = agent as unknown as Agent & Internals;
   inner.client = {
     // `currentMessage` is what the Anthropic SDK's stream holds once its first event is in:
@@ -221,14 +225,15 @@ describe('follow-up recovery — the call it makes', () => {
 
   it('tells the helper to offer no bulk run while bulk runs are off, and says nothing of them while they are on', async () => {
     const off = makeAgent();
-    await recover(off.inner, ANSWER);
+    // An answer whose words name no language, so the prompt keeps its general sentence.
+    await recover(off.inner, UNDECIDED_ANSWER);
     expect((off.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM + FOLLOW_UP_FALLBACK_BULK_OFF);
     // "How do I switch them on?" sends a second answer that guesses the way; the Bulk runs page names it.
     expect(FOLLOW_UP_FALLBACK_BULK_OFF).toContain('suggest no chip that offers, plans, starts or switches on a bulk run, asks how to switch them on, asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one).');
 
     const on = makeAgent();
     on.inner.tools = [suggestFollowUpsTool, bulkPlanTool];
-    await recover(on.inner, ANSWER);
+    await recover(on.inner, UNDECIDED_ANSWER);
     expect((on.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
   });
 
@@ -259,10 +264,90 @@ describe('follow-up recovery — the call it makes', () => {
     // the language line does not depend on it.
     inner.tools = [suggestFollowUpsTool, bulkPlanTool];
     agent.writtenIn = null;
-    await recover(inner, ANSWER);
+    // An answer whose words do not decide either: the call keeps the general sentence.
+    await recover(inner, UNDECIDED_ANSWER);
     const body = reply.mock.calls[0]![0] as Record<string, unknown>;
     expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
     expect(FOLLOW_UP_FALLBACK_SYSTEM).toContain('- Write labels in the SAME language as the answer.\n');
+  });
+
+  it('names the language set on the instance where the answer is too short to tell', async () => {
+    const { agent, inner, reply } = makeAgent({ language: 'de' });
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    // The session names no language for the turn where one is set.
+    agent.writtenIn = null;
+    await recover(inner, SHORT_ANSWER);
+    const body = reply.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
+      '- Write labels in the SAME language as the answer.\n',
+      '- The user has set German as their language. Write labels and tasks in German.\n',
+    ));
+  });
+
+  it('keeps the general wording under an answer in a third language, set language or not', async () => {
+    // An Italian answer on a German instance: the chips belong in Italian, which "the SAME language
+    // as the answer" asks for; the set language would make them German.
+    for (const language of ['de', undefined]) {
+      const { agent, inner, reply } = makeAgent(language === undefined ? {} : { language });
+      inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+      agent.writtenIn = null;
+      await recover(inner, 'Ci sono tre attività in ritardo. Vuoi che prepari prima la mail per il budget?');
+      expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
+    }
+  });
+
+  it('follows the answer over the set language: an English answer on a German instance gets English chips', async () => {
+    // The chat model answers in the user's language (the prompt's Voice rule), set language or not.
+    const { agent, inner, reply } = makeAgent({ language: 'de' });
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = null;
+    await recover(inner, 'There are 3 overdue tasks. Should I draft the budget email first or clean up the SKUs?');
+    const body = reply.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body['system']).toContain('- The answer is in English. Write labels and tasks in English.\n');
+    expect(body['system']).not.toContain('German');
+  });
+
+  it('names the language the user wrote in over the answer\'s', async () => {
+    const { agent, inner, reply } = makeAgent();
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = 'en';
+    await recover(inner, ANSWER);
+    expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system'])
+      .toContain('- The user wrote in English. Write labels and tasks in English.\n');
+  });
+
+  it('names a set language the message reader does not know', async () => {
+    const { agent, inner, reply } = makeAgent({ language: 'FR' });
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = null;
+    await recover(inner, SHORT_ANSWER);
+    expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system'])
+      .toContain('- The user has set French as their language. Write labels and tasks in French.\n');
+  });
+
+  it('takes no language from a set code it does not offer, nor from a key of the object prototype', async () => {
+    for (const language of ['xx', 'constructor', '__proto__']) {
+      const { agent, inner, reply } = makeAgent({ language });
+      inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+      agent.writtenIn = null;
+      await recover(inner, 'ok');
+      expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
+    }
+  });
+
+  it('names the language of the answer where the message was too short to tell', async () => {
+    const { agent, inner, reply } = makeAgent();
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = null;
+    await recover(inner, ANSWER);
+    expect((reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
+      '- Write labels in the SAME language as the answer.\n',
+      '- The answer is in German. Write labels and tasks in German.\n',
+    ));
+    agent.writtenIn = null;
+    await recover(inner, 'There are 3 overdue tasks. Should I draft the budget email first or clean up the SKUs?');
+    expect((reply.mock.calls[1]![0] as Record<string, unknown>)['system'])
+      .toContain('- The answer is in English. Write labels and tasks in English.\n');
   });
 
   it('names the language and offers no bulk run when the user wrote in German and bulk runs are off', async () => {

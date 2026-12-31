@@ -69,13 +69,13 @@ import {
   modelIdentityContext,
   proactiveDeepGuidance,
   providerFamilyLabel,
-  withCurrentTimePrefix, languageOverrideSuffix, lockedTurnPrompt } from './prompts.js';
+  withCurrentTimePrefix, languageOverrideSuffix, configuredLanguageName, lockedTurnPrompt } from './prompts.js';
 import type { TierModelInfo } from './prompts.js';
 import { isFeatureEnabled } from './features.js';
 import { opensLoadedApprovalDraft, stripLoadedContext } from './chat-context.js';
 import { chatIsContained } from './containment.js';
 import { approvalChatTitle } from './approval-chat-title.js';
-import { messageLanguage, type MessageLanguage } from './message-language.js';
+import { messageLanguage, messageReading, type MessageLanguage } from './message-language.js';
 import { noticeLanguage, RUN_BLOCKED_PREFIX, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
@@ -3267,7 +3267,7 @@ export class Session {
         }
         return;
       }
-      const prompt = llmTitlePrompt(firstMessage);
+      const prompt = llmTitlePrompt(firstMessage, this.engine.config.language);
       const stream = titleClient.beta.messages.stream({
         model: fastSnap.modelId,
         max_tokens: 64,
@@ -3990,6 +3990,13 @@ export function llmTitleSource(taskText: string): string {
  * messages in Portuguese, German or Russian in more than half its runs), so where the words decide
  * it ({@link messageLanguage}) the prompt names the language. Elsewhere it keeps the general
  * sentence.
+ *
+ * Where the words do not decide (too short, or German and English mixed: `messageReading` → null)
+ * and the instance has a language set (`config.language`,
+ * passed as `setLanguage`), the prompt names that language: a short first message ("ok, mach") on a
+ * German instance gets a German title. The words come first because the chat model answers in the
+ * user's language (the prompt's Voice rule), set language or not; a message in a third language
+ * (`messageReading` → `'other'`) keeps the general sentence, set language or not.
  */
 export const LLM_TITLE_PROMPT =
   'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
@@ -4001,11 +4008,19 @@ const LLM_TITLE_IN: Record<MessageLanguage, string> = {
   en: 'Write it in English, in Title Case. ',
 };
 
-export function llmTitlePrompt(firstMessage: string): string {
-  const language = messageLanguage(firstMessage);
-  if (language === null) return LLM_TITLE_PROMPT;
+export function llmTitlePrompt(firstMessage: string, setLanguage?: string | null | undefined): string {
+  const reading = messageReading(firstMessage);
+  if (reading === 'other') return LLM_TITLE_PROMPT;
+  const setName = reading === null ? configuredLanguageName(setLanguage) : undefined;
+  const setCode = String(setLanguage ?? '').toLowerCase();
+  const language: MessageLanguage | null = reading
+    ?? (setName !== undefined && (setCode === 'de' || setCode === 'en') ? setCode : null);
+  const rule = language !== null ? LLM_TITLE_IN[language]
+    : setName !== undefined ? `Write it in ${setName}. `
+    : null;
+  if (rule === null) return LLM_TITLE_PROMPT;
   return 'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
-    LLM_TITLE_IN[language] +
+    rule +
     'No quotes, no trailing punctuation. Reply with ONLY the title.\n\n';
 }
 

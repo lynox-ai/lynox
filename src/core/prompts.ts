@@ -449,6 +449,18 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The English name of an explicitly configured language (`config.language`), or `undefined` when
+ * none is set or the code is not one we offer. The helper calls that do not get the system prompt
+ * (the chip recovery, the thread title) name it themselves, so they write in the language the
+ * conversation runs in.
+ */
+export function configuredLanguageName(language: string | undefined | null): string | undefined {
+  const code = String(language ?? '').toLowerCase();
+  // Own keys only: a code such as `constructor` must not read Object's prototype as a name.
+  return Object.hasOwn(LANGUAGE_NAMES, code) ? LANGUAGE_NAMES[code] : undefined;
+}
+
+/**
  * The `**Language override**` line for an explicitly configured language, or
  * `''` when none is set or the code is not one we offer.
  *
@@ -467,7 +479,7 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
  * tier, and a prompt is not the place to find out.
  */
 export function languageOverrideSuffix(language: string | undefined | null): string {
-  const name = LANGUAGE_NAMES[String(language ?? '').toLowerCase()];
+  const name = configuredLanguageName(language);
   return name === undefined
     ? ''
     : `\n\n**Language override**: Respond in ${name}. The user has explicitly set this preference.`;

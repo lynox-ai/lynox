@@ -32,6 +32,41 @@ describe('llmTitlePrompt', () => {
     expect(llmTitlePrompt('Bonjour, pouvez-vous préparer une offre pour la société Dupont ?')).toBe(LLM_TITLE_PROMPT);
     expect(llmTitlePrompt('ok, mach')).toBe(LLM_TITLE_PROMPT);
   });
+
+  it('names the language set on the instance where the words do not decide', () => {
+    const prompt = llmTitlePrompt('ok, mach', 'de');
+    expect(prompt).toContain('Write it in German, as a German speaker would; do not use Title Case. ');
+    expect(prompt).not.toContain('English');
+    expect(llmTitlePrompt('ok, mach', 'EN')).toContain('Write it in English, in Title Case. ');
+  });
+
+  it('keeps the general sentence for a first message in a third language, set language or not', () => {
+    expect(llmTitlePrompt('Bonjour, pouvez-vous préparer une offre pour la société Dupont ?', 'de')).toBe(LLM_TITLE_PROMPT);
+    expect(llmTitlePrompt('Ciao, puoi preparare un\'offerta per la ditta Rossi entro venerdì?', 'en')).toBe(LLM_TITLE_PROMPT);
+  });
+
+  it('follows the words over the set language: the chat model answers in the user\'s language', () => {
+    const en = 'Please draft a short quote for Nordglas GmbH for 20 hours of consulting.';
+    expect(llmTitlePrompt(en, 'de')).toBe(llmTitlePrompt(en));
+    expect(llmTitlePrompt(en, 'fr')).toBe(llmTitlePrompt(en));
+    expect(llmTitlePrompt(en, 'de')).toContain('Write it in English, in Title Case. ');
+  });
+
+  it('names a set language the message reader does not know, without Title Case', () => {
+    expect(llmTitlePrompt('ok', 'fr')).toBe(
+      'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
+      'Write it in French. ' +
+      'No quotes, no trailing punctuation. Reply with ONLY the title.\n\n',
+    );
+  });
+
+  it('reads the words where no language is set or the code is not one offered', () => {
+    const en = 'Please draft a short quote for Nordglas GmbH for 20 hours of consulting.';
+    for (const set of [undefined, null, '', 'xx', 'constructor']) {
+      expect(llmTitlePrompt(en, set)).toBe(llmTitlePrompt(en));
+    }
+    expect(llmTitlePrompt('ok, mach', 'xx')).toBe(LLM_TITLE_PROMPT);
+  });
 });
 
 describe('llmTitleSource', () => {
