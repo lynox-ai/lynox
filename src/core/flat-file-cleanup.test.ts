@@ -627,6 +627,12 @@ describe('the notice for entries kept for the lock', () => {
     expect(left('EIO', 'restore_lock')).toContain(RESTORE_LOCK_FILE);
     expect(left('unrecognised', 'unknown_id')).not.toContain(RESTORE_LOCK_FILE);
   });
+  it('states the rule under the lock and claims nothing about what an earlier part of the pass removed', () => {
+    // The pass checks the lock before each delete, so copies handled before the lock came may be gone.
+    const notice = flatFilesLeftNotice({ count: 1, code: 'restore_lock', entries: [{ name: '"a.json"', reason: 'restore_lock' }], importOpen: false });
+    expect(notice).toContain(` A restore or a migration import may hold the data directory. While it is held, lynox removes nothing there. If none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`);
+    expect(notice).not.toContain('removed nothing there');
+  });
   it('keeps the byte-limit sentence when the pass also kept an entry for the lock', () => {
     const notice = flatFilesLeftNotice({ count: 1, code: 'too_many', entries: [{ name: '"a.json"', reason: 'restore_lock' }], importOpen: false });
     expect(notice).toContain(RESTORE_LOCK_FILE);
