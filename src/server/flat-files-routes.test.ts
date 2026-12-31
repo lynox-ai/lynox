@@ -67,10 +67,10 @@ describe('the routes over the profile files from before engine.db (real engine)'
   };
   const importState = (): string | undefined => (db().prepare('SELECT state FROM api_flat_import WHERE id = 1').get() as { state: string } | undefined)?.state;
   /** A store erasure row in the state given. */
-  const run = (id: string, o: { state: 'running' | 'failed'; failedStep?: string | null; markedAt: string; filesPending?: boolean; released?: boolean }): void => {
+  const run = (id: string, o: { state: 'running' | 'failed'; failedStep?: string | null; markedAt: string; filesPending?: boolean; released?: boolean; conn?: string }): void => {
     db().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, sinks_json, deadline)
       VALUES (?, 'api', ?, 'owner_remove', 'vault_purged', 6, ?, ?, ?, ?, ?, '2027-01-30T00:00:00.000Z')`).run(
-      id, `conn-${id}`, o.state, o.failedStep ?? null, o.markedAt, o.released === true ? '2026-12-20T00:00:00.000Z' : null,
+      id, o.conn ?? `conn-${id}`, o.state, o.failedStep ?? null, o.markedAt, o.released === true ? '2026-12-20T00:00:00.000Z' : null,
       o.filesPending === true ? JSON.stringify({ 'flat-files': { state: 'pending', count: 1, code: 'unrecognised' } }) : '{}',
     );
   };
@@ -279,15 +279,16 @@ describe('the routes over the profile files from before engine.db (real engine)'
       run('ab', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
       run('c', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
       expect(await set()).not.toBe(split1);
-      // The same runs marked in another order are the same set.
+      // The same runs marked in another order are the same set, digested in id order: the
+      // connections sort the other way, so neither insertion order nor an index over them decides.
       db().prepare('DELETE FROM containment_erasures').run();
-      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
-      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
-      const zFirst = await set();
+      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-a' });
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-z' });
+      expect(await set()).toBe('06e18e12a487625d');
       db().prepare('DELETE FROM containment_erasures').run();
-      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
-      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z' });
-      expect(await set()).toBe(zFirst);
+      run('a', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-z' });
+      run('z', { state: 'running', markedAt: '2026-12-05T12:00:00.000Z', conn: 'conn-a' });
+      expect(await set()).toBe('06e18e12a487625d');
     });
 
     it('a read that fails answers 503, never zeros', async () => {
