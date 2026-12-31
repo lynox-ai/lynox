@@ -12,7 +12,9 @@
  *    Retry-After, its body unread. Reading has a deadline, so a sender that trickles gives its
  *    reservation back.
  * 3. The verifier checks the raw bytes. Nothing is stored before it passes.
- * 4. The verified delivery is recorded in `inbound_events`; recording is the 200.
+ * 4. The verified delivery is recorded in `inbound_events`; recording is the 200. A new delivery
+ *    over the trigger's cap of waiting events (for a Shopify trigger, one for its shop) is only
+ *    counted (`webhook_overflow`), and still answered 200.
  *
  * Every refusal answers the same status and body, whether the token is unknown, the trigger is
  * switched off, the body is too large or the signature is wrong. Equal timing is not promised:
@@ -91,7 +93,7 @@ const EVIDENCE_MAX_CHARS = 256;
 
 /** The reason a verified delivery from another shop is recorded with. */
 export const SHOP_MISMATCH_REASON = 'The delivery names another shop than the trigger\'s connection.';
-/** How many events a trigger holds waiting to run before a new one is dropped. */
+/** How many events a trigger holds waiting to run before a new one is only counted, not kept. */
 export const MAX_WAITING_EVENTS = 500;
 export const QUEUE_FULL_REASON = `The trigger already had ${String(MAX_WAITING_EVENTS)} events waiting to run, so this one was not kept.`;
 
@@ -287,10 +289,12 @@ export class WebhookReceiver {
     const duplicate = this.deps.ledger.has(dedupKey);
     // A trigger holds at most so many events waiting to run: a leaked route token or
     // a busy shop would otherwise grow the ledger without bound and spend the owner's budget. One
-    // over the cap is recorded dropped, without values but with its dedup key, so a redelivery
-    // once the queue has drained stays a duplicate and runs nothing.
+    // over the cap is only counted, never recorded: a row each would grow the ledger by every
+    // body a sender with the token makes up. Without a row its body has no key, so a redelivery
+    // once the queue has drained runs; it cannot run twice, since it was never received.
     const full = !shopMismatch && !duplicate && this.deps.ledger.countWaiting(trigger.id) >= MAX_WAITING_EVENTS;
-    // Read only for a delivery that will be kept with them: a new one for this trigger's shop.
+    // Read only for a delivery that will be kept with them: a new one (for a Shopify trigger, for
+    // its shop) under the cap.
     // A duplicate, a misdelivery or one over the cap would be parsed for nothing.
     const values = verification.mapping !== undefined && !shopMismatch && !full && !duplicate
       ? extractMappedValues(body, verification.mapping)
@@ -299,16 +303,20 @@ export class WebhookReceiver {
     // for a success: a provider resends a delivery whose answer it lost.
     this.countDelivery(trigger.id, duplicate ? 'duplicate' : 'success');
     // A duplicate records nothing and is answered like the first delivery, not charged ([SC-1]).
-    this.deps.ledger.record({
-      triggerId: trigger.id,
-      dedupKey,
-      headers: evidenceHeaders(req),
-      state: shopMismatch || full ? 'dropped' : 'received',
-      reason: shopMismatch ? SHOP_MISMATCH_REASON : full ? QUEUE_FULL_REASON : undefined,
-      // Read here, from the verified bytes, because the body is not kept. The ledger keeps them
-      // only on a `received` event.
-      values,
-    });
+    if (full) {
+      this.deps.ledger.countNotKept(trigger.id);
+    } else {
+      this.deps.ledger.record({
+        triggerId: trigger.id,
+        dedupKey,
+        headers: evidenceHeaders(req),
+        state: shopMismatch ? 'dropped' : 'received',
+        reason: shopMismatch ? SHOP_MISMATCH_REASON : undefined,
+        // Read here, from the verified bytes, because the body is not kept. The ledger keeps them
+        // only on a `received` event.
+        values,
+      });
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end('{"ok":true}');
   }
