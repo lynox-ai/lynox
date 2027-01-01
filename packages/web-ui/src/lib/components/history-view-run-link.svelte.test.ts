@@ -124,6 +124,9 @@ describe('a link to one run in the run history', () => {
 		await render('&run=r-old');
 		const entries = [...target.querySelectorAll<HTMLElement>('[id^="run-"]')].map((e) => e.id);
 		expect(entries[0]).toBe('run-r-old');
+		// On top: its chat's group comes before the groups of the runs the list holds.
+		const groups = [...target.querySelectorAll<HTMLElement>('[id^="group-"]')].map((e) => e.id);
+		expect(groups).toEqual(['group-th-old', 'group-th-plan']);
 		expect(entryOf('r-old')!.textContent).toContain('Rate limit reached.');
 	});
 

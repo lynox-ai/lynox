@@ -534,6 +534,21 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       } finally {
         spy.mockRestore();
       }
+
+      // The runs are found, but the read of who may read their chats fails: nobody gets a link,
+      // not the owner either, rather than every chat counting as readable.
+      const inner = api as unknown as { _unreadableChats: (...args: unknown[]) => Set<string> };
+      const readers = vi.spyOn(inner, '_unreadableChats').mockImplementation(() => { throw new Error('read failed'); });
+      try {
+        for (const rows of [await triggers(asOwner()), await triggers(asMandate())]) {
+          for (const id of ['a-open', 'a-own', 'a-closed']) expect(rows.get(id)).not.toHaveProperty('last_run_link');
+        }
+        expect(readers, 'positive control: the chats were asked about').toHaveBeenCalled();
+      } finally {
+        readers.mockRestore();
+      }
+      // And once it reads again, the owner's link is back.
+      expect((await triggers(asOwner())).get('a-open')!['last_run_link']).toBe(inOpen);
     } finally {
       for (const [id] of named) setRun(id, null, null);
     }

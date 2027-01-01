@@ -77,6 +77,14 @@ describe('a trigger\'s last run id', () => {
     expect(listed?.last_run_id).toBeUndefined();
   });
 
+  it('keeps an agent run\'s model run as well where the run keeps its schedule', () => {
+    const t = tm.create({ title: 'Check', assignee: 'lynox', scheduleCron: '0 9 * * *' }) as TriggerRecord;
+    const runId = history.insertRun({ sessionId: 'thread-1', taskText: 'check', modelTier: 'balanced', modelId: 'm' });
+    tm.recordTaskRun(t.id, 'The model failed.', 'failed', { agentRunId: runId, keepSchedule: true });
+    expect(lastAgentRunId(t.id)).toBe(runId);
+    expect(tm.listTriggers().find((r) => r.id === t.id)?.last_agent_run_id).toBe(runId);
+  });
+
   it('is cleared by every end that names no model run, whatever the status', () => {
     const t = tm.create({ title: 'Check', assignee: 'lynox', scheduleCron: '0 9 * * *' }) as TriggerRecord;
     for (const [status, opts] of [['success', undefined], ['not_run', { keepSchedule: true }], ['failed', { runId: 'wf-run-1' }]] as const) {

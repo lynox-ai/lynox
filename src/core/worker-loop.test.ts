@@ -3697,10 +3697,10 @@ describe('WorkerLoop', () => {
       expect(agentRunIds(tm)).toEqual(['run-a2']);
     });
 
-    it('is none where the session recorded no run', async () => {
+    it.each([['no id', null], ['an empty id', '']])('is none where the session names %s for its run', async (_label, lastRunId) => {
       const task = makeTask();
       const tm = makeTaskManager([task]);
-      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: withRunId(makeSession('All done.'), null) }), makeNotificationRouter(), 60_000);
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: withRunId(makeSession('All done.'), lastRunId) }), makeNotificationRouter(), 60_000);
       await loop.tick();
       await vi.advanceTimersByTimeAsync(0);
       expect(vi.mocked(tm.recordTaskRun)).toHaveBeenCalledTimes(1);
