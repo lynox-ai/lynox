@@ -937,14 +937,15 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       const uid = vi.spyOn(process, 'getuid').mockReturnValue(real + 1);
       try {
         expect(await round(), 'sticky').toBe('failed');
-        // The engine owns the folder and what is in it: the sticky bit holds nothing back.
-        uid.mockReturnValue(real);
-        forward(HOUR);
-        expect(await round(), 'sticky, own').toBe('ok');
-        uid.mockReturnValue(real + 1);
         chmodSync(sticky, 0o777);
         forward(HOUR);
         expect(await round(), 'not sticky').toBe('ok');
+        // Last: a round that finds it removable keeps that answer for a day.
+        chmodSync(sticky, 0o1777);
+        forward(DAY);
+        uid.mockReturnValue(real);
+        // The engine owns the folder and what is in it: the sticky bit holds nothing back.
+        expect(await round(), 'sticky, own').toBe('ok');
       } finally {
         uid.mockRestore();
         chmodSync(sticky, 0o700);
