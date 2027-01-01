@@ -51,7 +51,7 @@ import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallS
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, doorReadReasons, PLUGIN_DOOR_READ_WAY, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyAdminApiVersion, shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
@@ -100,6 +100,24 @@ export class OverrideHopRefused extends Error {
   constructor(nextUrl: string) {
     super(`Blocked: redirect to ${urlForNote(nextUrl)} ${OVERRIDE_REDIRECT_REFUSAL}`);
     this.name = 'OverrideHopRefused';
+  }
+}
+
+/**
+ * After `Blocked: redirect to <address>`: a redirect that would be followed as a read through a
+ * plugin's door that can run the plugin's action on a read (`doorReadReasons`). Sent directly, such
+ * a read is asked; in the middle of a redirect no one can be asked, so it is not followed, in any run.
+ */
+export const PLUGIN_DOOR_REDIRECT_REFUSAL = "goes through a plugin's own door, which can run the plugin's action on a read as well, and a redirect is not followed there because no one can be asked in the middle of it. To open that address, send the request to it directly, and lynox will ask first.";
+
+/**
+ * A redirect hop refused at a plugin's door ({@link PLUGIN_DOOR_REDIRECT_REFUSAL}). Its own class,
+ * so the request that was sent and answered before it is counted, and a write sent before it is named.
+ */
+export class PluginDoorHopRefused extends Error {
+  constructor(nextUrl: string) {
+    super(`Blocked: redirect to ${urlForNote(nextUrl)} ${PLUGIN_DOOR_REDIRECT_REFUSAL}`);
+    this.name = 'PluginDoorHopRefused';
   }
 }
 
@@ -273,6 +291,8 @@ const REFUSED_HOP_REASON = {
   repeat: 'which would send the same write again',
   // The same cap, when the hop names another write than the one sent: "the same" would misstate it.
   another: 'which would send another write',
+  // `PluginDoorHopRefused`: a read through a plugin's door is asked, and no one can be asked mid-redirect.
+  'plugin-door': "which goes through a plugin's own door that can run the plugin's action on a read as well, and a redirect is not followed there",
 } as const;
 
 const CONSENT_HOP_CHECK = `Check the target system for whether the request was carried out before sending it again: sent to that address directly, it goes through its own checks there, which may ask, refuse it, or send it under an approval already given.`;
@@ -342,13 +362,13 @@ function failureForNote(err: unknown): string {
  * of its own; the note then says the write was not sent there.
  */
 export class RedirectRefusedAfterWrite extends Error {
-  constructor(sent: SentWrite, redirectUrl: string | undefined, why: 'grant' | 'consent' | 'delegated-write' | 'unrecorded' | 'repeat' | 'another' | 'failed' = 'grant', cause?: unknown) {
+  constructor(sent: SentWrite, redirectUrl: string | undefined, why: 'grant' | 'consent' | 'delegated-write' | 'unrecorded' | 'repeat' | 'another' | 'plugin-door' | 'failed' = 'grant', cause?: unknown) {
     super(`${WRITE_POSSIBLY_LANDED_PREFIX} ${refusedAfterWriteNote(sent, redirectUrl, why, cause)}`);
     this.name = 'RedirectRefusedAfterWrite';
   }
 }
 
-function refusedAfterWriteNote(sent: SentWrite, redirectUrl: string | undefined, why: 'grant' | 'consent' | 'delegated-write' | 'unrecorded' | 'repeat' | 'another' | 'failed', cause: unknown): string {
+function refusedAfterWriteNote(sent: SentWrite, redirectUrl: string | undefined, why: 'grant' | 'consent' | 'delegated-write' | 'unrecorded' | 'repeat' | 'another' | 'plugin-door' | 'failed', cause: unknown): string {
   if (sent.via !== undefined) {
     const head = overrideHopNote({ ...sent, via: sent.via });
     if (why === 'failed') return `${head} Following the redirects after it failed: ${failureForNote(cause)}. ${FAILED_HOP_CHECK}`;
@@ -785,6 +805,7 @@ export async function fetchWithValidatedRedirects(
         if (sent === undefined) throw err;
         if (err instanceof DelegatedHopRefused) throw new RedirectRefusedAfterWrite(sent, nextUrl, 'delegated-write');
         if (err instanceof OutwardReadUnrecorded) throw new RedirectRefusedAfterWrite(sent, nextUrl, 'unrecorded');
+        if (err instanceof PluginDoorHopRefused) throw new RedirectRefusedAfterWrite(sent, nextUrl, 'plugin-door');
         throw err;
       }
       currentUrl = nextUrl;
@@ -4193,7 +4214,16 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // whether a method writes, so one check covers them all.)
     const sentMethod = method.trim().toUpperCase();
     const named = writeMethodsNamed(method, headers, input.url, gateBodyReadings(input.body, headers));
-    const keyedMethod = named.join('+');
+    // A read through a plugin's door that runs the plugin's action on a read too (`doorReadReasons`:
+    // admin-ajax, admin-post, wc-ajax, WooCommerce's legacy API, a payment provider's REST route)
+    // can set off what a write there would. It goes the way of such a write: asked every time, never
+    // granted by a contract, never remembered, parked in a task, refused in a run with no one to
+    // ask. Only the question's words differ (`outboundRead`). It stays a read everywhere else
+    // (credentials, providers, the record of reads): only this gate asks it.
+    const doorReadSays = isReadMethod(gatedMethod) && !readPost ? doorReadReasons(input.url, headers) : [];
+    const doorRead = doorReadSays.length > 0;
+    // A read names no write, so its approval is keyed by its own method.
+    const keyedMethod = doorRead ? gatedMethod : named.join('+');
     // The write as the refusals of this gate name it, from the same reading as the key.
     const refusedAs = writeForNote(sentMethod, gatedMethod, shownNamed, unreadBody);
     const governing = writes ? agent.governingContract() : null;
@@ -4206,11 +4236,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // the owner's yes for the owner's calls: a call a mandate makes sees none, and its write through
     // a plugin's door is held as before.
     const doorAllows = isOwnerPrincipal(agent.principal) ? pluginDoorAllowSnapshot() : NO_PLUGIN_DOOR_ALLOWS;
-    const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) ||
+    const outboundEffect = doorRead || isOutboundEffectWrite(input.url, gatedMethod) ||
       outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows) !== null;
     // Why the field table holds it, for the owner's question and for the model when it is refused
     // (`outboundEffectReasons`): display only, the decision above stays the table's.
-    const effectReasons = outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows);
+    const effectReasons = doorRead ? doorReadSays : outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows);
     const effectHeld = effectReasons.map((says) => ` ${effectHeldNote(says)}`).join('');
     // A write through a plugin's door, which a run with no one to ask cannot make: the way out,
     // whichever reason it is held by.
@@ -4266,7 +4296,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const ownerStoreRead = isOwnerPrincipal(agent.principal)
       && presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')
       && shopifyGraphqlRead(input);
-    const asksForWrite = writes && !contractGrantsWrite && !ownerStoreRead;
+    const asksForWrite = (writes && !contractGrantsWrite && !ownerStoreRead) || doorRead;
     const askedHeaders = asksForWrite ? headersShown(headers) : { lines: [], names: [], keyed: [] };
     // The write the question shows: the key of its approval, of the answer parallel calls share,
     // and of a redirect hop the approval still covers.
@@ -4293,6 +4323,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         return true;
       };
       while (!takeTicket()) {
+        if (!agent.promptUser && doorRead) {
+          blockedVerbatim(`Blocked: ${sentMethod} to ${service()} goes through a plugin's own door, which can run the plugin's action on a read as well, and no interactive prompt is available (autonomous/background mode). Nothing was sent.${effectHeld} ${PLUGIN_DOOR_READ_WAY}`);
+        }
         if (!agent.promptUser) {
           // The run's report names the grant's way only from this fact (`RunTaint.unrecordedWithheld`).
           if (governing?.withheld === 'untrusted' && governing.unrecordedOrigin === true) agent.noteUnrecordedWithheld?.();
@@ -4459,7 +4492,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             // by its path alone keeps the general note.
             const effectNote = effectReasons.length === 0 ? said.noteEffect
               : pv`${joinPrompts(effectReasons.map((says) => said.noteEffectWhy(effectSaysIn(agent.dialogLanguage ?? 'en', says))), '')}${said.noteEffectEnd}`;
-            const note = unreadBody && !remembers
+            const note = doorRead
+              ? pv`${joinPrompts(effectReasons.map((says) => said.noteDoorReadWhy(effectSaysIn(agent.dialogLanguage ?? 'en', says))), '')}${said.noteDoorReadEnd}`
+              : unreadBody && !remembers
               ? (outboundEffect ? pv`${said.noteUnread}${effectNote}` : connectedAccount ? pv`${said.noteUnread}${said.noteConnected}` : pv`${said.noteUnread}${said.noteEveryTime}`)
               : remembers
               ? (twins === 1 ? said.noteOnce : said.noteTwins(String(twins)))
@@ -4473,7 +4508,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             const sentNote = alsoNamed.length === 0 ? pv``
               : said.sentNote(sentMethod, alsoNamed.join(', '));
             const answer = await promptUser(
-              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, afterBlocks([note, sentNote, contextBlock, queryBlock, headersBlock, bodyBlock])),
+              HTTP_DIALOG[agent.dialogLanguage ?? 'en'][doorRead ? 'outboundRead' : 'outbound'](toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, afterBlocks([note, sentNote, contextBlock, queryBlock, headersBlock, bodyBlock])),
               consentOptions(consentKind),
               consentMeta(consentKind, doorOffer !== null ? { consentDoor: doorOffer } : undefined),
             );
@@ -4659,8 +4694,22 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               return writeKey(next, hopHeaders, 'drop') === writeKey(askedUrl, headers, 'drop') ? true : 'consent';
             }
           : undefined;
+      const readHops = crossHostRedirectGuard(input.url, httpOutwardWrite(input) === null && readHopsGuarded(currentCallTargetOrigin()), delegatedRedirects(outwardReadRecorder(agent, 'http_request:redirect')));
+      // A hop that would read through a plugin's door (`doorReadReasons`) is not followed, in any
+      // run and after any request (a read, or a write a 301, 302 or 303 turns into a GET): sent
+      // directly such a read is asked, and no one can be asked in the middle of a redirect. Only the
+      // read the question showed is followed, where that read was asked: the same key, with empty
+      // segments dropped, as a write's hop (`writeKey`).
+      const askedDoorRead = doorRead ? writeKey(askedUrl, headers, 'drop') : null;
+      const hopHook: typeof readHops = (nextUrl, hopMethod, hopHeaders) => {
+        if (isReadMethod(hopMethod.toUpperCase()) && doorReadReasons(nextUrl, hopHeaders).length > 0
+          && (askedDoorRead === null || writeKey(new URL(nextUrl), hopHeaders, 'drop') !== askedDoorRead)) {
+          throw new PluginDoorHopRefused(nextUrl);
+        }
+        readHops?.(nextUrl, hopMethod, hopHeaders);
+      };
       const { response, finalUrl: finalRequestUrl, answered: answeredHopUrls, writeFollowedAsRead, sent } = await Promise.race([
-        fetchWithValidatedRedirects(input.url, opts, { surface: 'full-control', ackHosts: guardedAckHosts }, toolContext, redirectGuard, attachedAuthSlot, (v) => agent.secretStore?.containsSecret(v) ?? false, crossHostRedirectGuard(input.url, httpOutwardWrite(input) === null && readHopsGuarded(currentCallTargetOrigin()), delegatedRedirects(outwardReadRecorder(agent, 'http_request:redirect'))), auth.pass, (write) => { carriedWrite = write; }, (again) => { againWrite = again; }),
+        fetchWithValidatedRedirects(input.url, opts, { surface: 'full-control', ackHosts: guardedAckHosts }, toolContext, redirectGuard, attachedAuthSlot, (v) => agent.secretStore?.containsSecret(v) ?? false, hopHook, auth.pass, (write) => { carriedWrite = write; }, (again) => { againWrite = again; }),
         wallTimeout,
         stopped,
       ]);
@@ -4994,7 +5043,8 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // And a read whose hop to another host was refused (`CrossHostHopRefused`): the hops before it were answered.
       // Counted at the last answered hop on a priced API: a write to a host without a profile that a
       // redirect sends on to one was answered there before the next hop was refused.
-      if (err instanceof RedirectRefusedAfterWrite || err instanceof DelegatedHopRefused || err instanceof OverrideHopRefused || err instanceof CrossHostHopRefused) {
+      // And a hop refused at a plugin's door (`PluginDoorHopRefused`): the request before it was answered.
+      if (err instanceof RedirectRefusedAfterWrite || err instanceof DelegatedHopRefused || err instanceof OverrideHopRefused || err instanceof CrossHostHopRefused || err instanceof PluginDoorHopRefused) {
         const sentTo = lastPricedHop(answeredHopsOf(err), toolContext) ?? apiProfileOfUrl(input.url, toolContext);
         if (sentTo !== undefined) noteApiCost(apiCostOfAnswer(sentTo, undefined));
       }

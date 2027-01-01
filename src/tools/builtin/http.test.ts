@@ -28,7 +28,7 @@ import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_UNREADABLE_WRITE_REFUSAL, lookupBexioContacts } from './http.js';
+import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, PLUGIN_DOOR_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_UNREADABLE_WRITE_REFUSAL, lookupBexioContacts } from './http.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
 import { applyHttpRateLimits, createToolContext, applyNetworkPolicy } from '../../core/tool-context.js';
 import type { ToolCallCountProvider, ToolContext } from '../../core/tool-context.js';
@@ -51,7 +51,7 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
   const u = new URL(url);
   return writeApprovalKey(method, approvalOrigin(u), u, body, headers);
 }
-import { OUTBOUND_EFFECT_PATHS, PLUGIN_DOOR_SAYS, PLUGIN_DOOR_WAY, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, pluginDoorAllowKey, sentBytes, setPluginDoorAllowSource } from '../../core/outbound-write.js';
+import { OUTBOUND_EFFECT_PATHS, PLUGIN_DOOR_SAYS, PLUGIN_DOOR_WAY, PLUGIN_DOOR_READ_WAY, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, pluginDoorAllowKey, sentBytes, setPluginDoorAllowSource } from '../../core/outbound-write.js';
 import { UNREAD_OVERRIDE_NOTE, UNRECORDED_ORIGIN_WITHHELD, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 /** What the question says when the body may name a method that cannot be read. */
 const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so the request counts as the strongest write.';
@@ -11438,6 +11438,135 @@ describe('write approvals for the write the question showed (270)', () => {
       await visible(name, other);
       await visible(name, other);
       expect(asked).toHaveBeenCalledTimes(1);
+    });
+
+    // A read through a plugin's door that runs the plugin's action on a read too goes the way of a
+    // write there: asked every time with its own head and line, refused unattended with
+    // the way out, never granted, never remembered, not covered by a yes for writes through the door.
+    describe('a read through a plugin door that can run its action', () => {
+      const DOOR_GET = { url: 'https://shop.example/?wc-ajax=acme_x&order=7', method: 'GET' };
+      const READ_LINE_EN = ` Reason: ${PLUGIN_DOOR_SAYS.wc_ajax}. Even a read through this route can run the plugin's action. That is why lynox asks every time.`;
+      afterEach(() => { setPluginDoorAllowSource(null); });
+
+      it('asks for it with its own head and line, in English and in German, and sends it on an Allow', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        await visible(DOOR_GET, agent);
+        expect(question(prompt, 0)).toContain("GET to shop.example");
+        expect(question(prompt, 0)).toContain(" — Call this route and possibly run a plugin's action?");
+        expect(question(prompt, 0)).toContain(READ_LINE_EN);
+        expect(question(prompt, 0)).not.toContain('Allow outbound data?');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const { agent: de, prompt: gefragt } = agent270();
+        await visible(DOOR_GET, german(de));
+        expect(question(gefragt, 0)).toContain(' — Route aufrufen und damit womöglich eine Aktion des Plugins auslösen?');
+        expect(question(gefragt, 0)).toMatch(/ Grund: [^.]+\. Auch ein Lesezugriff über diese Route kann die Aktion des Plugins ausführen\. Darum fragt lynox jedes Mal\./);
+      });
+
+      it('a No sends nothing', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent } = agent270({ answer: 'deny' });
+        await visible(DOOR_GET, agent);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('asks every time, offers no yes that treats the door like other writes, and a yes for writes there does not cover it', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey('shop.example', 'wc_ajax', 'acme_x')]));
+        const { agent, prompt } = agent270();
+        await visible(DOOR_GET, agent);
+        await visible(DOOR_GET, agent);
+        expect(prompt).toHaveBeenCalledTimes(2);
+        expect(prompt.mock.calls[0]![1]).not.toContain('allow-door');
+      });
+
+      it('refuses it unattended with its reason and the way out, under a grant for it too, and sends nothing', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const refused = await visible(DOOR_GET, unattended(grantFor('GET', '/*')));
+        expect(refused).toContain(`Blocked: GET to shop.example goes through a plugin's own door, which can run the plugin's action on a read as well, and no interactive prompt is available (autonomous/background mode). Nothing was sent. Why it is held: ${PLUGIN_DOOR_SAYS.wc_ajax}. ${PLUGIN_DOOR_READ_WAY}`);
+        expect(PLUGIN_DOOR_READ_WAY).toBe('To make this request, ask lynox in the chat, and lynox will ask you first.');
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('asks for admin-ajax, admin-post, WooCommerce\'s legacy API and a payment provider\'s REST route; CONTROL: another plugin\'s REST read and a plain read are sent unasked', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        for (const url of ['https://shop.example/wp-admin/admin-ajax.php?action=acme_x', 'https://shop.example/wp-admin/admin-post.php?action=acme_x', 'https://shop.example/wc-api/acme_return/', 'https://shop.example/wp-json/stripe/v1/intent/1']) {
+          await visible({ url, method: 'GET' }, agent);
+        }
+        expect(prompt).toHaveBeenCalledTimes(4);
+        expect(question(prompt, 2)).toContain(' Reason: WooCommerce\'s legacy API may act on this request.');
+        expect(question(prompt, 3)).toContain(` Reason: ${PLUGIN_DOOR_SAYS.rest}.`);
+        const { agent: plain, prompt: none } = agent270();
+        await visible({ url: 'https://shop.example/wp-json/acme-seo/v1/meta/1', method: 'GET' }, plain);
+        await visible({ url: 'https://shop.example/wp-json/wc/v3/products/1', method: 'GET' }, plain);
+        expect(none).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledTimes(6);
+      });
+
+      // No one can be asked in the middle of a redirect: a hop that would read through such a door
+      // is not followed, after a read, after an asked door read, and after a write a grant sent.
+      it('does not follow a read\'s redirect to such a door; CONTROL: a redirect elsewhere on the shop is followed', async () => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/?wc-ajax=acme_x' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        await expect(visible({ url: 'https://shop.example/wp-json/wc/v3/products/1', method: 'GET' }, agent)).rejects.toThrow(PLUGIN_DOOR_REDIRECT_REFUSAL);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(prompt).not.toHaveBeenCalled();
+        const followed = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wp-json/wc/v3/products/2' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', followed);
+        await visible({ url: 'https://shop.example/wp-json/wc/v3/products/1', method: 'GET' }, agent);
+        expect(followed).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not follow an asked door read to another door', async () => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/?wc-ajax=acme_y' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        await expect(visible(DOOR_GET, agent)).rejects.toThrow(PLUGIN_DOOR_REDIRECT_REFUSAL);
+        expect(prompt).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('names an asked write that was sent before its redirect to such a door was refused', async () => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 303, headers: { location: 'https://shop.example/?wc-ajax=acme_x' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent } = agent270();
+        const refused = await visible({ url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' }, agent);
+        expect(refused).toContain(WRITE_POSSIBLY_LANDED_PREFIX);
+        expect(refused).toContain("which goes through a plugin's own door that can run the plugin's action on a read as well, and a redirect is not followed there");
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      // The premise that keeps a reviewed grant off every door with an action in its query: it
+      // follows no address with a query (`isReviewableUrl`), so its write's redirect does not go there.
+      it('a granted write\'s redirect to an address with a query is not followed; CONTROL: one without is', async () => {
+        const queried = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://shop.example/wp-json/wp/v2/posts/6?x=1' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', queried);
+        const grant = unattended(grantFor('POST', '/wp-json/wp/v2/posts/*'));
+        expect(await visible({ url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' }, grant)).toContain(WRITE_POSSIBLY_LANDED_PREFIX);
+        expect(queried).toHaveBeenCalledTimes(1);
+        const plainHop = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://shop.example/wp-json/wp/v2/posts/6' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', plainHop);
+        await visible({ url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' }, unattended(grantFor('POST', '/wp-json/wp/v2/posts/*')));
+        expect(plainHop).toHaveBeenCalledTimes(2);
+      });
     });
   });
 });

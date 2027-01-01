@@ -1135,6 +1135,8 @@ export const PLUGIN_DOOR_SAYS: Readonly<Record<PluginDoor, string>> = {
 };
 /** The way out of a write held at a plugin's door, for a run that cannot ask. */
 export const PLUGIN_DOOR_WAY = 'To make this write, ask lynox in the chat, and lynox will ask you first.';
+/** The way out of a read held at a plugin's door ({@link doorReadReasons}), for a run that cannot ask. */
+export const PLUGIN_DOOR_READ_WAY = 'To make this request, ask lynox in the chat, and lynox will ask you first.';
 /** Jetpack's connection of the site to WordPress.com, every route under it. */
 const WP_JETPACK = /\/jetpack\/v\d+(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
@@ -2179,6 +2181,28 @@ export function pluginDoorOffer(url: string, method: string, body: BodyReadings 
   if (name === null || isPaymentDoorName(name)) return null;
   if (effectOfReading({ ...reading, pluginDoors: [] }, false) !== null) return null;
   return { host: reading.origin, door, name };
+}
+
+/**
+ * Why a read of `url` (a GET or a HEAD) can run a plugin's action, as a write there would
+ * ({@link PLUGIN_DOOR_SAYS}, {@link UNCLEAR_SAYS}); none where it cannot. admin-ajax, admin-post and
+ * wc-ajax call the action a request names for a GET as for a POST, and a handler that acts on
+ * query values (a payment return that settles an order) runs on a read. WooCommerce's legacy API
+ * (`wc-api`) runs its handler for a GET too. A plugin's REST route runs a GET only where the route
+ * registered one, so a route whose namespace is read exactly, and is no payment provider's, is not
+ * counted; one whose namespace is not read exactly (a payment provider's among them,
+ * {@link pluginDoorNameOf}) is, as it holds a write whatever the owner allowed. Read with no
+ * door allowed: the owner's yes that treats a door like other writes is a yes for writes, and a read
+ * through the door is not the same promise.
+ */
+export function doorReadReasons(url: string, headers?: Readonly<Record<string, string>>): readonly string[] {
+  const reading = readWriteRequest(url, undefined, headers, NO_DOOR_ALLOWS);
+  const says = new Set<string>();
+  if (reading.unclearWhy === 'legacy_api') says.add(UNCLEAR_SAYS.legacy_api);
+  for (const { door, name } of reading.doorKeys) {
+    if (door !== 'rest' || name === null) says.add(PLUGIN_DOOR_SAYS[door]);
+  }
+  return [...says];
 }
 
 function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
