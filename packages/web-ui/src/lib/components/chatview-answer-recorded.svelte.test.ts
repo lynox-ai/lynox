@@ -184,7 +184,7 @@ describe('a question answered elsewhere first', () => {
 		await click(bar2, i18n.t('chat.deny'));
 		expect(running()?.getAttribute('data-answered-running'), 'positive control: p2 was denied here').toBe('denied');
 		// p1's reply arrives now and names another key: p2's line stays as answered here.
-		releaseHeld({ ok: true, idempotent: true, recorded: 'deny' });
+		releaseHeld({ ok: true, idempotent: true, recorded: 'allow' });
 		await settle();
 		expect(running()?.getAttribute('data-answered-running')).toBe('denied');
 		expect(elsewhere()).toBeNull();
@@ -195,6 +195,13 @@ describe('a question answered elsewhere first', () => {
 		const bar = await renderGuard('plan', ['proceed', 'adjust', 'cancel']);
 		await click(bar, i18n.t('chat.consent.proceed'));
 		expect(running()).toBeNull();
+		// The run goes on after the adjust and asks what to change: the line above that question is
+		// where the key would show (the answered line renders only while a question is open).
+		run.send('prompt', { question: 'What should change?', promptId: 'p2', agent: 'lynox' });
+		await settle();
+		svelte.flushSync();
+		expect(target.querySelector('[data-prompt-kind="permission"]'), 'positive control: the next question is open').not.toBeNull();
+		expect(target.querySelector('[data-answered-row]')).toBeNull();
 		expect(elsewhere()).toBeNull();
 		expect(target.textContent).not.toContain('adjust');
 	});
