@@ -50,6 +50,10 @@ export interface WebhookEvent {
 	runs_again?: boolean;
 	/** Whether its reason names a workflow change to make before it is started again. */
 	after_change?: boolean;
+	/** Which limit its reason says held it back: one that lets it through again by itself (`period`), or the limit per run, which only a change lets through (`run`). */
+	retry_limit?: 'period' | 'run';
+	/** Whether a start by hand runs steps again that had already finished (a limit stopped it after a named step). */
+	repeats_steps?: boolean;
 	/** The period cap that holds back a start by hand of an event a spending limit ended, while it is reached. */
 	held_by?: 'daily' | 'monthly';
 	/** When that period ends (UTC midnight, or the 1st at UTC midnight), as ISO. */
@@ -76,6 +80,20 @@ export function heldUntilText(cap: 'daily' | 'monthly', iso: string, locale: Loc
 	}
 	const date = d.toLocaleDateString(tag, { day: '2-digit', month: '2-digit', year: 'numeric' });
 	return d.getHours() === 0 && d.getMinutes() === 0 ? date : `${date}, ${time}`;
+}
+
+/**
+ * The line next to an event's button: that lynox does not run it again by itself, and when it can be
+ * started by hand: once the workflow is changed, once the limit allows it again, once the limit per
+ * run allows it, or now. A run a limit stopped after a named step adds that its finished steps run
+ * again too.
+ */
+export function retryNote(ev: WebhookEvent): string {
+	const key = ev.after_change === true ? 'triggers.webhook.events.retry_note_after_change'
+		: ev.retry_limit === 'run' ? 'triggers.webhook.events.retry_note_limit_run'
+			: ev.retry_limit === 'period' ? 'triggers.webhook.events.retry_note_limit'
+				: 'triggers.webhook.events.retry_note';
+	return ev.repeats_steps === true ? `${t(key)} ${t('triggers.webhook.events.retry_repeats_steps')}` : t(key);
 }
 
 /**

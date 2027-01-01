@@ -17,7 +17,7 @@ import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { MAX_WAITING_EVENTS } from './webhook-receiver.js';
 import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
 import { configurePersistentBudget, resetPersistentBudget, setPersistentCaps } from '../core/session-budget.js';
-import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventLimitStopped, firstRunUnconfirmedReason } from '../core/worker-notices.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_RUN_LIMIT_NOT_STARTED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventLimitStopped, firstRunUnconfirmedReason } from '../core/worker-notices.js';
 
 /**
  * What the trigger page reads of a webhook trigger, on a real engine: the switch in the config,
@@ -357,6 +357,26 @@ describe('webhook trigger view routes (real engine)', () => {
     const shown = new Map(((await list.json()) as { events: Array<{ id: string; after_change: boolean; runs_again: boolean }> }).events.map((e) => [e.id, e]));
     expect([mapped, asks, plain, read].map((id) => shown.get(id)?.after_change)).toEqual([true, true, false, false]);
     expect([mapped, asks, plain, read].map((id) => shown.get(id)?.runs_again)).toEqual([true, true, true, true]);
+  });
+
+  it('the events route says which limit held an event back, and whether a start by hand repeats finished steps', async () => {
+    const t = trigger('products/update');
+    const byDay = event(t.id, 'failed', eventLimitStopped(2), 'daily');
+    const byMonth = event(t.id, 'failed', eventLimitStopped(2), 'monthly');
+    const byRun = event(t.id, 'failed', eventLimitStopped(2), 'run');
+    const unrecorded = event(t.id, 'failed', eventLimitStopped(2));
+    const noStep = event(t.id, 'failed', eventLimitStopped(), 'run');
+    const cap = event(t.id, 'failed', EVENT_CAP_NOT_STARTED);
+    const runLimit = event(t.id, 'failed', EVENT_RUN_LIMIT_NOT_STARTED);
+    const noBudget = event(t.id, 'failed', EVENT_HOLD_NOT_STARTED);
+    const plain = event(t.id, 'failed');
+    const list = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+    const shown = new Map(((await list.json()) as { events: Array<Record<string, unknown> & { id: string }> }).events.map((e) => [e.id, e]));
+    const ids = [byDay, byMonth, byRun, unrecorded, noStep, cap, runLimit, noBudget, plain];
+    expect(ids.map((id) => shown.get(id)?.['retry_limit'])).toEqual(['period', 'period', 'run', 'period', 'run', 'period', 'run', undefined, undefined]);
+    expect(ids.map((id) => shown.get(id)?.['repeats_steps'])).toEqual([true, true, true, true, undefined, undefined, undefined, undefined, undefined]);
+    // The field is left out, not sent empty, for an event no limit held back.
+    expect(Object.keys(shown.get(plain)!)).not.toContain('retry_limit');
   });
 
   it('the events route offers no start again while the trigger takes no events', async () => {

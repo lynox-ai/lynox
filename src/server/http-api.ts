@@ -140,7 +140,7 @@ import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, runEndAs } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf, type NoticeLanguage } from '../core/notice-language.js';
-import { WORKER_NOTICES, capResetAt, eventRerunHeldBy, eventRunsAgain, eventRunsAgainAfterChange, endForMandates, shownEventReason } from '../core/worker-notices.js';
+import { WORKER_NOTICES, capResetAt, eventRerunHeldBy, eventRetryLimit, eventRerunRepeatsSteps, eventRunsAgain, eventRunsAgainAfterChange, endForMandates, shownEventReason } from '../core/worker-notices.js';
 import { budgetCapIsOwn, budgetCapSetByEnv, periodCapsReached } from '../core/session-budget.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources, type TrailImage } from '../core/audit-trail-view.js';
@@ -12622,11 +12622,15 @@ export class LynoxHTTPApi {
         events: ledger.listEnded(id, since, ENDED_EVENTS_SHOWN_MAX).map((e) => {
           const offered = live && eventRunsAgain(e.state, e.reason, e.hasValues);
           const held = offered ? eventRerunHeldBy(e.reason, reached) : null;
+          const retryLimit = eventRetryLimit(e.reason, e.limitKind);
           return {
             id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
             reason: shownEventReason(notices, e.state, e.reason, { limitsWay: eventReasonLimitsWay(held, e.limitKind) }),
             runs_again: offered && held === null,
             after_change: eventRunsAgainAfterChange(e.reason),
+            // Which line stands under a limit's reason, and whether a start by hand repeats finished steps.
+            ...(retryLimit === null ? {} : { retry_limit: retryLimit }),
+            ...(eventRerunRepeatsSteps(e.reason) ? { repeats_steps: true } : {}),
             ...(held === null ? {} : { held_by: held, held_until: capResetAt(held, now).toISOString(), held_way: heldWay(held) }),
           };
         }),
