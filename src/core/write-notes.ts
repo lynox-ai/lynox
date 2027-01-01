@@ -13,7 +13,7 @@ import { bodyOverrideUnread, effectiveWriteMethod, isOutboundEffectFieldWrite, i
 import { maskSecretPatterns } from './secret-store.js';
 import { currentCallMask } from './call-connection.js';
 import { repairStrayCloseTag } from '../tools/builtin/model-json-body.js';
-import { presetReadPost } from './preset-read-post.js';
+import { presetReadPost, searchPostHeaders } from './preset-read-post.js';
 
 /** Start of the line that names a write an unattended run was not granted. */
 export const UNGRANTED_WRITE_PREFIX = 'Not granted for an unattended run:';
@@ -403,7 +403,8 @@ function urlWithin(url: string, budget: number): string {
  * The note for an `http_request` the agent loop refused without a prompt, or '' when the
  * call is not an outbound write. The autonomous posture refuses every method but GET and
  * HEAD, so that is what "write" means here — read as the danger check reads it
- * (`permission-guard.ts`): the effective method, overrides included, so a GET whose
+ * (`permission-guard.ts`): the effective method, overrides included, and a provider's search sent
+ * as a POST no write (`presetReadPost`), so a GET whose
  * `?_method=POST` it refused is named as the write it was refused for. A method or override
  * that is not a method counts as a write there; it is named without its value, which is
  * whatever the request put there.
@@ -418,8 +419,9 @@ export function headlessRefusalNote(toolName: string, input: unknown, afterUntru
     : {};
   const body = typeof req.body === 'string' ? req.body : undefined;
   const gated = effectiveWriteMethod(sent, headers, req.url, body);
-  // A provider's search sent as a POST is no write (`presetReadPost`).
-  if (isReadMethod(gated) || presetReadPost({ url: req.url, method: typeof req.method === 'string' ? req.method : undefined, headers, body })) return '';
+  // A provider's search sent as a POST is no write (`presetReadPost`), read with its headers as
+  // written (`searchPostHeaders`), as the guard and the tool read it.
+  if (isReadMethod(gated) || presetReadPost({ url: req.url, method: typeof req.method === 'string' ? req.method : undefined, headers: searchPostHeaders(req.headers), body })) return '';
   const shown = gated === null
     ? 'a write whose method or method override is not an HTTP method, to'
     : bodyOverrideUnread(sent, headers, req.url, body)
