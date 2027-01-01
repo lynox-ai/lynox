@@ -72,13 +72,13 @@
 	}
 
 	/** What a toast about a card that is not saved adds on copying it. A data card (`container` with
-	 *  a file) with its copy button says the card copies its data. A data card without one holds
-	 *  nothing but invisible characters, the one case its button is left out, and says so. Any
-	 *  other card has no copy button by design and adds nothing. */
+	 *  a file) with its copy button says the card copies its data. A data card leaves its button
+	 *  out when its file is empty or holds nothing but invisible characters; only the second says
+	 *  so, an empty one adds nothing. Any other card has no copy button by design and adds nothing. */
 	function copyNote(container?: HTMLElement): string {
 		if (container?.dataset['raw'] === undefined) return '';
-		const hasCopy = container.querySelector(`[data-action="copy"][${OWN_ATTR}]`) !== null;
-		return ` ${t(hasCopy ? 'artifacts.save_held_copy_data' : 'artifacts.card_data_invisible_only')}`;
+		if (container.querySelector(`[data-action="copy"][${OWN_ATTR}]`) !== null) return ` ${t('artifacts.save_held_copy_data')}`;
+		return /^[ \t\r\n]*$/.test(decodeB64(container.dataset['raw'])) ? '' : ` ${t('artifacts.card_data_invisible_only')}`;
 	}
 
 	let highlightedHtml = $state('');
@@ -250,7 +250,8 @@
 		const idAttr = artifactId ? ` data-artifact-id="${escapeHtml(artifactId)}"` : '';
 		// The button copies the whole file; when the preview shows less, the button says how much.
 		const more = lines.length > DATA_PREVIEW_LINES;
-		// A file of nothing but invisible characters gets no button: there would be nothing to copy.
+		// An empty file, or one of nothing but invisible characters, gets no button: there would be
+		// nothing to copy.
 		const actions = artifactActionBtns(displayTitle, withoutHidden(body).text.trim() !== '' ? { lines: more ? lines.length : null } : null);
 		const moreLine = more
 			? `<p class="artifact-data-more">${escapeHtml(tf('artifacts.lines_shown', { shown: String(DATA_PREVIEW_LINES), n: String(lines.length) }))}</p>`

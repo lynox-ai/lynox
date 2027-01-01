@@ -36,6 +36,8 @@ const diagram = fence('mermaid', 'graph TD; A-->B');
 const dataCard = fence('artifact', `${OPEN} type: csv -->\n${OPEN} title: Liste -->\nsku,title\nA1,Teekanne`);
 // A data card of nothing but invisible characters: it gets no copy button.
 const invisibleDataCard = fence('artifact', `${OPEN} type: csv -->\n${OPEN} title: Liste -->\n${String.fromCodePoint(0x200b)}${String.fromCodePoint(0x2060)}`);
+// A data card with an empty file: it gets no copy button either, but not for invisible characters.
+const emptyDataCard = fence('artifact', `${OPEN} type: csv -->\n${OPEN} title: Liste -->\n  `);
 const htmlCard = fence('html', '<!DOCTYPE html><html><head><title>Regel</title></head><body><p>Teekanne</p></body></html>');
 
 let target: HTMLElement;
@@ -196,6 +198,23 @@ describe('a save from text that may hold store data, with no chat to stamp it as
 		expect(saves).toEqual([]);
 	});
 
+	it('of an empty data card adds neither a copy nor invisible characters (de, en)', async () => {
+		for (const [locale, text] of [['de', HELD_DE], ['en', HELD_EN]] as const) {
+			await inLocale(locale, async () => {
+				toasts.length = 0;
+				await render(emptyDataCard, { stamped: true });
+				expect(target.querySelector('.artifact-container[data-raw] button[data-action="expand"]'), 'positive control: the data card is there').not.toBeNull();
+				expect(target.querySelector('.artifact-container button[data-action="copy"]'), 'the card has no copy button').toBeNull();
+				await click('.artifact-container button[data-action="expand"]');
+				if (component) unmount(component);
+				component = undefined;
+				target.replaceChildren();
+				expect(toasts).toEqual([text]);
+			});
+		}
+		expect(saves).toEqual([]);
+	});
+
 	it('is sent with the chat where the history names it (control)', async () => {
 		await render(diagram, { framesHeld: 'history', sourceThreadId: 't-run' });
 		await click('.mermaid-save');
@@ -234,5 +253,24 @@ describe('a card refused from a chat that read a store, where the card stays the
 			});
 		}
 		expect(saves).toHaveLength(2);
+	});
+});
+
+describe('a data card refused for another reason', () => {
+	it('adds no copy note to that refusal (control)', async () => {
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			if (init?.method === 'POST' && String(url).endsWith('/artifacts')) {
+				saves.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+				return new Response(JSON.stringify({ code: 'artifact_placeholder' }), { status: 422 });
+			}
+			return new Response('[]', { status: 200 });
+		}));
+		await inLocale('de', async () => {
+			await render(dataCard, { sourceThreadId: 't-shop' });
+			expect(target.querySelector('.artifact-container button[data-action="copy"]'), 'positive control: the card has its copy button').not.toBeNull();
+			await click('.artifact-container button[data-action="expand"]');
+		});
+		expect(saves).toHaveLength(1);
+		expect(toasts).toEqual(['Das ist nur ein Platzhalter des Assistenten, kein Dokument. Es wurde nichts gespeichert.']);
 	});
 });
