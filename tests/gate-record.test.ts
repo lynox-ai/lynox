@@ -4312,10 +4312,19 @@ describe('gate-record — `cap-exempt:` holds classes only, inside the block', (
     }
   });
 
-  it('tells an over-count to correct the count, not to name a class for it', () => {
-    const v = evaluate({ body: record({ review: '3 opus rounds, no findings' }), head: HEAD, files: CODE });
-    expect(v.errors?.join(' ')).toContain('correct the count instead');
-    expect(v.errors?.join(' ')).toContain('If the count includes delta or final rounds');
+  it('⭐ tells an over-count to keep the count and name a class, never to drop delta or narrow rounds', () => {
+    // lx delta-check wants `review:` to count every round report; the old text said to leave the delta
+    // and final rounds out, which no body could do and stay green there (core#3669).
+    const v = evaluate({ body: record({ review: '4 opus rounds, no findings' }), head: HEAD, files: CODE });
+    const text = v.errors?.join(' ') ?? '';
+    expect(text).toContain('counts every code round, the delta and narrow rounds included');
+    expect(text).toContain('keep the count and name the class');
+    expect(text).toContain('is test-only');
+    expect(text).toContain('rewritten to take a leak out is leak-rewrite');
+    expect(text).toContain('resolved by hand is merge-conflict');
+    expect(text).toContain('After a plain rebase or squash only rounds on the new commits count');
+    expect(text).not.toContain('correct the count');
+    expect(text).not.toContain('not in `review:`');
   });
 
   it('reads the round count only at the start of `review:`, never a later number', () => {
