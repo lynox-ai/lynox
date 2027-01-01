@@ -103,6 +103,11 @@ export interface ChatMessage {
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
+	/** Set on the answer of the run that moved this contained chat to its floor tier (`done.floorNote`);
+	 *  the line under it says so. A mark on the answer, not a row of its own, as `containedNotice`:
+	 *  the answer stays the last message, which its follow-ups hang on. Client-only: after a reload
+	 *  the server's stored note shows instead. */
+	floorNote?: boolean;
 	/** Whether a document in this message may show in a frame, as the answer of the engine that
 	 *  delivered the message said (`frames` of the messages read or the run's `done`): `ok` yes,
 	 *  `contained` and `code` no. `reload`: its stream ended without that answer. Absent: no such
@@ -3905,6 +3910,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// Read by the engine after the run's text: whether its documents may show in a frame.
 			const frames = readFrames(data['frames']);
 			if (frames !== undefined) msg.frames = frames;
+			// The run moved this contained chat to its floor tier and wrote the line that says so: shown
+			// under the answer now, as a reload shows it, instead of only after a reload.
+			if (data['floorNote'] === true) msg.floorNote = true;
 			// Silent-turn guard (2026-05-29): a run that the engine
 			// fail-closes BEFORE the LLM (stale managed-credit status, budget
 			// reached, content-policy block) never streams a text/tool block —
@@ -5116,7 +5124,11 @@ export function getSessionTier() {
 /** The tier the chat runs on, for its model row: {@link getSessionTier}, except that a contained
  *  chat on Fast shows the tier the engine raises it to (`contained-tier-floor.ts`). */
 export function getDisplayTier() {
-	return threadContained && sessionTier === 'fast' && threadFloorTier !== null ? threadFloorTier : sessionTier;
+	return sessionTier === null ? null : runTierFor(sessionTier);
+}
+/** The tier this chat runs on when `tier` is chosen: a contained chat on Fast runs on its floor tier. */
+export function runTierFor(tier: string): string {
+	return threadContained && tier === 'fast' && threadFloorTier !== null ? threadFloorTier : tier;
 }
 export function getContextWindow() {
 	return contextWindow;

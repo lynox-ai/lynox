@@ -223,6 +223,27 @@ describe('the tier a contained chat on Fast shows', () => {
 		expect(store.getDisplayTier()).toBe('balanced');
 	});
 
+	it('names the tier a pick would run on: Fast goes to the floor, any other pick stays', async () => {
+		thread = { id: 't1', model_tier: 'balanced', run_tier: 'balanced', contained: true, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.runTierFor('fast')).toBe('balanced');
+		expect(store.runTierFor('deep')).toBe('deep');
+		store.newChat();
+		thread = { id: 't1', model_tier: 'balanced', run_tier: 'balanced', contained: true };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.runTierFor('fast'), 'the instance stops such a chat instead of raising it').toBe('fast');
+		store.newChat();
+		thread = { id: 't1', model_tier: 'balanced', run_tier: 'balanced', contained: false, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.runTierFor('fast'), 'not contained').toBe('fast');
+	});
+
 	it('is the pick off Fast', async () => {
 		thread = { id: 't1', model_tier: 'deep', run_tier: 'deep', contained: true, floor_tier: 'balanced' };
 		await reload();

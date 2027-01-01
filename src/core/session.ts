@@ -825,6 +825,9 @@ export class Session {
   /** Set when the last run ended with a sentence of lynox's own instead of a model reply; see
    *  getLastRunNotice(). */
   private _lastRunNotice: EngineNoticeCode | undefined;
+  /** Whether the last run wrote the contained-chat floor line (`CONTAINED_TIER_FLOOR_NOTE`), so the
+   *  live view can show it under that run's answer; the stored line is what a reload shows. */
+  private _lastRunFloorNote = false;
   /** For a run the spending cap blocked: which cap, with its limit and spend, for the chat to word. */
   private _lastRunBudget: BudgetNoteRef | undefined;
   /** Set when the last run was refused because nothing of the AI budget was free for it. */
@@ -1299,7 +1302,7 @@ export class Session {
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns
     // below that end the run with lynox's own sentence set it again.
-    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; this._lastRunHookCeilingUSD = undefined; }
+    if (runOptions?.internal !== true) { this._lastRunFloorNote = false; this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; this._lastRunHookCeilingUSD = undefined; }
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
@@ -2022,13 +2025,16 @@ export class Session {
       // base input + both cache buckets). Stashed for getLastRunUsage() so the
       // HTTP API can echo it in the `done` event — a fallback that renders the
       // per-message footer even when the `turn_end` SSE frame is lost.
+      // The model that served the answer: after a contained chat moved to its floor, that model,
+      // not the tier's. Footer, run record and lifecycle hooks read it from here.
+      const ran = this._ranModel(model);
       const runUsage: RunUsageSummary = {
         tokensIn: tokensIn + cacheRead + cacheWrite,
         tokensOut,
         cacheRead,
         cacheWrite,
         costUsd: displayCostUsd,
-        model,
+        model: ran.modelId,
         ...(spawnCostUsd > 0 ? { spawnCostUsd } : {}),
         ...(apiCalls !== undefined && apiCalls.calls > 0
           ? { apiCalls: apiCalls.calls, apiCostUsd: apiCalls.usd, apiCostEstimated: apiCalls.estimated, apiCallsUnpriced: apiCalls.unpriced }
@@ -2057,6 +2063,8 @@ export class Session {
           tokensCacheRead: cacheRead,
           tokensCacheWrite: cacheWrite,
           costUsd: displayCostUsd,
+          modelId: ran.modelId,
+          modelTier: ran.tier,
           toolCallCount: this.runToolCallSeq,
           durationMs,
           userWaitMs: this._userWaitMs,
@@ -2234,6 +2242,7 @@ export class Session {
             );
             threadStore.updateThread(this.sessionId, { message_count: before + 1 });
             this._floorNoteSeen = true;
+            if (runOptions?.internal !== true) this._lastRunFloorNote = true;
           }
         } catch { /* fire-and-forget, as the notes above; the next run tries again */ }
       }
@@ -2249,7 +2258,7 @@ export class Session {
       const runContext: RunContext = {
         runId: this.currentRunId!,
         contextId: context?.id ?? '',
-        modelTier: this._model,
+        modelTier: ran.tier,
         durationMs,
         source: context?.source ?? 'cli',
         ...(this._tenantId ? { tenantId: this._tenantId } : {}),
@@ -2329,6 +2338,7 @@ export class Session {
       const failedCacheRead = this.usage.cache_read_input_tokens - usageBefore.cache_read_input_tokens;
       const failedCacheWrite = this.usage.cache_creation_input_tokens - usageBefore.cache_creation_input_tokens;
       const failedCostUsd = this._runCostUsd(model, usageBefore);
+      const failedRan = this._ranModel(model);
 
       if (runHistory && this.currentRunId) {
         // The run's end and its spend, without the error text. A run left `running` with no spend
@@ -2342,6 +2352,8 @@ export class Session {
           // Display, like the success path: the helper already debited itself, so this
           // number must include it while `onAfterRun` below must not.
           costUsd: failedCostUsd + helperCostOfRun(sentToAgent),
+          modelId: failedRan.modelId,
+          modelTier: failedRan.tier,
           // The tool calls this run made before it failed. The success path has
           // always stamped this; the failure path did not, so a failed run
           // reported 0 tools no matter how much work it had done. That reads as
@@ -2433,7 +2445,7 @@ export class Session {
         const failedRunContext: RunContext = {
           runId: this.currentRunId,
           contextId: context?.id ?? '',
-          modelTier: this._model,
+          modelTier: failedRan.tier,
           durationMs: Date.now() - startTime,
           source: context?.source ?? 'cli',
           ...(this._tenantId ? { tenantId: this._tenantId } : {}),
@@ -3164,6 +3176,11 @@ export class Session {
     return this._lastRunUsage;
   }
 
+  /** Whether the last run wrote the contained-chat floor line (see `_lastRunFloorNote`). */
+  getLastRunFloorNote(): boolean {
+    return this._lastRunFloorNote;
+  }
+
   /** Whether the last run the person started ended with a sentence of lynox's own — a request
    *  the content check refused, or one the budget or a run hook blocked — rather than with a model reply, and
    *  which. Set only by the engine at those returns; the HTTP API echoes it in the `done` event
@@ -3515,6 +3532,26 @@ export class Session {
   }
 
   /**
+   * The floor model the agent moved to (`Agent._applyContainedFloor`), or undefined: it did not
+   * move. A partial agent double (several suites, the pipeline path) has neither field.
+   */
+  private _floorModel(): string | undefined {
+    const agent = this.agent as { containedFloorRaised?: unknown; model?: unknown } | null;
+    return agent?.containedFloorRaised === true && typeof agent.model === 'string' ? agent.model : undefined;
+  }
+
+  /**
+   * The model and tier that served this run's answer: the floor model on Balanced once the agent
+   * moved to it, the run's own model and tier otherwise. The one source for what the footer, the
+   * run record and the live event say ran, so they cannot name different models; the cost comes
+   * from the same move (`_runCostUsd`).
+   */
+  private _ranModel(model: string): { modelId: string; tier: ModelTier } {
+    const raised = this._floorModel();
+    return raised === undefined ? { modelId: model, tier: this._model } : { modelId: raised, tier: 'balanced' };
+  }
+
+  /**
    * What this run spent since `before`, priced on the model that served each part: a run whose
    * agent moved to its contained-chat floor model (`Agent._applyContainedFloor`) pays its tokens
    * before the move on the run's model and the rest on the floor model; an agent that moved in an
@@ -3527,9 +3564,7 @@ export class Session {
       cache_creation_input_tokens: now.cache_creation_input_tokens - from.cache_creation_input_tokens,
       cache_read_input_tokens: now.cache_read_input_tokens - from.cache_read_input_tokens,
     });
-    // A partial agent double (several suites, the pipeline path) has neither field.
-    const agent = this.agent as { containedFloorRaised?: unknown; model?: unknown } | null;
-    const raised = agent?.containedFloorRaised === true && typeof agent.model === 'string' ? agent.model : undefined;
+    const raised = this._floorModel();
     if (raised === undefined) return calculateCost(model, since(this.usage, before));
     const mark = this._floorUsageMark;
     if (mark === null) return calculateCost(raised, since(this.usage, before));
@@ -3604,8 +3639,7 @@ export class Session {
       if (event.type === 'turn_end') {
         // Inject actual model so the client can compute correct costs: the floor model once a
         // contained chat moved to it (`contained-tier-floor.ts`), the agent's own model otherwise.
-        const running = this.agent as { containedFloorRaised?: unknown; model?: unknown } | null;
-        (event as { model?: string }).model = running?.containedFloorRaised === true && typeof running.model === 'string' ? running.model : model;
+        (event as { model?: string }).model = this._ranModel(model).modelId;
         // Inject the effective context window so the CLI footer (+ any client)
         // meters usage against the real per-tier window instead of a hardcoded
         // 200k — managed Mistral 262k, self-host/BYOK declared, user-cap, etc.

@@ -653,6 +653,47 @@ describe('spawn_agent tool', () => {
     }
   });
 
+  // A child that its floor moved to Balanced names that model and tier in its run row and its debit,
+  // as the parent's run does; before, both kept the fast model it was built on.
+  describe('a child its contained-chat floor moved to Balanced', () => {
+    const raisedSend = (outcome: 'ok' | 'fail') => async function (this: { containedFloorRaised?: boolean; model?: string }) {
+      this.containedFloorRaised = true;
+      this.model = 'claude-sonnet-4-6';
+      if (outcome === 'fail') throw new Error('boom');
+      return 'done';
+    };
+    const run = async (send?: (this: unknown) => Promise<string>) => {
+      if (send) mockSend.mockImplementationOnce(send);
+      mockCostSnapshot = { inputTokens: 10, outputTokens: 5, estimatedCostUSD: 0.2, ownCostUSD: 0.2, iterationsUsed: 1, budgetPercent: 1 };
+      const runHistory = { insertRun: vi.fn(() => 'child-run-1'), updateRun: vi.fn() };
+      const onAfterRun = vi.fn();
+      const ctx = { sessionCounters: testCounters, runHistory, knowledgeLayer: null, meteredHost: { getHooks: () => [{ onAfterRun }], getContext: () => null } } as unknown as import('../../core/tool-context.js').ToolContext;
+      await spawnAgentTool.handler({ agents: [{ name: 'c', task: 'Analyze', model: 'fast' }] }, makeAgent({ toolContext: ctx })).catch(() => undefined);
+      return {
+        row: runHistory.updateRun.mock.calls.at(-1)![1] as Record<string, unknown>,
+        debitTier: (onAfterRun.mock.calls.at(-1)![2] as { modelTier: string }).modelTier,
+      };
+    };
+
+    it('names the floor model on Balanced when it finishes', async () => {
+      const { row, debitTier } = await run(raisedSend('ok'));
+      expect(row).toEqual(expect.objectContaining({ status: 'completed', modelId: 'claude-sonnet-4-6', modelTier: 'balanced' }));
+      expect(debitTier).toBe('balanced');
+    });
+
+    it('names the floor model on Balanced when it fails', async () => {
+      const { row, debitTier } = await run(raisedSend('fail'));
+      expect(row).toEqual(expect.objectContaining({ status: 'failed', modelId: 'claude-sonnet-4-6', modelTier: 'balanced' }));
+      expect(debitTier).toBe('balanced');
+    });
+
+    it('control: a child that did not move names its own fast model', async () => {
+      const { row, debitTier } = await run();
+      expect(row).toEqual(expect.objectContaining({ status: 'completed', modelId: 'claude-haiku-4-5-20251001', modelTier: 'fast' }));
+      expect(debitTier).toBe('fast');
+    });
+  });
+
   it('a child WITHOUT a profile under a profiled parent inherits the parent\'s whole pair, not the tier model', async () => {
     // The child inherits the parent's client config (endpoint, key, openaiModelId);
     // with the tier's model id on top, a profiled worker's spawn sent a tier model

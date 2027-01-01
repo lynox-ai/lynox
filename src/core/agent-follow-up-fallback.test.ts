@@ -440,6 +440,15 @@ describe('follow-up recovery — the spend is visible', () => {
     expect(tier).toBe('fast');
   });
 
+  it('debits under Balanced once a contained chat moved to its floor, where its helper calls go', async () => {
+    const { inner } = makeAgent();
+    (inner as unknown as { _containedFloorRaised: boolean })._containedFloorRaised = true;
+    mockDebit.mockClear();
+    await recover(inner, ANSWER);
+    expect(mockDebit).toHaveBeenCalledTimes(1);
+    expect(mockDebit.mock.calls[0]![3]).toBe('balanced');
+  });
+
   it('accounts the spend even when the suggestions turn out unusable', async () => {
     const reply = vi.fn().mockResolvedValue({
       content: [{ type: 'tool_use', id: 'c', name: 'suggest_follow_ups', input: { suggestions: [] } }],

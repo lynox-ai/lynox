@@ -2165,6 +2165,9 @@ export class RunHistory {
      * model here at step end — the tier is known at insert, the concrete id only
      * after the spawner resolves it). */
     modelId?: string | undefined;
+    /** The tier that served the run, where it differs from the one it was inserted with: a
+     * contained chat that moved to its floor tier during the run. */
+    modelTier?: string | undefined;
     /** Context-cost composition snapshot JSON (stored plaintext — counts only). */
     compositionJson?: string | undefined;
     /** Structured raw error detail (encrypted at rest like response_text). */
@@ -2181,6 +2184,7 @@ export class RunHistory {
     if (params.costUsd !== undefined) { sets.push('cost_usd = ?'); values.push(params.costUsd); }
     if (params.toolCallCount !== undefined) { sets.push('tool_call_count = ?'); values.push(params.toolCallCount); }
     if (params.modelId !== undefined) { sets.push('model_id = ?'); values.push(params.modelId); }
+    if (params.modelTier !== undefined) { sets.push('model_tier = ?'); values.push(params.modelTier); }
     if (params.durationMs !== undefined) { sets.push('duration_ms = ?'); values.push(params.durationMs); }
     if (params.userWaitMs !== undefined) { sets.push('user_wait_ms = ?'); values.push(params.userWaitMs); }
     if (params.stopReason !== undefined) { sets.push('stop_reason = ?'); values.push(params.stopReason); }

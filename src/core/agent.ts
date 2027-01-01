@@ -2362,6 +2362,12 @@ export class Agent implements IAgent {
     return { client: clientForTierSnapshot(fastSnap, this.client, provider), modelId: fastSnap.modelId, betas: fastSnap.betas };
   }
 
+  /** The tier a helper call is debited under: the floor tier once a contained chat moved there
+   *  (its helper calls go to the floor model, `_helperModel`), the fast tier otherwise. */
+  private _helperTier(): 'fast' | 'balanced' {
+    return this._containedFloorRaised ? 'balanced' : 'fast';
+  }
+
   /**
    * The chips the model writes itself lose the mark only lynox sets, and, while bulk runs are off
    * or this model may not plan one, the chips the bulk rule drops (`dropBulkOffFollowUpInput`,
@@ -2522,7 +2528,7 @@ export class Agent implements IAgent {
         // `recordTurn` would book these tokens at the run's own `pricePerM` — on
         // an Opus run charging Haiku tokens that trips the ceiling ~20x early.
         this.costGuard?.recordExternalCost(usd);
-        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, 'fast');
+        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, this._helperTier());
         this._helperCostUsd += usd;
       }
 
@@ -2719,7 +2725,7 @@ export class Agent implements IAgent {
           cache_read_input_tokens: u.cache_read_input_tokens ?? undefined,
         });
         this.costGuard?.recordExternalCost(usd);
-        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, 'fast');
+        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, this._helperTier());
         this._helperCostUsd += usd;
       }
 
