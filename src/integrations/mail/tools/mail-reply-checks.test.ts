@@ -116,7 +116,7 @@ describe('when a reply looks its recipients up', () => {
     provider.fetch.mockResolvedValue(original(22));
     const mandate = { principal: { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' }, ownerKnown: { known: () => 'foreign' }, promptUser: vi.fn(async () => 'send') } as unknown as IAgent;
     const refused = await createMailReplyTool(registry).handler({ uid: 22, body: 'Gern.' }, mandate);
-    expect(refused).toMatch(/not|refus/i);
+    expect(refused).toMatch(/^Not sent: the owner of this instance did not name "max@kunde\.example"; /);
     expect(lookup.fn).not.toHaveBeenCalled();
   });
 
