@@ -36,6 +36,7 @@ import type { LynoxUserConfig, SessionCounters } from '../../types/index.js';
 import type { CapabilityContract } from '../../types/capability-contract.js';
 import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
+import { UnknownSendTargetError } from '../../core/send-target.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { currentCallSignal, runInCallSlot, type CallSlot } from '../../core/call-connection.js';
@@ -2252,9 +2253,25 @@ describe('httpRequestTool', () => {
             '/3.0/currencies/1': createMockResponse({ json: { id: 1, name: 'CHF' } }),
           });
           const promptUser = vi.fn().mockResolvedValue('allow');
-          await handler({ url: 'https://api.bexio.com/2.0/kb_invoice/7/send', method: 'POST', body: '{}' }, makeAgent({ promptUser }));
+          await handler({ url: 'https://api.bexio.com/2.0/kb_invoice/7/send', method: 'POST', body: '{"recipient_email":"kunde@example.ch","subject":"Rechnung","message":"[Network Link]"}' }, makeAgent({ promptUser }));
           expect(promptUser).toHaveBeenCalledTimes(1);
-          expect(flattenPrompt(promptUser.mock.calls[0]![0] as PromptText)).toContain('This sends or issues something and is asked every time.');
+          const asked = flattenPrompt(promptUser.mock.calls[0]![0] as PromptText);
+          expect(asked).toContain('This sends or issues something and is asked every time.');
+          expect(asked).toContain('bexio mails it to: "kunde@example.ch"');
+        });
+
+        it('sending an invoice without an address in the body is refused, and nothing is asked or sent', async () => {
+          await withBexio();
+          mockDnsPublic();
+          const fetchMock = account({
+            '/2.0/kb_invoice/7': createMockResponse({ json: invoice }),
+            '/3.0/currencies/1': createMockResponse({ json: { id: 1, name: 'CHF' } }),
+          });
+          const promptUser = vi.fn().mockResolvedValue('allow');
+          await expect(handler({ url: 'https://api.bexio.com/2.0/kb_invoice/7/send', method: 'POST', body: '{}' }, makeAgent({ promptUser })))
+            .rejects.toThrow(/names no single address in "recipient_email".*Nothing was sent/);
+          expect(promptUser).not.toHaveBeenCalled();
+          expect(fetchMock).not.toHaveBeenCalled();
         });
       });
 
@@ -2667,6 +2684,57 @@ describe('httpRequestTool', () => {
       expect(httpRequestTool.readAddress?.({ url: 'https://a.test/p', method: 'POST', body: '' })).toBeNull();
       // CONTROL: an empty headers object is no header.
       expect(httpRequestTool.readAddress?.({ url: 'https://a.test/p', headers: {} })).toBe('https://a.test/p');
+    });
+  });
+
+  describe('what a bexio send declares for the origin check', () => {
+    const SEND = '{"recipient_email":"Kunde@Example.CH","subject":"Offerte","message":"[Network Link]"}';
+    const MAIL = { kind: 'mail', value: 'kunde@example.ch' };
+    const HOST = { kind: 'host', value: 'api.bexio.com' };
+    // `null` stands for a request without a body (an `undefined` argument would take the default).
+    const send = (url: string, body: string | null = SEND, method = 'POST'): unknown =>
+      httpRequestTool.sendTargets?.({ url, method, ...(body === null ? {} : { body }) });
+
+    it.each([
+      'https://api.bexio.com/2.0/kb_offer/8/send',
+      'https://api.bexio.com/2.0/kb_invoice/7/send',
+      'https://api.bexio.com/2.0/kb_invoice/7/kb_reminder/3/send',
+      'https://API.BEXIO.COM./2.0/KB_OFFER/8/SEND',
+      'https://api.bexio.com/3.0/anything/9/send',
+    ])('%s: the address in the body first, then the host', (url) => {
+      expect(send(url)).toEqual([MAIL, HOST]);
+    });
+
+    it('the same for another write method', () => {
+      expect(send('https://api.bexio.com/2.0/kb_offer/8/send', SEND, 'PUT')).toEqual([MAIL, HOST]);
+    });
+
+    it('a stray closing tag after the body is read as the handler sends it', () => {
+      let targets: unknown;
+      expect(() => { targets = send('https://api.bexio.com/2.0/kb_offer/8/send', `${SEND}</body>`); }).not.toThrow();
+      expect(targets).toEqual([MAIL, HOST]);
+    });
+
+    it.each([
+      ['no body', null],
+      ['no recipient_email', '{"subject":"x","message":"[Network Link]"}'],
+      ['two addresses', '{"recipient_email":"kunde@example.ch, andere@example.org"}'],
+    ])('throws for %s', (_label, body) => {
+      expect(() => send('https://api.bexio.com/2.0/kb_offer/8/send', body)).toThrow(UnknownSendTargetError);
+    });
+
+    it('a send with a query is unreadable, so the address cannot come from there', () => {
+      expect(() => send('https://api.bexio.com/2.0/kb_offer/8/send?recipient_email=andere@example.org')).toThrow(UnknownSendTargetError);
+    });
+
+    it('a send on a percent-encoded path needs its address too', () => {
+      expect(() => send('https://api.bexio.com/2.0/kb_offer/8/%73end', '{}')).toThrow(UnknownSendTargetError);
+    });
+
+    it('CONTROL: another bexio write, and a send on a host bexio does not use, declare the host only', () => {
+      expect(send('https://api.bexio.com/2.0/kb_offer/8/accept', '{}')).toEqual([HOST]);
+      expect(send('https://mail.example.org/2.0/kb_offer/8/send')).toEqual([{ kind: 'host', value: 'mail.example.org' }]);
+      expect(httpRequestTool.sendTargets?.({ url: 'https://api.bexio.com/2.0/kb_offer/8/send' })).toBeNull();
     });
   });
 
