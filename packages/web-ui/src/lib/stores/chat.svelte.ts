@@ -4082,7 +4082,23 @@ export async function replyPermission(answer: string): Promise<void> {
 	// Without the question's id the answer is not sent: the server would take it for whatever
 	// question is open by then, so the open one is brought back to be answered by name.
 	if (!promptId) { await reportReply(sid, 'id_required', null); return; }
-	await reportReply(sid, await postReplyWithRetry(`${getApiBase()}/sessions/${sid}/reply`, { answer, promptId }), draftable);
+	const outcome = await postReplyWithRetry(`${getApiBase()}/sessions/${sid}/reply`, { answer, promptId });
+	// Answered before, from another tab or device: the view shows the key that was recorded.
+	if (typeof outcome === 'object' && 'recorded' in outcome) {
+		if (sessionId === sid && outcome.recorded !== answer) recordedAnswerShown?.(outcome.recorded);
+		return;
+	}
+	await reportReply(sid, outcome, draftable);
+}
+
+/** Shows the key the engine recorded for the question just answered, when it is not the one clicked. */
+type RecordedAnswerShown = (recorded: string) => void;
+let recordedAnswerShown: RecordedAnswerShown | null = null;
+
+/** The chat view shows a recorded answer in place of its click; the returned function takes that back. */
+export function registerRecordedAnswer(fn: RecordedAnswerShown): () => void {
+	recordedAnswerShown = fn;
+	return () => { if (recordedAnswerShown === fn) recordedAnswerShown = null; };
 }
 
 /** One-shot reply for a multi-question tabs prompt. Answers are ordered to
@@ -4153,7 +4169,8 @@ async function reportReply(sid: string, outcome: ReplyOutcome, answer: string | 
 		unmatchedAnswerCount++;
 		return;
 	}
-	if (outcome === 'settled' || sessionId !== sid) return;
+	// An answer recorded before (`replyPermission` shows it) is settled as well.
+	if (outcome === 'settled' || 'recorded' in outcome || sessionId !== sid) return;
 	if (chatError !== null && chatError !== closedReplySentence) return;
 	// Who reads it decides the way out where only the owner can act. Unknown reads as the owner,
 	// as on the settings pages; the server is the boundary either way.
@@ -4203,7 +4220,7 @@ export async function postTabProgress(promptId: string, partial: (string | null)
  *  every other final word except `id_required`: the answer went without the question's id
  *  (409 `prompt_id_required`), so nothing was answered; `consent_unrecognised` when the answer
  *  resolved an engine confirmation but was none of its keys, so the gate refused. */
-type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | 'door_unsaved' | 'door_owner_only' | { readonly closed: ClosedCode | null };
+type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | 'door_unsaved' | 'door_owner_only' | { readonly closed: ClosedCode | null } | { readonly recorded: string };
 
 /** The door a door question names, from a prompt event or `/pending-prompt`; nothing for any other. */
 function consentDoorOf(data: Record<string, unknown>): { consentDoor?: ConsentDoor } {
@@ -4258,9 +4275,10 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 			// An answer to one of the engine's confirmations that is none of its keys: recorded as a
 			// refusal, and said to the person, never a silent "no".
 			if (res.ok) {
-				let refused: unknown;
-				try { refused = ((await res.json()) as { refused?: unknown } | null)?.refused; } catch { /* no body */ }
-				if (refused === CONSENT_UNRECOGNISED) return 'consent_unrecognised';
+				const body = await res.json().then((b: unknown) => (b !== null && typeof b === 'object' ? b as { refused?: unknown; idempotent?: unknown; recorded?: unknown } : null), () => null); /* no body: nothing to read */
+				if (body?.refused === CONSENT_UNRECOGNISED) return 'consent_unrecognised';
+				// Answered before: the key the engine recorded, which is what was decided.
+				if (body?.idempotent === true && typeof body.recorded === 'string') return { recorded: body.recorded };
 			}
 			// 2xx and the other final answers (404 stale, 409 refused, 400) are all "done".
 			return 'settled';

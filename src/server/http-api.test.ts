@@ -4752,6 +4752,49 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('a second answer to an answered confirmation learns the key that was recorded, not its own; no other words are said back', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-reply-recorded-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore } = await import('../core/prompt-store.js');
+      const store = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown } }).engine;
+      const original = engineRef.getPromptStore;
+      engineRef.getPromptStore = (): unknown => store;
+      const ask = (sid: string, kind: 'guard' | 'plan' | undefined, options: string[]): string => store.insertAskUser(sid, 'Go on?', options, false, undefined, undefined, undefined, undefined, kind);
+      const reply = async (sid: string, id: string, answer: string): Promise<{ status: number; body: { ok?: boolean; idempotent?: boolean; recorded?: string; refused?: string } }> => {
+        const res = await jsonFetch(`/api/sessions/${sid}/reply`, { method: 'POST', body: JSON.stringify({ promptId: id, answer }) });
+        return { status: res.status, body: await res.json() as { ok?: boolean; idempotent?: boolean; recorded?: string; refused?: string } };
+      };
+      try {
+        // [kind, first answer (the other tab), second answer (this tab), the key said back]
+        for (const [kind, first, second, recorded] of [
+          ['guard', 'allow', 'deny', 'allow'],
+          ['guard', 'deny', 'allow', 'deny'],
+          ['guard', '__dismissed__', 'allow', '__dismissed__'],
+          ['guard', 'yes', 'deny', undefined],
+          ['plan', 'make it shorter', 'proceed', undefined],
+          [undefined, 'my own words', 'other words', undefined],
+        ] as const) {
+          const sid = `s-recorded-${String(kind)}-${first.replace(/\W/g, '_')}`;
+          const id = ask(sid, kind, kind === 'plan' ? ['proceed', 'adjust', 'cancel'] : ['allow', 'deny']);
+          const one = await reply(sid, id, first);
+          expect(one.status, first).toBe(200);
+          // The first answer's own reply names no recorded key: it is the one that was recorded.
+          expect(one.body.recorded, first).toBeUndefined();
+          const two = await reply(sid, id, second);
+          expect(two.status, first).toBe(200);
+          expect(two.body.idempotent, first).toBe(true);
+          expect(two.body.recorded, first).toBe(recorded);
+          // The first answer stays recorded; the second changes nothing.
+          expect(store.getById(id)?.answer, first).toBe(first);
+        }
+      } finally {
+        engineRef.getPromptStore = original;
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('an answer to one of the engine\'s confirmations that is none of its keys is recorded and said back; an ordinary question\'s is not', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'lynox-reply-consent-'));
       const history = new RunHistory(join(dir, 'history.db'));

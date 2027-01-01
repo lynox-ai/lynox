@@ -2564,6 +2564,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.answered_allowed': { de: 'Erlaubt', en: 'Allowed' },
 	'chat.answered_allowed_in_chat': { de: 'Für dieses Gespräch erlaubt', en: 'Allowed for this chat' },
 	'chat.answered_denied': { de: 'Abgelehnt', en: 'Denied' },
+	/** After the state, when another tab or device answered first and the state is the recorded one. */
+	'chat.answered_elsewhere': { de: ' (anderswo beantwortet)', en: ' (answered elsewhere)' },
 	'chat.answered_deep_allowed': { de: 'Stufe Tief erlaubt', en: 'Deep allowed' },
 	'chat.answered_run_balanced': { de: 'Mit Ausgewogen weiter', en: 'Continued on Balanced' },
 	'chat.answered_as_text': { de: 'Als Text', en: 'As text' },

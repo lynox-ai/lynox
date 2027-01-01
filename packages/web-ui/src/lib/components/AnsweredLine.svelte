@@ -22,9 +22,11 @@
 		 *  (guard, deep) draw it as written: its head, then one line per line, a value boxed, the lines of
 		 *  a code block of the engine's on one ground without a box (PromptQuestionField). */
 		markdown?: boolean | undefined;
+		/** Answered first in another tab or on another device: the state is the recorded one, and a word says so. */
+		elsewhere?: boolean | undefined;
 	}
 
-	let { question, segments, ownLine, state: decided, lang, markdown }: Props = $props();
+	let { question, segments, ownLine, state: decided, lang, markdown, elsewhere }: Props = $props();
 
 	/** A line of the engine's code block, as on the card (PromptQuestionField's BLOCK_LINE_CLASS). */
 	const BLOCK_LINE_CLASS = 'block font-mono bg-bg-muted border-l-2 border-border px-2';
@@ -50,7 +52,7 @@
      box that scrolls for the same reason. The values wrap, as the end of an address says whose it is. The rows' height holds a value's box, so no row shows half of the next. -->
 <details class="group/answered min-w-0 flex-1" data-answered-line>
 	<summary class="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
-		<span class="min-w-0 line-clamp-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-row-text><span aria-hidden="true" class={decided === 'denied' ? 'text-text-subtle' : 'text-success'}>{decided === 'denied' ? '\u2717' : '\u2713'}</span> <span class="text-text-muted font-medium" data-answered data-answered-state={decided}>{t(ANSWERED_STATE_KEY[decided])}</span><span class="group-open/answered:hidden">: <span data-answered-about><FoldedLine segs={line} /></span></span></span>
+		<span class="min-w-0 line-clamp-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-row-text><span aria-hidden="true" class={decided === 'denied' ? 'text-text-subtle' : 'text-success'}>{decided === 'denied' ? '\u2717' : '\u2713'}</span> <span class="text-text-muted font-medium" data-answered data-answered-state={decided}>{t(ANSWERED_STATE_KEY[decided])}</span>{#if elsewhere}<span class="text-text-subtle" data-answered-elsewhere>{t('chat.answered_elsewhere')}</span>{/if}<span class="group-open/answered:hidden">: <span data-answered-about><FoldedLine segs={line} /></span></span></span>
 		<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 shrink-0 self-center text-text-subtle group-open/answered:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
 	</summary>
 	<!-- A scrolling region takes the keyboard focus, so it can be scrolled without a pointer. -->
