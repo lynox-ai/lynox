@@ -327,6 +327,27 @@ describe('a bexio send mails the address in its body, and the question names tha
   });
 
   it.each([
+    ['an invoice', '/2.0/kb_invoice/search/send'],
+    ['a quote', '/2.0/kb_offer/search/send'],
+  ])('a send under the search path of %s names the address, and reads nothing', async (_label, path) => {
+    const { read, reads } = account();
+    expect(await bexio.describe('POST', at(path), JSON.stringify(SEND), read)).toBe('bexio mails it to: "kunde@example.ch"');
+    expect(reads).toEqual([]);
+  });
+
+  it.each([
+    // The path is matched lower-case, so these two are what an object literal inherits.
+    ['constructor', 'document'],
+    ['__proto__', 'document'],
+    ['kb_invoice', 'invoice'],
+    ['kb_offer', 'quote'],
+  ])('a refused send under %s names the %s, never what the table inherits', async (resource, noun) => {
+    const { read } = account();
+    await expect(bexio.describe('POST', at(`/2.0/${resource}/9/send`), JSON.stringify({ subject: 'x' }), read))
+      .rejects.toThrow(`Name the one address to send the ${noun} to`);
+  });
+
+  it.each([
     ['the field', '?recipient_email=andere@example.org'],
     ['the field in other letters', '?Recipient_Email=andere@example.org'],
     ['any other key', '?x=1'],
