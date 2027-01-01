@@ -10,6 +10,7 @@
  * For vertex, call `initLLMProvider()` once at startup (async)
  * before calling `createLLMClient()` (sync).
  */
+import { restoreQuiet, RestoreQuietError } from './restore-quiet.js';
 import Anthropic from '@anthropic-ai/sdk';
 import type { LLMProvider, ProviderKey } from '../types/index.js';
 import { getProviderDescriptor } from '../types/index.js';
@@ -98,7 +99,29 @@ export function createLLMClient(opts: LLMClientOptions = {}): Anthropic {
   const { client, counted } = buildLLMClient(opts);
   // The run cap counts a run's model requests (model-call-count.ts). Every client is built
   // here, so this is the one place that wraps them, last, over `withWireRules`.
-  return counted ? countModelCalls(client) : markModelCallsOnUse(client);
+  const wrapped = counted ? countModelCalls(client) : markModelCallsOnUse(client);
+  // Held quiet after a restore: every model request through any client is refused,
+  // whoever makes it (agent, classifier, memory, planner), before it leaves the process.
+  return restoreQuiet() ? refuseModelCalls(wrapped) : wrapped;
+}
+
+/** A client whose every model request throws {@link RestoreQuietError}, for a quiet engine. */
+function refuseModelCalls(client: Anthropic): Anthropic {
+  const refuse = (): never => { throw new RestoreQuietError(); };
+  const guard = (surface: object): object => new Proxy(surface, {
+    get(target, key) {
+      const v: unknown = Reflect.get(target, key);
+      if (typeof v === 'function') return refuse;
+      return typeof v === 'object' && v !== null ? guard(v) : v;
+    },
+  });
+  return new Proxy(client, {
+    get(target, key) {
+      const v: unknown = Reflect.get(target, key);
+      if ((key === 'messages' || key === 'beta' || key === 'completions' || key === 'chat') && typeof v === 'object' && v !== null) return guard(v);
+      return v;
+    },
+  });
 }
 
 /** `counted`: a Claude-wire client whose requests the run cap can count; the others mark. */

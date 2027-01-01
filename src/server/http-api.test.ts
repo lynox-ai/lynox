@@ -32508,9 +32508,11 @@ describe('the control plane\'s admin bearer (cp-admin, §3.4)', () => {
     // The seven calls the control plane makes with its admin bearer; the sixth ends the owner's
     // sessions, or re-asserts their generation after a restore; the seventh reads the store
     // erasures held at their files step (GET /api/admin/store-erasure/files).
-    const CP_ROUTES = ['GET /api/export', 'POST /api/admin/mandates/revoke', 'GET /api/admin/google/status', 'POST /api/admin/google/revoke', 'GET /api/admin/workspace/status', 'POST /api/admin/owner-sessions/end', 'GET /api/admin/store-erasure/files'];
+    const CP_ROUTES = ['GET /api/export', 'POST /api/admin/mandates/revoke', 'GET /api/admin/google/status', 'POST /api/admin/google/revoke', 'GET /api/admin/workspace/status', 'POST /api/admin/owner-sessions/end', 'GET /api/admin/store-erasure/files',
+      // The quiet state after a restore, and the erasure run again while in it.
+      'GET /api/admin/restore-quiet', 'POST /api/admin/connections/erase', 'POST /api/admin/connections/erasure-status', 'POST /api/admin/connections/erasure-retry'];
 
-    it('names exactly the seven routes the control plane calls, all admin routes without a stance', () => {
+    it('names exactly the eleven routes the control plane calls, all admin routes without a stance', () => {
       const marked = table().filter((r) => r.cpAdmin);
       expect(marked.map((r) => `${r.method} ${r.path}`).sort()).toEqual([...CP_ROUTES].sort());
       for (const r of marked) expect([r.path, r.scope, r.stance]).toEqual([r.path, 'admin', undefined]);

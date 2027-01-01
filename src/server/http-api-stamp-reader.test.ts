@@ -50,6 +50,11 @@ describe('the control plane\'s admin and stamped data', () => {
     'POST /api/admin/mandates/revoke': { body: { revoked_mandate_ids: [] }, status: 200, marker: '"newly_revoked":0' },
     'POST /api/admin/owner-sessions/end': { body: {}, status: 200, marker: '"ended":true' },
     'GET /api/admin/store-erasure/files': { status: 200, marker: '"open_runs":' },
+    // The quiet state after a restore: on an instance that is not held quiet, these answer their refusal and read nothing.
+    'GET /api/admin/restore-quiet': { status: 200, marker: '"quiet":false' },
+    'POST /api/admin/connections/erase': { body: { connectionId: 'conn-1' }, status: 409, marker: '"not_restore_quiet"' },
+    'POST /api/admin/connections/erasure-status': { body: { runId: 'e-1' }, status: 409, marker: '"not_restore_quiet"' },
+    'POST /api/admin/connections/erasure-retry': { body: { runId: 'e-1' }, status: 409, marker: '"not_restore_quiet"' },
   };
 
   beforeAll(async () => {

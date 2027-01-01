@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { restoreQuiet } from './restore-quiet.js';
 import type Anthropic from '@anthropic-ai/sdk';
 import { createLLMClient, initLLMProvider, getActiveProvider } from './llm-client.js';
 import type { RunFailure } from './provider-failure.js';
@@ -2358,11 +2359,14 @@ export class Engine {
         }
       };
       this._bulkSweep = sweep;
-      sweep();
-      this._mandateEnds?.onRevoke(sweep);
-      this._bulkSweepTimer = setInterval(sweep, 5 * 60_000);
-      this._bulkSweepTimer.unref?.();
-      this._startApprovalQueue();
+      // Held quiet after a restore: no bulk pass and no approved action runs.
+      if (!restoreQuiet()) {
+        sweep();
+        this._mandateEnds?.onRevoke(sweep);
+        this._bulkSweepTimer = setInterval(sweep, 5 * 60_000);
+        this._bulkSweepTimer.unref?.();
+        this._startApprovalQueue();
+      }
     }
 
     // Memory tools — the Durable Knowledge Substrate (DK.1) REPLACES the six legacy `memory_*`
@@ -2671,7 +2675,7 @@ export class Engine {
     // nothing useful shows in the health body (`engine.search`). Only on a backend of its own (the
     // DuckDuckGo scrape is the no-config fallback, not something an operator set up), and never
     // under tests: each run is a real query.
-    if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
+    if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined && !restoreQuiet()) {
       try {
         const { SearchProbeRunner, observeProbeEngines, probeTarget } = await import('../integrations/search/search-probe.js');
         const { channels: probeChannels } = await import('./observability.js');
@@ -2744,7 +2748,8 @@ export class Engine {
       // the inbox classifier without re-opening the SQLite file (and racing
       // the live MailContext that still holds the original connection).
       this._mailStateDb = mailStateDb;
-      if (this.secretVault) {
+      // Held quiet after a restore: no mailbox is attached, watched or sent from.
+      if (this.secretVault && !restoreQuiet()) {
         const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, () => this._googleAuth, {
           googleTokenHeld: () => this.googleTokenStored() || (this._googleAuth?.holdsGrant ?? false),
         });
@@ -2784,7 +2789,7 @@ export class Engine {
     // Gated on the `unified-inbox` feature flag so the foundation can ride
     // along in shipped binaries without surfacing until the UI lands in
     // Phase 1b.
-    if (mailStateDb && isFeatureEnabled('unified-inbox')) {
+    if (mailStateDb && isFeatureEnabled('unified-inbox') && !restoreQuiet()) {
       try {
         const { bootstrapInbox } = await import('../integrations/inbox/bootstrap.js');
         // Sensitive-content handling: skip / mask / allow. Default is
@@ -4297,6 +4302,9 @@ export class Engine {
   /** Start the background worker loop. Call from long-lived server modes (HTTP API). */
   startWorkerLoop(intervalMs?: number | undefined): void {
     if (this._workerLoop) return; // already started
+    // Held quiet after a restore: no trigger fires and no task runs until the control
+    // plane clears it and the engine starts again.
+    if (restoreQuiet()) return;
     // At most one backup plan before the loop reads due triggers (`backup-schedule.ts`). A failure
     // here does not keep the loop from starting: what it leaves is a second stamped plan at most,
     // and the next start tries again.

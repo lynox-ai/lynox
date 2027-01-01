@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { restoreQuiet, RestoreQuietError } from './restore-quiet.js';
 import { assertNoLockedSlot } from './config.js';
 import { consentMeta, consentOptions, decideConsent } from './consent-ask.js';
 import { runTaskTitle, runTaskWords } from './run-task-turn.js';
@@ -1211,6 +1212,8 @@ export class Session {
    * managed hosting does not take it as a group, so every report of the run would count alone.
    */
   run(task: string | unknown[], runOptions?: RunOptions): Promise<string> {
+    // Held quiet after a restore: refused before any thread is touched.
+    if (restoreQuiet()) return Promise.reject(new RestoreQuietError());
     // Checked for every run, `internal` ones included: the flag is the caller's to set, so it
     // cannot be what lets a run past. The compaction summary run passes because the run it
     // serves did: the same principal, in the same conversation.

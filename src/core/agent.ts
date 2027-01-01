@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
+import { refuseWhileRestoreQuiet } from './restore-quiet.js';
 import { RUN_LEASE_LOST_RESULT, runLeaseHeld } from './run-lease-gate.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from './consent-ask.js';
 import { SECRET_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
@@ -3266,6 +3267,8 @@ export class Agent implements IAgent {
       clientKey?: string | undefined;
     },
   ): Promise<string> {
+    // Held quiet after a restore: no run starts, before any provider call.
+    refuseWhileRestoreQuiet();
     if (opts?.runCostCeilingUSD !== undefined && this.costGuard === null) {
       throw new Error('This run has a spending bound, but the agent has no cost guard to hold it to.');
     }

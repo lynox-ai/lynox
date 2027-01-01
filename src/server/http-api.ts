@@ -220,6 +220,7 @@ import { ArtifactFileRefusedError, ArtifactPlaceholderError, isArtifactId } from
 import { stampedArtifactsDir } from '../core/stamped-paths.js';
 import { findHiddenChar } from '../core/hidden-text.js';
 import { ToolSilenceClock } from '../core/tool-silence.js';
+import { restoreQuiet, RESTORE_QUIET_HEALTH, RESTORE_QUIET_ROUTES, RESTORE_QUIET_TEXT, RESTORE_QUIET_CODE } from '../core/restore-quiet.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -2395,6 +2396,9 @@ function chatSlotIsStale(slot: { streamAlive: boolean; lastEventAt: number; park
  * equal-width buffers, then AND in the length-equality check. The total work
  * is the same regardless of input length.
  */
+/** A connection or erasure id the control plane sends in a quiet route's body. */
+const QUIET_ERASURE_ID = /^[\x21-\x7e]{1,200}$/;
+
 function constantTimeEqual(candidate: Buffer, expected: Buffer): boolean {
   const fixed = Buffer.alloc(expected.length);
   candidate.copy(fixed); // truncates if longer, zero-pads if shorter
@@ -3047,6 +3051,22 @@ export class LynoxHTTPApi {
     this.cpAdminRoutes.add(key);
   }
 
+  /**
+   * Whether a quiet engine lets this request on: a route of the quiet list that is also
+   * registered for the control plane, with the control plane's admin bearer on an instance it
+   * provisioned. Compares the bearer only: no session cookie and no migration token is read while
+   * quiet, so nothing a customer's cookie would set off runs.
+   */
+  private _quietReachable(req: IncomingMessage, method: string, pathname: string, secret: string | undefined): boolean {
+    const key = `${method} ${pathname}`;
+    if (!RESTORE_QUIET_ROUTES.has(key) || !this.cpAdminRoutes.has(key)) return false;
+    const adminSecret = process.env['LYNOX_HTTP_ADMIN_SECRET'];
+    if (!secret || !adminSecret || !isProvisionedInstance()) return false;
+    const auth = singleHeader(req.headers['authorization']) ?? '';
+    if (!auth.startsWith('Bearer ')) return false;
+    return constantTimeEqual(Buffer.from(auth.slice(7)), Buffer.from(adminSecret));
+  }
+
   /** Whether the control plane's admin bearer may reach this request's route. */
   private _reachableByCpAdmin(method: string, pathname: string): boolean {
     return this.cpAdminRoutes.has(`${method} ${pathname}`);
@@ -3408,7 +3428,7 @@ export class LynoxHTTPApi {
   /** The control plane's trail in the instance log (cp-trail.ts), and each request's open pair. */
   private readonly _cpTrail = new CpTrail(() => this.engine?.getAuditLog() ?? null);
   private readonly _cpRefusals = new CpRefusalTally();
-  private readonly _cpRequestTrails = new WeakMap<IncomingMessage, { readonly entry: AuditEntry; ended: boolean }>();
+  private readonly _cpRequestTrails = new WeakMap<IncomingMessage, { entry: AuditEntry; ended: boolean }>();
   /** The answer of `cpExportOnAuditFailure`, read through a field so a test can give the other one. */
   private _cpExportPolicy: () => 'deliver' | 'refuse' = cpExportOnAuditFailure;
 
@@ -3859,6 +3879,16 @@ export class LynoxHTTPApi {
       res.setHeader('X-Lynox-Audit-Target', exportTarget.kind);
     }
     return true;
+  }
+
+  /**
+   * A new target for the outcome row of the control plane's open pair, before it is written: what
+   * the call turned out to do. The attempt row keeps its own.
+   */
+  private _setCpOutcomeTarget(req: IncomingMessage, target: string): void {
+    const open = this._cpRequestTrails.get(req);
+    if (open === undefined || open.ended) return;
+    open.entry = { ...open.entry, target };
   }
 
   /** The outcome row of the control plane's pair, with its status; the first call wins. `0`: no answer. */
@@ -5644,6 +5674,15 @@ export class LynoxHTTPApi {
     const pathname = url.pathname.startsWith('/api/v1/')
       ? '/api/' + url.pathname.slice('/api/v1/'.length)
       : url.pathname;
+
+    // After a restore from a state before a store erasure: the health check, and the
+    // quiet list to the control plane's admin bearer, are all a quiet engine answers. Everything
+    // else, the web UI, webhooks, the OAuth callbacks and every session included, gets one fixed
+    // answer here, before any of them runs and before the limiter, whoever asks.
+    if (restoreQuiet() && !RESTORE_QUIET_HEALTH.has(`${method} ${pathname}`) && !this._quietReachable(req, method, pathname, secret)) {
+      errorResponse(res, 503, RESTORE_QUIET_TEXT, RESTORE_QUIET_CODE);
+      return;
+    }
 
     // Without a secret every request is the owner. A host name answers only when it is allowed,
     // for reads as well as writes, before any route runs (`cross-site-write.ts`).
@@ -15811,6 +15850,91 @@ export class LynoxHTTPApi {
     // transaction, plus the finished erasures by id, day and a connection digest keyed with the admin
     // secret; no connection name, host, shop or file. 503 when it cannot be read, never a
     // body of zeros. On a self-hosted instance an admin route like any other.
+    // The three steps of a store connection's erasure, shared by the owner's routes below and the
+    // control plane's quiet routes: start it, read it, retry it. Every check that is not
+    // about who asks stays here, in one place.
+    const eraseStoreConnection = async (res: ServerResponse, id: string): Promise<string> => {
+      const { containmentErasureEnabled, storeRemovalSupportText, storeUnreadableText } = await import('../core/containment-erasure.js');
+      if (!containmentErasureEnabled()) { errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return 'store_erasure_off'; }
+      const store = engine.getApiStore();
+      if (!requireService(res, store, 'API store')) return 'unavailable';
+      const engineLess = store.engineLessRefusal('remove', 'client');
+      if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return 'engine_less'; }
+      const erasure = engine.getToolContext().containmentErasure;
+      if (!requireService(res, erasure, 'engine database')) return 'unavailable';
+      // The store subscriptions of its webhook triggers go first: once the erasure begins, nothing
+      // is sent to the store any more. Only for an erasure that starts: one that is refused leaves
+      // them and their triggers as they are.
+      const removal = erasure.wouldStart(id) ? await engine.beforeConnectionRemoved(id) : undefined;
+      const begun = erasure.begin(id);
+      if (begun.kind !== 'started') removal?.kept();
+      switch (begun.kind) {
+        case 'off': errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return 'store_erasure_off';
+        case 'not_store': errorResponse(res, 404, 'Not a store connection'); return 'not_store';
+        case 'refused': errorResponse(res, 409, begun.text); return 'refused';
+        // Three outcomes that name a run, each in its own word: only `erasure` says this call
+        // started it.
+        case 'unreadable': errorResponse(res, 409, storeUnreadableText(), 'store_unreadable', { erasureId: begun.id }); return `store_unreadable ${begun.id}`;
+        case 'existing': jsonResponse(res, 202, { erasureId: begun.id, existing: true }); return `existing ${begun.id}`;
+        case 'started': jsonResponse(res, 202, { erasureId: begun.id }); return `erasure ${begun.id}`;
+      }
+    };
+    const retryStoreErasure = async (res: ServerResponse, id: string): Promise<void> => {
+      const erasure = engine.getToolContext().containmentErasure;
+      if (!requireService(res, erasure, 'engine database')) return;
+      const { storeUnreadableText } = await import('../core/containment-erasure.js');
+      switch (erasure.retry(id)) {
+        case 'not_found': errorResponse(res, 404, 'Erasure not found'); return;
+        case 'not_failed': errorResponse(res, 409, 'Only an erasure that ended failed can be retried', 'erasure_not_failed'); return;
+        case 'unreadable': errorResponse(res, 409, storeUnreadableText(), 'store_unreadable', { erasureId: id }); return;
+        case 'started': jsonResponse(res, 202, { erasureId: id }); return;
+      }
+    };
+
+    // While quiet the control plane reads this to check the engine started quiet. The
+    // flag alone; it cannot be set through any route.
+    this.addCpAdminRoute('GET /api/admin/restore-quiet', async (_req, res) => {
+      jsonResponse(res, 200, { quiet: restoreQuiet() });
+    });
+
+    // The erasure again after a restore (RUNBOOK-restore-before-erasure step 4): the
+    // control plane starts, reads and retries it while the customer is out. Static paths with the
+    // id in the body: the control plane's line matches exact keys only. Each answers 409 unless
+    // the engine is quiet, before it reads anything, so on a normal instance they do nothing; the
+    // trail of the control plane's requests records every call, a refused one included.
+    const quietId = (res: ServerResponse, body: unknown, key: 'connectionId' | 'runId'): string | null => {
+      if (!restoreQuiet()) { errorResponse(res, 409, 'Only an instance held quiet after a restore takes this.', 'not_restore_quiet'); return null; }
+      const v = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>)[key] : undefined;
+      if (typeof v !== 'string' || !QUIET_ERASURE_ID.test(v)) { errorResponse(res, 400, `A ${key} is required.`, 'invalid_id'); return null; }
+      return v;
+    };
+    this.addCpAdminRoute('POST /api/admin/connections/erase', async (req, res, _params, body) => {
+      const id = quietId(res, body, 'connectionId');
+      if (id === null) return;
+      // The trail's outcome row is the record of who started the run: the two ids, or the
+      // refusal's code, nothing else. Not cut here: the trail caps a target at
+      // TARGET_MAX, which a 200-character id with its outcome stays under.
+      this._setCpOutcomeTarget(req, `connectionId ${id} -> ${await eraseStoreConnection(res, id)}`);
+    });
+    this.addCpAdminRoute('POST /api/admin/connections/erasure-status', async (_req, res, _params, body) => {
+      const id = quietId(res, body, 'runId');
+      if (id === null) return;
+      const erasure = engine.getToolContext().containmentErasure;
+      if (!requireService(res, erasure, 'engine database')) return;
+      const view = erasure.view(id);
+      if (view === undefined) { errorResponse(res, 404, 'Erasure not found'); return; }
+      // States, counts and times only: no names from the vault, no store data.
+      jsonResponse(res, 200, {
+        id: view.id, connectionId: view.connectionId, phase: view.phase, state: view.state,
+        failedStep: view.failedStep, attempts: view.attempts, markedAt: view.markedAt, doneAt: view.doneAt,
+        steps: view.steps, blockingInVault: view.blockingInVault.length,
+      });
+    });
+    this.addCpAdminRoute('POST /api/admin/connections/erasure-retry', async (_req, res, _params, body) => {
+      const id = quietId(res, body, 'runId');
+      if (id !== null) await retryStoreErasure(res, id);
+    });
+
     this.addCpAdminRoute('GET /api/admin/store-erasure/files', async (_req, res) => {
       const db = engine.getEngineDb();
       if (db === null) { errorResponse(res, 503, 'The engine database is not available.', 'engine_db_unavailable'); return; }
@@ -18175,29 +18299,7 @@ export class LynoxHTTPApi {
     // names the run; it does not wait for it. Owner-only, and refused while the erasure is switched
     // off, with the way to lynox support.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/connections/:id/erase', async (_req, res, params) => {
-      const id = params['id']!;
-      const { containmentErasureEnabled, storeRemovalSupportText, storeUnreadableText } = await import('../core/containment-erasure.js');
-      if (!containmentErasureEnabled()) { errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return; }
-      const store = engine.getApiStore();
-      if (!requireService(res, store, 'API store')) return;
-      const engineLess = store.engineLessRefusal('remove', 'client');
-      if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
-      const erasure = engine.getToolContext().containmentErasure;
-      if (!requireService(res, erasure, 'engine database')) return;
-      // The store subscriptions of its webhook triggers go first: once the erasure begins, nothing
-      // is sent to the store any more. Only for an erasure that starts: one that is refused leaves
-      // them and their triggers as they are.
-      const removal = erasure.wouldStart(id) ? await engine.beforeConnectionRemoved(id) : undefined;
-      const begun = erasure.begin(id);
-      if (begun.kind !== 'started') removal?.kept();
-      switch (begun.kind) {
-        case 'off': errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return;
-        case 'not_store': errorResponse(res, 404, 'Not a store connection'); return;
-        case 'refused': errorResponse(res, 409, begun.text); return;
-        case 'unreadable': errorResponse(res, 409, storeUnreadableText(), 'store_unreadable', { erasureId: begun.id }); return;
-        case 'existing': jsonResponse(res, 202, { erasureId: begun.id, existing: true }); return;
-        case 'started': jsonResponse(res, 202, { erasureId: begun.id }); return;
-      }
+      void await eraseStoreConnection(res, params['id']!);
     }, ownerOnly('erase a store connection')));
 
     // A store connection's erasure as the owner reads it: phase, state, the step it failed at,
@@ -18218,16 +18320,7 @@ export class LynoxHTTPApi {
     // The owner's retry of an erasure that ended failed: it runs again from where it stopped.
     // One whose profile could not be read is not retried here (lynox support erases it).
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/connections/erasures/:id/retry', async (_req, res, params) => {
-      const erasure = engine.getToolContext().containmentErasure;
-      if (!requireService(res, erasure, 'engine database')) return;
-      const { storeUnreadableText } = await import('../core/containment-erasure.js');
-      const id = params['id']!;
-      switch (erasure.retry(id)) {
-        case 'not_found': errorResponse(res, 404, 'Erasure not found'); return;
-        case 'not_failed': errorResponse(res, 409, 'Only an erasure that ended failed can be retried', 'erasure_not_failed'); return;
-        case 'unreadable': errorResponse(res, 409, storeUnreadableText(), 'store_unreadable', { erasureId: id }); return;
-        case 'started': jsonResponse(res, 202, { erasureId: id }); return;
-      }
+      await retryStoreErasure(res, params['id']!);
     }, ownerOnly('retry a store connection\'s erasure')));
 
     // The provider erasures the owner is told about on the profile they concern (an erasure a

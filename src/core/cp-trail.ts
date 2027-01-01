@@ -123,6 +123,12 @@ export function cpRequestTarget(route: string, body: unknown): string | undefine
     const more = ids.length - shown.length;
     return `${head}${shown.join(',')}${more > 0 ? ` +${String(more)} more` : ''}`;
   }
+  // The erasure again after a restore: the id it names, when it has the id's form.
+  if (route === 'POST /api/admin/connections/erase' || route === 'POST /api/admin/connections/erasure-status' || route === 'POST /api/admin/connections/erasure-retry') {
+    const key = route === 'POST /api/admin/connections/erase' ? 'connectionId' : 'runId';
+    const v = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>)[key] : undefined;
+    return typeof v === 'string' && /^[\x21-\x7e]{1,200}$/.test(v) ? `${key} ${v}`.slice(0, TARGET_MAX) : 'invalid body';
+  }
   if (route === 'POST /api/admin/google/revoke') {
     if (typeof body !== 'object' || body === null || !('delete_drive_backups' in body)) return 'delete_drive_backups absent';
     return (body as { delete_drive_backups?: unknown }).delete_drive_backups === false ? 'delete_drive_backups=false' : 'delete_drive_backups=other';
