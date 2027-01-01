@@ -193,6 +193,31 @@ describe('the control plane\'s admin and stamped data', () => {
     });
   }
 
+  it('reads no row of a table stamped before the walk without the owner\'s request, and counts it as withheld, not as unread', async () => {
+    const ds = engineOf().getDataStore();
+    if (ds === null) throw new Error('fixture: no data store');
+    const walk = ds.listRecordsForExport.bind(ds);
+    const walked: string[] = [];
+    // A walk of the stamped table would fail here: read, it would be counted as unread, not withheld.
+    const spy = vi.spyOn(ds, 'listRecordsForExport').mockImplementation(((opts: { collection: string }) => {
+      walked.push(opts.collection);
+      if (opts.collection === 'shop_report') throw new Error('walk failed');
+      return walk(opts as never);
+    }) as never);
+    const err = vi.spyOn(process.stderr, 'write');
+    try {
+      const { json } = await cpExport(undefined);
+      expect(walked, 'the stamped table is never read without the request').not.toContain('shop_report');
+      // Positive control: the walk did run for the other tables.
+      expect(walked.length).toBeGreaterThan(0);
+      expect(json['withheld_without_owner_request']).toMatchObject({ store_tables: 1 });
+      expect(err.mock.calls.some(([line]) => String(line).includes('could not be read and were left out'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+      err.mockRestore();
+    }
+  });
+
   it('withholds a table stamped during the walk, one whose stamp cannot be read, one dropped during its walk and a chat whose state cannot be read; a failed walk is counted, never named', async () => {
     const ds = engineOf().getDataStore();
     if (ds === null) throw new Error('fixture: no data store');
