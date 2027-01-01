@@ -2210,8 +2210,10 @@ export function pluginDoorOffer(url: string, method: string, body: BodyReadings 
  * query values (a payment return that settles an order) runs on a read. WooCommerce's legacy API
  * (`wc-api`) runs its handler for a GET too. A plugin's REST route (any route outside
  * {@link CORE_REST_ROUTE}) runs a GET where the plugin registered one, a payment return among
- * them, and no list of names tells which plugins do: every such route counts. WordPress's and
- * WooCommerce's own routes, which models read shops through, do not. Read with no
+ * them, and no list of names tells which plugins do: every such route read counts. WordPress's
+ * and WooCommerce's own routes, which models read shops through, do not. A route is read under
+ * `wp-json` or as a `rest_route`; under a prefix a site renamed, a plugin's route is not read
+ * ({@link pluginDoorsOf}), and a read of it is not counted. Read with no
  * door allowed (a route WordPress may serve other than the one read counts, as for a write): the
  * owner's yes that treats a door like other writes is a yes for writes, and a read
  * through the door is not the same promise.

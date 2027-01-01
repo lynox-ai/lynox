@@ -4706,8 +4706,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // directly such a read is asked, and no one can be asked in the middle of a redirect. Only the
       // read the question showed is followed, where that read was asked, as a write's hop is: on
       // the asked host and service, by the same key with empty segments dropped (`writeKey`), on
-      // one hop at most, and never back to the asked target itself, directly or by way of another
-      // address (a retry, not a move). The caller's own hop check speaks first, with its own words.
+      // one hop at most, and never back to the asked address as sent, directly or by way of another
+      // address. A variant the key reads as the same (`/x` and `/x/`, http and https) is followed
+      // once, as a write's hop is, and sends the read once more. The caller's own hop check speaks
+      // first, with its own words.
       const askedDoorRead = doorRead ? writeKey(askedUrl, headers, 'drop') : null;
       let doorHopFollowed = false;
       const hopHook: typeof readHops = (nextUrl, hopMethod, hopHeaders) => {
