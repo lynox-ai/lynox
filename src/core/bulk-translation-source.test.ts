@@ -99,6 +99,13 @@ describe('a translation checked against its source', () => {
     expect(body('<p data-id="1">Olivenöl</p>', '<p data-id="1">Huile</p>')).toBeNull();
     // A tag the parser drops, copied from the source as it stands: not a difference from it.
     expect(body('<p>Olivenöl</span></p>', '<p>Huile</span></p>')).toBe('translation_body_dropped_tag');
+    // A null character the parser drops is no tag: it reads as a hidden character.
+    expect(body('<p>Olivenöl</p>', '<p>Huile\u0000</p>')).toBe('translation_foreign_char');
+    expect(body('<p>Olivenöl</p>', '<p>Huile</p>\u0000')).toBe('translation_foreign_char');
+    // A tag the parser drops next to one stays a dropped tag.
+    expect(body('<p>Olivenöl</p>', '<p>Huile\u0000</span></p>')).toBe('translation_body_dropped_tag');
+    // A less-than sign before a letter in an alternative text reads as the start of a tag.
+    expect(body('<p>Olivenöl <img src="https://cdn.shopify.com/x.png" alt="Grösse M"></p>', '<p>Huile <img src="https://cdn.shopify.com/x.png" alt="Taille &lt;M"></p>')).toBe('translation_body_not_allowed');
     // A word in a translated alt written like part of an address, which the source does not hold:
     // an abbreviation as much as a host, so not the sentence on a link the translation adds.
     expect(body('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche, z.B. für Öl"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Bottle, e.g. for oil"></p>')).toBe('translation_body_attribute_word');
