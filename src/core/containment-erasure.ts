@@ -1435,7 +1435,12 @@ export function storeErasureFilesStatus(db: Database.Database, adminSecret?: str
     const doneRows = db.prepare(
       "SELECT id, connection_id, done_at FROM containment_erasures WHERE state = 'done' AND done_at IS NOT NULL ORDER BY done_at DESC, id LIMIT ?",
     ).all(STORE_ERASURE_DONE_MAX) as Array<{ id: string; connection_id: string; done_at: string }>;
-    const done: StoreErasureDone[] = doneRows.map((r) => ({ id: r.id, conn: storeErasureConnDigest(r.connection_id, adminSecret), day: utcDay(r.done_at) }));
+    // A finish time that is no time leaves that one entry out: a done row is never deleted, so a
+    // throw here would keep the whole answer at 503 for as long as the row stays among the newest.
+    const done: StoreErasureDone[] = doneRows.flatMap((r) => {
+      const t = Date.parse(r.done_at);
+      return Number.isNaN(t) ? [] : [{ id: r.id, conn: storeErasureConnDigest(r.connection_id, adminSecret), day: new Date(t).toISOString().slice(0, 10) }];
+    });
     return {
       held: held.n > 0,
       since: held.n > 0 && held.since !== null ? utcDay(held.since) : null,

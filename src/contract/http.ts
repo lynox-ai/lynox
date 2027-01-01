@@ -744,7 +744,9 @@ export function isStoreErasureLeftCode(v: unknown): v is string {
  * - `left_count`, `left_code`: what the engine's last recorded pass over the directory left, and
  *   why ({@link STORE_ERASURE_LEFT_CODES}); `0` and null when it records none;
  * - `done`: the finished erasures, newest first, at most {@link STORE_ERASURE_DONE_MAX}
- *   ({@link StoreErasureDone}); empty when none has finished.
+ *   ({@link StoreErasureDone}); empty when none has finished. An engine older than this field omits
+ *   it: a missing key means "not reported", never "none finished". The list carries no total, so a
+ *   reader that keeps it must poll often enough that fewer than the maximum finish in between.
  */
 export interface StoreErasureFilesStatus {
   held: boolean;
@@ -755,7 +757,7 @@ export interface StoreErasureFilesStatus {
   open_set: string | null;
   left_count: number;
   left_code: string | null;
-  done: StoreErasureDone[];
+  done?: StoreErasureDone[];
 }
 
 /** How many finished erasures one answer lists at most, the newest ones. */
@@ -771,8 +773,10 @@ export const STORE_ERASURE_DONE_MAX = 100;
  *
  *       conn = hex(HMAC-SHA256(key = HMAC-SHA256(secret, STORE_ERASURE_CONN_LABEL), connection id))[0..16]
  *
- *   and both drive {@link STORE_ERASURE_CONN_GOLDEN};
- * - `day`: the UTC day it finished, `YYYY-MM-DD`.
+ *   and both drive {@link STORE_ERASURE_CONN_GOLDEN}. A new admin secret gives the same erasure
+ *   another `conn`: a reader that keeps these keys them on `id` and keeps the first `conn` it saw;
+ * - `day`: the UTC day it finished, `YYYY-MM-DD`. A row whose finish time cannot be read is left
+ *   out rather than failing the answer.
  */
 export interface StoreErasureDone {
   id: string;

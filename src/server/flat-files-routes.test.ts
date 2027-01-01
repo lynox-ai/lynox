@@ -373,23 +373,41 @@ describe('the routes over the profile files from before engine.db (real engine)'
       doneRun('new', 'shopify-second-store', '2026-03-02T01:00:00.000Z');
       run('open', { state: 'running', markedAt: '2026-03-03T00:00:00.000Z', conn: 'shopify-third-store' });
       run('rel', { state: 'failed', failedStep: 'files', markedAt: '2026-03-03T00:00:00.000Z', released: true, conn: 'shopify-fourth-store' });
+      // A run that is not done is left out even with a finish time, and the same time is ordered by id.
+      run('fin', { state: 'failed', markedAt: '2026-03-03T00:00:00.000Z', conn: 'shopify-fifth-store' });
+      db().prepare("UPDATE containment_erasures SET done_at = '2026-03-09T00:00:00.000Z' WHERE id = 'fin'").run();
+      doneRun('tie-b', 'shopify-sixth-store', '2026-02-01T00:00:00.000Z');
+      doneRun('tie-a', 'shopify-seventh-store', '2026-02-01T00:00:00.000Z');
       const res = await status();
       const text = await res.text();
       const body = JSON.parse(text) as StoreErasureFilesStatus;
       expect(body.done).toEqual([
         { id: 'new', conn: storeErasureConnDigest('shopify-second-store', ADMIN), day: '2026-03-02' },
         { id: 'old', conn: storeErasureConnDigest('shopify-first-store', ADMIN), day: '2026-03-01' },
+        { id: 'tie-a', conn: storeErasureConnDigest('shopify-seventh-store', ADMIN), day: '2026-02-01' },
+        { id: 'tie-b', conn: storeErasureConnDigest('shopify-sixth-store', ADMIN), day: '2026-02-01' },
       ]);
-      for (const d of body.done) expect(d.conn).toMatch(/^[0-9a-f]{16}$/);
+      for (const d of body.done!) expect(d.conn).toMatch(/^[0-9a-f]{16}$/);
       // The digest is keyed: the plain sha256 of the id is not what is sent.
-      expect(body.done[0]!.conn).not.toBe(createHash('sha256').update('shopify-second-store').digest('hex').slice(0, 16));
+      expect(body.done![0]!.conn).not.toBe(createHash('sha256').update('shopify-second-store').digest('hex').slice(0, 16));
       expect(text).not.toMatch(/shopify-|store"/);
       db().prepare('DELETE FROM containment_erasures').run();
       for (let i = 0; i < STORE_ERASURE_DONE_MAX + 5; i++) doneRun(`m-${String(i).padStart(3, '0')}`, `c-${String(i)}`, new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString());
       const many = await (await status()).json() as StoreErasureFilesStatus;
       expect(many.done).toHaveLength(STORE_ERASURE_DONE_MAX);
-      expect(many.done[0]!.id).toBe(`m-${String(STORE_ERASURE_DONE_MAX + 4).padStart(3, '0')}`);
-      expect(many.done.map((d) => d.id)).not.toContain('m-004');
+      expect(many.done![0]!.id).toBe(`m-${String(STORE_ERASURE_DONE_MAX + 4).padStart(3, '0')}`);
+      expect(many.done!.map((d) => d.id)).not.toContain('m-004');
+    });
+
+    it('a finished run whose finish time is no time is left out, and the rest of the answer still reads', async () => {
+      doneRun('ok', 'conn-ok', '2026-05-01T00:00:00.000Z');
+      doneRun('bad', 'conn-bad', 'not a time');
+      run('o', { state: 'running', markedAt: '2026-05-02T00:00:00.000Z' });
+      const res = await status();
+      expect(res.status).toBe(200);
+      const body = await res.json() as StoreErasureFilesStatus;
+      expect(body.open_runs).toBe(1);
+      expect(body.done).toEqual([{ id: 'ok', conn: storeErasureConnDigest('conn-ok', ADMIN), day: '2026-05-01' }]);
     });
 
     it('the connection digest reproduces the contract\'s vector, and without an admin secret it is null', () => {
@@ -415,7 +433,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const keys = [...health.matchAll(/"([a-zA-Z_]+)"\s*:/g)].map((m) => m[1]!);
       const contract = readFileSync(join(import.meta.dirname, '..', 'contract', 'http.ts'), 'utf8');
       const iface = /export interface StoreErasureFilesStatus \{([\s\S]*?)\n\}/.exec(contract)![1]!;
-      const fields = [...iface.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]!);
+      const fields = [...iface.matchAll(/^\s+(\w+)\??:/gm)].map((m) => m[1]!);
       expect(fields.length).toBe(9);
       for (const f of fields) expect(keys).not.toContain(f);
       expect(keys.filter((k) => /erasure|flat|apis|left_/i.test(k))).toEqual([]);
