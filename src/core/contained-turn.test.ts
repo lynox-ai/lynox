@@ -100,7 +100,7 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
 
   it('hands nothing over and promises nothing of the new chat', () => {
     const step = planWayFor('contained-turn', false);
-    expect(step).toContain('Do not tell them to copy, enter or take over anything, do not say that your replies go along, and do not say what the new chat will do (no preview, no bulk run promised).');
+    expect(step).toContain('Do not tell them to copy, enter or take over anything, do not say that your replies go along, and of what the new chat will do say only this one sentence, word for word: in German „Bevor lynox dort etwas im Shop ändert, fragt lynox dich.“, in English "Before lynox changes anything in the store there, lynox asks you."; say nothing else it will do (no preview, no bulk run, no plan promised).');
     expect(step).not.toMatch(/code block|to copy into that chat/i);
   });
 
