@@ -1058,8 +1058,9 @@ export interface MailDialog {
    *  without colours can mark it; a confirmed sender never blocks. */
   readonly senderCheck: (check: 'confirmed' | 'unconfirmed' | 'uncheckable', blocks: boolean) => PromptText;
   /** One recipient looked up in the connected bexio account: `names`, the contacts found, each already
-   *  one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
-  /** Shown only with bexio connected, so a recipient that is not a contact, or could not be looked up, blocks and is marked ⚠. */
+   *  one line, capped and escaped (`quotedLineValue`); the marks are the question's own. Shown only
+   *  with bexio connected, so a recipient that is not a contact, or could not be looked up, blocks
+   *  and is marked ⚠. */
   readonly bexioContact: (address: string, found: 'contact' | 'none' | 'unavailable', names: readonly string[]) => PromptText;
   readonly emptyBody: PromptText;
   /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
