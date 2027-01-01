@@ -12,6 +12,7 @@ import type { IAgent, ToolEntry } from '../../../types/index.js';
 import { getErrorMessage } from '../../../core/utils.js';
 import { detectInjectionAcross, wrapChannelMessage, wrapUntrustedData } from '../../../core/data-boundary.js';
 import { MailError } from '../provider.js';
+import { senderCheck, senderCheckLine } from '../authentication-results.js';
 import { cleanBody } from '../triage/body-clean.js';
 import { resolveProvider, type MailRegistry, accountForRow } from './registry.js';
 import { accountsNotReadBy, leftOutRefusal } from '../../inbox/disabled-accounts.js';
@@ -125,9 +126,12 @@ export function createMailReadTool(registry: MailRegistry): ToolEntry<MailReadIn
 
         const lines: string[] = [];
         // The trusted framing holds only what the server or the engine produced: date, UID,
-        // folder, and per attachment its part number and size.
+        // folder, the sender check, and per attachment its part number and size.
         lines.push(`Date: ${msg.envelope.date.toISOString()}`);
         lines.push(`UID: ${String(msg.envelope.uid)}   Folder: ${msg.envelope.folder}`);
+        // The receiving server's check of the sender, as lynox reads it: outside the header block,
+        // since it is not the sender's text.
+        lines.push(senderCheckLine(senderCheck(msg.envelope.from, msg.envelope.authentication)));
         if (msg.envelope.attachmentCount > 0) {
           lines.push(`Attachments (${String(msg.envelope.attachmentCount)}; names and types inside the header block):`);
           for (const att of msg.attachments) {

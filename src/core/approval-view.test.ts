@@ -92,6 +92,17 @@ describe('a reply to someone the original did not name', () => {
     expect(approvalCard(entry({ kind: 'mail_reply', filing: { kind: 'mail_reply', payload: reply({ cc: [{ address: 'x@example.com' }] }) } }), owner).recipientDiffers).toBe(true);
   });
 
+  it('carries a reply\'s sender check and bexio contacts to the card, and neither for an entry filed before', () => {
+    const bexioContacts = [{ address: 'max@kunde.example', found: 'contact' as const, names: ['Kunde AG'] }, { address: 'b@x.ch', found: 'none' as const }];
+    const checked = reply({ bexioContacts, original: { ...reply().original, senderCheck: 'confirmed' } });
+    const mail = approvalCard(entry({ kind: 'mail_reply', filing: { kind: 'mail_reply', payload: checked } }), owner).mail;
+    expect(mail?.original?.senderCheck).toBe('confirmed');
+    expect(mail?.bexioContacts).toEqual(bexioContacts);
+    const before = approvalCard(entry({ kind: 'mail_reply', filing: { kind: 'mail_reply', payload: reply() } }), owner).mail;
+    expect(before?.original !== undefined && 'senderCheck' in before.original).toBe(false);
+    expect(before !== null && 'bexioContacts' in before).toBe(false);
+  });
+
   describe('with the original\'s Reply-To stored', () => {
     const shop = { from: 'shop@example.com', to: ['owner@example.com'], cc: [], replyTo: ['Support@Example.com'], subject: 'Bestellung', date: '' };
 

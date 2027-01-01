@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { authenticationResults, senderConfirmed, topAuthenticationResults } from './authentication-results.js';
+import { authenticationResults, senderCheck, senderCheckLine, senderConfirmed, topAuthenticationResults } from './authentication-results.js';
 
 const GMAIL = 'mx.google.com';
 const real = [
@@ -158,5 +158,27 @@ describe('senderConfirmed', () => {
     expect(senderConfirmed([], passed)).toBe(false);
     expect(senderConfirmed([{ address: 'a@shop.example' }], undefined)).toBe(false);
     expect(senderConfirmed([{ address: 'a@shop.example' }], { dmarcPassFrom: undefined })).toBe(false);
+  });
+});
+
+describe('senderCheck', () => {
+  const passed = { dmarcPassFrom: 'shop.example' };
+  it('is confirmed only where senderConfirmed holds', () => {
+    expect(senderCheck([{ address: 'a@shop.example' }], passed)).toBe('confirmed');
+  });
+  it('is not confirmed when a result was read and does not confirm the From domain', () => {
+    expect(senderCheck([{ address: 'a@other.example' }], passed)).toBe('unconfirmed');
+    expect(senderCheck([{ address: 'a@shop.example' }], { dmarcPassFrom: undefined })).toBe('unconfirmed');
+    expect(senderCheck([{ address: 'a@shop.example' }, { address: 'b@shop.example' }], passed)).toBe('unconfirmed');
+    expect(senderCheck([], passed)).toBe('unconfirmed');
+  });
+  it('is not checkable when no result was read, whatever the From says', () => {
+    expect(senderCheck([{ address: 'a@shop.example' }], undefined)).toBe('uncheckable');
+    expect(senderCheck([], undefined)).toBe('uncheckable');
+  });
+  it('gives the model one line per state, the confirmed one saying it confirms the domain only', () => {
+    expect(senderCheckLine('confirmed')).toMatch(/^Sender check: confirmed .*the domain, not the address/);
+    expect(senderCheckLine('unconfirmed')).toMatch(/^Sender check: not confirmed /);
+    expect(senderCheckLine('uncheckable')).toMatch(/^Sender check: not checkable /);
   });
 });

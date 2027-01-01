@@ -163,7 +163,8 @@ describe('mail_reply in a marked call', () => {
         subject: 'Re: Angebot', bodyText: 'Danke, wir melden uns.',
         inReplyTo: '<41@x>', references: '<0@x> <41@x>',
         originalThreadKey: '<41@x>', originalMessageId: '<41@x>', originalFolderUid: 'Kunden:41', readAccountId: 'acc-1',
-        original: { from: 'alice@example.com', to: ['me@example.com'], cc: ['carl@example.com'], replyTo: [], subject: 'Angebot', date: '2026-10-20T10:00:00.000Z' },
+        // No result of the receiving server was read for this mail, and no bexio is connected.
+        original: { from: 'alice@example.com', to: ['me@example.com'], cc: ['carl@example.com'], replyTo: [], senderCheck: 'uncheckable', subject: 'Angebot', date: '2026-10-20T10:00:00.000Z' },
       },
     }]);
   });

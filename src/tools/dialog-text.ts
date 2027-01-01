@@ -1041,7 +1041,8 @@ export interface MailDialog {
   readonly massSend: (count: string, account: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
   /** `to`, and the lists of `cc`/`bcc`: one value per address (`previewAddressValues`). */
   readonly send: (to: PromptText, copies: PromptText, subject: string, from: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: PromptText, cc: PromptText, subject: string, from: PromptText, smart: PromptText, body: PromptText) => PromptText;
+  /** `checks`: the lines lynox adds about the mail being answered (`senderCheck`), each on its own line. */
+  readonly reply: (original: string, to: PromptText, cc: PromptText, subject: string, from: PromptText, smart: PromptText, checks: PromptText, body: PromptText) => PromptText;
   readonly cc: (list: PromptText) => PromptText;
   readonly bcc: (list: PromptText) => PromptText;
   /**
@@ -1052,6 +1053,15 @@ export interface MailDialog {
   readonly replyLine: (to: readonly string[], cc: readonly string[], subject: string) => PromptText;
   /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
+  /** The receiving server's check of the answered mail's sender, one line below the sender fields.
+   *  `blocks`: the line is why the question is blocked (bexio connected), marked ⚠ as a card
+   *  without colours can mark it; a confirmed sender never blocks. */
+  readonly senderCheck: (check: 'confirmed' | 'unconfirmed' | 'uncheckable', blocks: boolean) => PromptText;
+  /** One recipient looked up in the connected bexio account: `names`, the contacts found, each already
+   *  one line, capped and escaped (`quotedLineValue`); the marks are the question's own. Shown only
+   *  with bexio connected, so a recipient that is not a contact, or could not be looked up, blocks
+   *  and is marked ⚠. */
+  readonly bexioContact: (address: string, found: 'contact' | 'none' | 'unavailable', names: readonly string[]) => PromptText;
   readonly emptyBody: PromptText;
   /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
   readonly bodyCut: (shown: PromptText, total: string, shownChars: string) => PromptText;
@@ -1071,6 +1081,11 @@ function lineCopies(label: string, list: readonly string[]): PromptText {
   return list.length > 0 ? pv`, ${promptFrame(label)} ${lineAddresses(list)}` : pv``;
 }
 
+/** A sender line on its own line, marked ⚠ when it is why the question is blocked (the chat card has no colours). */
+const withBlockMark = (blocks: boolean, line: PromptText): PromptText => (blocks ? pv`
+⚠ ${line}` : pv`
+${line}`);
+
 export const MAIL_DIALOG: Readonly<Record<DialogLanguage, MailDialog>> = {
   en: {
     massSend: (count, account, recipients, subject, body) => pv`⚠ **MASS SEND** — ${count} recipients
@@ -1088,11 +1103,11 @@ ${body}`,
 **From:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, body) => pv`**Reply to “${escapeQuoted(original)}”?**
+    reply: (original, to, cc, subject, from, smart, checks, body) => pv`**Reply to “${escapeQuoted(original)}”?**
 
 **To:** ${to}${cc}
 **Subject:** ${subject}
-**From:** ${from}${smart}
+**From:** ${from}${smart}${checks}
 
 ${body}`,
     cc: (list) => pv`
@@ -1102,6 +1117,23 @@ ${body}`,
     sendLine: (to, cc, bcc, subject) => pv`send email to ${lineAddresses(to)}${lineCopies('cc', cc)}${lineCopies('bcc', bcc)} · subject ${subject}`,
     replyLine: (to, cc, subject) => pv`send reply to ${lineAddresses(to)}${lineCopies('cc', cc)} · subject ${subject}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
+    bexioContact: (address, found, names) => found === 'contact'
+      ? names.length > 1
+        ? pv`
+**In bexio:** ${address} is the address of contacts ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
+        : pv`
+**In bexio:** ${address} is the address of contact ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
+      : found === 'none'
+        ? pv`
+⚠ **In bexio:** ${address} is not the address of any contact`
+        : pv`
+⚠ **In bexio:** ${address} could not be looked up`,
+    senderCheck: (check, blocks) => check === 'confirmed'
+      ? pv`
+**Sender of the mail:** domain confirmed (the receiving server confirmed the sender's domain, not the whole address)`
+      : withBlockMark(blocks, check === 'unconfirmed'
+        ? pv`**Sender of the mail:** not confirmed (the receiving server does not confirm the sender's domain)`
+        : pv`**Sender of the mail:** not checkable (there is no result of the receiving server's check for this mail)`),
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
     markedNote: pv`Marked characters cannot be seen, but they go out with the mail.`,
@@ -1123,11 +1155,11 @@ ${body}`,
 **Von:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
+    reply: (original, to, cc, subject, from, smart, checks, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
 
 **An:** ${to}${cc}
 **Betreff:** ${subject}
-**Von:** ${from}${smart}
+**Von:** ${from}${smart}${checks}
 
 ${body}`,
     cc: (list) => pv`
@@ -1137,6 +1169,23 @@ ${body}`,
     sendLine: (to, cc, bcc, subject) => pv`E-Mail an ${lineAddresses(to)}${lineCopies('Cc', cc)}${lineCopies('Bcc', bcc)} senden · Betreff ${subject}`,
     replyLine: (to, cc, subject) => pv`Antwort an ${lineAddresses(to)}${lineCopies('Cc', cc)} senden · Betreff ${subject}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
+    bexioContact: (address, found, names) => found === 'contact'
+      ? names.length > 1
+        ? pv`
+**In bexio:** ${address} steht bei den Kontakten ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
+        : pv`
+**In bexio:** ${address} steht bei Kontakt ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
+      : found === 'none'
+        ? pv`
+⚠ **In bexio:** ${address} steht bei keinem Kontakt`
+        : pv`
+⚠ **In bexio:** ${address} konnte nicht gesucht werden`,
+    senderCheck: (check, blocks) => check === 'confirmed'
+      ? pv`
+**Absender der Mail:** Domain bestätigt (der empfangende Server hat die Domain des Absenders bestätigt, nicht die ganze Adresse)`
+      : withBlockMark(blocks, check === 'unconfirmed'
+        ? pv`**Absender der Mail:** nicht bestätigt (der empfangende Server bestätigt die Domain des Absenders nicht)`
+        : pv`**Absender der Mail:** nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)`),
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
     markedNote: pv`Markiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.`,

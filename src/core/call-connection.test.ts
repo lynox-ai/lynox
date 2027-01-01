@@ -6,7 +6,7 @@ import { EngineDb } from './engine-db.js';
 import { ConnectionStore } from './connection-store.js';
 import { ApiStore, type ApiProfile } from './api-store.js';
 import { RunHistory } from './run-history.js';
-import { joinCallSignal, noteCallConnection, noteHeldByContainment, runInCallSlot, type CallSlot } from './call-connection.js';
+import { joinCallSignal, noteCallConnection, noteHeldByContainment, runInCallSlot, withoutConnectionStamp, type CallSlot } from './call-connection.js';
 import type { ContainedRefusal } from './containment.js';
 
 /**
@@ -33,6 +33,28 @@ describe('call-connection slot', () => {
       noteCallConnection({ id: 'second', createdAt: null, grantId: 'g-second' });
     });
     expect(slot.connection).toEqual({ id: 'first', createdAt: '2026-01-01 00:00:00', grantId: 'g-first' });
+  });
+
+  it('keeps no connection a read beside the call resolves, and the next one after it', async () => {
+    const slot: CallSlot = {};
+    await runInCallSlot(slot, async () => {
+      await withoutConnectionStamp(async () => {
+        await Promise.resolve();
+        noteCallConnection({ id: 'bexio', createdAt: null });
+      });
+      expect(slot.connection).toBeUndefined();
+      noteCallConnection({ id: 'own', createdAt: null });
+    });
+    expect(slot.connection).toEqual({ id: 'own', createdAt: null });
+  });
+
+  it('holds the stamp again after a read beside the call fails', async () => {
+    const slot: CallSlot = {};
+    await runInCallSlot(slot, async () => {
+      await withoutConnectionStamp(async () => { throw new Error('read failed'); }).catch(() => undefined);
+      noteCallConnection({ id: 'own', createdAt: null });
+    });
+    expect(slot.connection).toEqual({ id: 'own', createdAt: null });
   });
 
   it('keeps concurrent calls apart across awaits', async () => {

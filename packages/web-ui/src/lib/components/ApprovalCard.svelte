@@ -136,6 +136,15 @@
 			<p class="text-xs text-text-subtle">{tf('approvals.reply_to_original', {
 				from: visibleText(mail.original.from, ADDRESS), subject: visibleText(mail.original.subject), date: mail.original.date === '' ? '' : visibleText(when(mail.original.date)),
 			})}</p>
+			{#if mail.original.senderCheck}
+				<!-- A sender that is not confirmed blocks only with bexio connected (its contact checks are stored then); otherwise the line is information. -->
+				<p class="text-xs {mail.original.senderCheck === 'confirmed' || mail.bexioContacts === undefined ? 'text-text-subtle' : 'text-warning'}" data-sender-check={mail.original.senderCheck}>{t(`approvals.sender_check_${mail.original.senderCheck}`)}</p>
+			{/if}
+			{#each mail.bexioContacts ?? [] as c, i (i)}
+				<p class="text-xs break-words {c.found === 'contact' ? 'text-text-subtle' : 'text-warning'}" data-bexio-contact={c.found}>{tf(c.found === 'contact' && (c.names ?? []).length > 1 ? 'approvals.bexio_contact_contacts' : `approvals.bexio_contact_${c.found}`, {
+					address: visibleText(c.address, ADDRESS), names: (c.names ?? []).map((n) => tf('approvals.bexio_contact_name', { name: visibleText(n) })).join(', '),
+				})}</p>
+			{/each}
 		{/if}
 		<!-- The whole mail, as it will go out: line breaks kept, scrolling after about twelve lines. -->
 		<div class="whitespace-pre-wrap [overflow-wrap:anywhere] leading-[1.5] max-h-[calc(12*1.5em+1.5rem)] text-sm text-text bg-bg rounded-[var(--radius-sm)] border border-border p-3 overflow-y-auto" data-body>{visibleText(mail.bodyText)}</div>

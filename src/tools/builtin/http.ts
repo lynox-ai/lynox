@@ -45,8 +45,9 @@ import {
 import type { HtmlExtractResult } from '../../core/html-extract.js';
 import { afterBlocks, joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
+import { BEXIO_CONTACT_MAIL_FIELDS, BEXIO_CONTACT_MAX_ADDRESSES, BEXIO_CONTACT_SEARCH_PATH, bexioContactSearchBody, bexioContactsWithAddress, type BexioContactMatch } from '../../core/bexio-contact.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, bexioSendRecipient, bexioWriteSends, type PresetRead } from '../../core/preset-write-context.js';
-import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, withoutConnectionStamp, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
@@ -5118,6 +5119,92 @@ async function describeConnectedWrite(
     const why = err instanceof WriteContextRefused ? err.message : 'its reading failed';
     blockedVerbatim(`Blocked: ${shownAs} to ${host} was not asked: lynox could not show what it changes in the ${presetId} account (${why}). Nothing was sent.`);
   }
+}
+
+/** What a bexio contact lookup found: nothing to look in (no bexio connected), or per address. */
+export type BexioContactLookup =
+  | { readonly connected: false }
+  | { readonly connected: true; readonly matches: ReadonlyMap<string, BexioContactMatch> };
+
+/**
+ * Whether each of `addresses` stands in the connected bexio account as a contact's `mail` or
+ * `mail_second` (`core/bexio-contact.ts`): a read the calling tool makes itself, never the model.
+ * Keyed by the address as given. The search goes to the profile's own API host on the fixed path,
+ * its body built by the code from the normalized address, through the same checks as the reads
+ * before a write: the session's request budget, the host's rate limit, the engine's credential
+ * attach, the read's log row, the host policy. The call is not stamped with the bexio connection
+ * (`withoutConnectionStamp`). An address that cannot be looked up (a failed, refused, stopped or
+ * unreadable answer, more addresses than `BEXIO_CONTACT_MAX_ADDRESSES`, or profiles of two bexio
+ * accounts) is `unavailable`, never `none`.
+ */
+export async function lookupBexioContacts(addresses: readonly string[], replyAgent: import('../../types/index.js').IAgent): Promise<BexioContactLookup> {
+  // A lookup that throws anywhere (the profile store, the rate limit, the credential attach, the
+  // read row) answers as one that could not look up: the reply is then asked as a blocked question.
+  try {
+    return await lookupBexioContactsUnguarded(addresses, replyAgent);
+  } catch {
+    return { connected: true, matches: new Map(addresses.map((a) => [a, { kind: 'unavailable' } as const])) };
+  }
+}
+
+async function lookupBexioContactsUnguarded(addresses: readonly string[], replyAgent: import('../../types/index.js').IAgent): Promise<BexioContactLookup> {
+  const apiStore = replyAgent.toolContext?.apiStore;
+  const hosts = OAUTH_PRESETS.get('bexio')?.apiHosts ?? [];
+  const profiles = apiStore === undefined || apiStore === null
+    ? []
+    : hosts.flatMap((h) => connectedAccountProfiles(`https://${h}/`, apiStore).filter((p) => p.auth?.oauth?.preset_id === 'bexio'));
+  if (profiles.length === 0) return { connected: false };
+  const unavailable = (): BexioContactLookup => ({ connected: true, matches: new Map(addresses.map((a) => [a, { kind: 'unavailable' } as const])) });
+  if (hosts.length !== 1 || new Set(profiles.map((p) => p.id)).size !== 1 || addresses.length > BEXIO_CONTACT_MAX_ADDRESSES) return unavailable();
+  const origin = `https://${hosts[0]!}`;
+  const toolContext = replyAgent.toolContext;
+  const ackHosts = resolveGuardedAckHosts(toolContext);
+  const recordRead = outwardReadRecorder(replyAgent, 'mail_reply:bexio-contact');
+  const search = async (body: string): Promise<unknown> => {
+    const counters = replyAgent.sessionCounters;
+    if (counters.httpRequests >= MAX_REQUESTS_PER_SESSION) return undefined;
+    counters.httpRequests++;
+    const url = `${origin}${BEXIO_CONTACT_SEARCH_PATH}`;
+    if (toolContext?.apiStore?.checkRateLimit(new URL(url).hostname)) return undefined;
+    const headers: Record<string, string> = { accept: 'application/json', 'content-type': 'application/json' };
+    const auth = await attachEngineManagedAuth(url, headers, toolContext, replyAgent, false, containerOf(replyAgent));
+    if (auth.refusal !== undefined) return undefined;
+    if (recordRead !== null) {
+      try { recordRead(httpTarget('POST', url)); } catch { return undefined; }
+    }
+    const controller = new AbortController();
+    // run-group-starter: cleared in the finally below when this request ends, so it cannot outlive the call; it aborts this request and reports no spend.
+    const timer = setTimeout(() => controller.abort(), WRITE_CONTEXT_READ_TIMEOUT_MS);
+    try {
+      const { response } = await fetchWithValidatedRedirects(
+        url, { method: 'POST', headers, body, signal: joinCallSignal(controller.signal) }, { surface: 'full-control', ackHosts }, toolContext,
+        () => false, auth.slot, (v) => replyAgent.secretStore?.containsSecret(v) ?? false, undefined, auth.pass,
+      );
+      if (!response.ok) return undefined;
+      const { text, truncated } = await readBodyLimited(response, WRITE_CONTEXT_READ_MAX_BYTES);
+      if (truncated) return undefined;
+      return JSON.parse(text) as unknown;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  return withoutConnectionStamp(async () => {
+    const matches = new Map<string, BexioContactMatch>();
+    for (const address of addresses) {
+      let names: string[] | null = [];
+      for (const field of BEXIO_CONTACT_MAIL_FIELDS) {
+        const body = bexioContactSearchBody(field, address);
+        const answer = body === null ? undefined : await search(body);
+        const found = answer === undefined ? null : bexioContactsWithAddress(address, answer);
+        if (found === null) { names = null; break; }
+        for (const n of found) if (!names.includes(n)) names.push(n);
+      }
+      matches.set(address, names === null ? { kind: 'unavailable' } : names.length > 0 ? { kind: 'found', names } : { kind: 'none' });
+    }
+    return { connected: true, matches };
+  });
 }
 
 /**
