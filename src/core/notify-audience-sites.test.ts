@@ -41,7 +41,7 @@ const SITES: readonly Site[] = [
   { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
   { file: 'core/engine.ts', fn: '_initIntegrations', names: 'audience' },
   // A store connection's erasure that failed, and the last local backup it costs: the owner's only.
-  { file: 'core/erasure-notice.ts', fn: 'failed', names: 'audience' },
+  { file: 'core/erasure-notice.ts', fn: 'sendFailed', names: 'audience' },
   { file: 'core/erasure-notice.ts', fn: 'lastBackupGoes', names: 'audience' },
   { file: 'core/erasure-notice.ts', fn: 'notify', names: 'audience' },
   // An escalation's report is free text: the owner's devices only, on each of its four ways.

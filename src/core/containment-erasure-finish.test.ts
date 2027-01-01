@@ -281,11 +281,13 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(e.retryFor(X)).toBe('started');
     await e.runOnce(begun.id);
     expect(told).toEqual([begun.id, begun.id]);
-    // A listener that throws leaves the row as the run wrote it.
+    // A listener that throws does not stop the run: nothing after it reads as a run that stopped.
     const throwing = erasureWith(registry(), () => refusing, () => { throw new Error('push'); });
     expect(throwing.retryFor(X)).toBe('started');
+    stderr.mockClear();
     await throwing.runOnce(begun.id);
     expect(row(begun.id)).toMatchObject({ state: 'failed', failed_step: 'profile' });
+    expect(stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('the run stopped'))).toEqual([]);
   });
 
   it('tells the owner when the last counted attempt ends a run failed', async () => {
@@ -557,13 +559,16 @@ describe('a store connection\'s erasure and the profile files from before engine
     const path = plant(X, 'old.json');
     // The file system refuses the rename: the pass cannot delete.
     fsFault.renameFrom = path;
-    const e = erasureWith();
+    const told: string[] = [];
+    const e = erasureWith(registry(), () => store, (failedId) => told.push(failedId));
     const id = await begin(e);
     expect(row(id)).toMatchObject({ state: 'running', phase: 'vault_purged' });
     expect(sink(id)).toEqual({ state: 'pending', count: 1, code: 'EACCES' });
     expect(openMarks()).toBe(1);
     for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
     expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'files' });
+    // The sweep starts it again by itself once the file can go: the owner is not told to.
+    expect(told).toEqual([]);
 
     fsFault.renameFrom = null;
     sweep(e);

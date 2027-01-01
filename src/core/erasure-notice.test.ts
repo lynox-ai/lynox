@@ -5,24 +5,42 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { NotificationMessage } from './notification-router.js';
-import { createErasureNotifier, erasureFailedNotice, lastBackupNotice, type ErasureNotifierDeps } from './erasure-notice.js';
+import { ERASURE_FAILED_NOTICE_GAP_MS, ERASURE_FAILED_NOTICE_RETRIES, ERASURE_FAILED_NOTICE_RETRY_MS, createErasureNotifier, erasureFailedNotice, lastBackupNotice, type ErasureNotifierDeps } from './erasure-notice.js';
 
 const GOES = new Date('2026-02-10T23:00:00Z');
 const NOW = new Date('2026-02-06T08:00:00Z');
 
-function notifier(over: Partial<ErasureNotifierDeps> = {}): { sent: NotificationMessage[]; n: ReturnType<typeof createErasureNotifier> } {
+interface Rig {
+  sent: NotificationMessage[];
+  n: ReturnType<typeof createErasureNotifier>;
+  /** The pushes tried again, with their delay, as the notifier scheduled them. */
+  held: Array<{ run: () => void; delayMs: number }>;
+  clock: { t: number };
+  /** Whether the next push finds a channel. */
+  channel: { on: boolean };
+}
+
+function notifier(over: Partial<ErasureNotifierDeps> = {}): Rig {
   const sent: NotificationMessage[] = [];
+  const held: Rig['held'] = [];
+  const clock = { t: 0 };
+  const channel = { on: true };
   const n = createErasureNotifier({
-    router: { notify: (m: NotificationMessage) => { sent.push(m); return Promise.resolve([]); } },
+    router: { notify: (m: NotificationMessage) => { sent.push(m); return Promise.resolve(channel.on ? [{ channel: 'push', outcome: 'delivered' as const }] : []); } },
     language: () => 'de',
     provisioned: () => true,
     failedOpen: () => true,
     lastGoesAt: () => GOES,
+    stillFailed: () => true,
     now: () => NOW,
+    ticks: () => clock.t,
+    schedule: (run, delayMs) => { held.push({ run, delayMs }); },
     ...over,
   });
-  return { sent, n };
+  return { sent, n, held, clock, channel };
 }
+
+const settle = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 describe('the push when an erasure ends failed', () => {
   it('reads so in German and in English, to the owner only, with nothing of the store in it', () => {
@@ -32,8 +50,56 @@ describe('the push when an erasure ends failed', () => {
 
   it('goes out in the instance\'s language, on a self-hosted instance too', () => {
     const { sent, n } = notifier({ provisioned: () => false, language: () => 'en' });
-    n.failed();
+    n.failed('e-1');
     expect(sent).toEqual([erasureFailedNotice('en')]);
+  });
+
+  it('goes out once a day per erasure, whatever the chat retries, and for another erasure on its own', () => {
+    const { sent, n, clock } = notifier();
+    n.failed('e-1');
+    clock.t += ERASURE_FAILED_NOTICE_GAP_MS - 1;
+    n.failed('e-1');
+    expect(sent).toHaveLength(1);
+    n.failed('e-2');
+    expect(sent).toHaveLength(2);
+    clock.t += 1;
+    n.failed('e-1');
+    expect(sent).toHaveLength(3);
+  });
+
+  it('does not go out for an erasure that is no longer failed', () => {
+    const { sent, n } = notifier({ stillFailed: () => false });
+    n.failed('e-1');
+    expect(sent).toEqual([]);
+  });
+
+  it('is tried again a minute later when no channel was there yet, while the erasure is still failed, and at most ten times', async () => {
+    let failed = true;
+    const { sent, n, held, channel } = notifier({ stillFailed: () => failed });
+    channel.on = false;
+    n.failed('e-1');
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(held.map((h) => h.delayMs)).toEqual([ERASURE_FAILED_NOTICE_RETRY_MS]);
+    // The channel is there now: the push tried again reaches it, and nothing more is held.
+    channel.on = true;
+    held.shift()!.run();
+    await settle();
+    expect(sent).toHaveLength(2);
+    expect(held).toEqual([]);
+    // Never a channel: tried again ten times, then dropped.
+    channel.on = false;
+    n.failed('e-2');
+    await settle();
+    for (let i = 0; i < 20 && held.length > 0; i++) { await settle(); held.shift()!.run(); await settle(); }
+    expect(sent).toHaveLength(2 + 1 + ERASURE_FAILED_NOTICE_RETRIES);
+    // Started again meanwhile: the push held for it says nothing.
+    n.failed('e-3');
+    await settle();
+    failed = false;
+    held.shift()!.run();
+    await settle();
+    expect(sent).toHaveLength(2 + 1 + ERASURE_FAILED_NOTICE_RETRIES + 1);
   });
 });
 
@@ -72,7 +138,7 @@ describe('the push before the last local backup goes', () => {
     goes = later;
     n.lastBackupGoes(later);
     expect(sent.map((m) => m.body.slice(0, 13))).toEqual(['Am 2026-02-10', 'Am 2026-03-12']);
-    const throwing = createErasureNotifier({ router: { notify: () => { throw new Error('down'); } }, provisioned: () => true, failedOpen: () => true, lastGoesAt: () => GOES, now: () => NOW });
-    expect(() => { throwing.failed(); throwing.lastBackupGoes(GOES); }).not.toThrow();
+    const throwing = createErasureNotifier({ router: { notify: () => { throw new Error('down'); } }, provisioned: () => true, failedOpen: () => true, lastGoesAt: () => GOES, stillFailed: () => true, now: () => NOW });
+    expect(() => { throwing.failed('e-1'); throwing.lastBackupGoes(GOES); }).not.toThrow();
   });
 });

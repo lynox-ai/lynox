@@ -69,13 +69,43 @@ describe('a booted engine tells the owner of a store erasure that failed', () =>
     const erasure = engine.getToolContext().containmentErasure;
     expect(erasure, 'the boot builds the erasure over engine.db').toBeTruthy();
     // The listener the boot handed the erasure, as a run that just ended failed calls it.
-    const onFailed = (erasure as unknown as { deps: { onFailed?: (id: string) => void } }).deps.onFailed;
-    expect(onFailed).toBeTypeOf('function');
-    onFailed!('e-1');
+    const inner = erasure as unknown as { deps: { db: import('better-sqlite3').Database; onFailed?: (id: string) => void } };
+    expect(inner.deps.onFailed).toBeTypeOf('function');
+    // An erasure that ended failed and keeps its mark, as the run leaves it.
+    inner.deps.db.prepare(
+      "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, deadline) VALUES ('e-1', 'api', 'shop-acme', 'owner_remove', 'enumerated', 2, 'failed', 'sinks', 'now', 'later')",
+    ).run();
+    inner.deps.onFailed!('e-1');
+    // One the owner started again since says nothing: the engine asks the erasure before it pushes.
+    inner.deps.onFailed!('e-unknown');
     await new Promise((r) => setTimeout(r, 10));
     expect(received.map((m) => [m.audience, m.body])).toEqual([
       ['owner', 'The erasure of store data on this instance failed and has stopped. Ask lynox in the chat to start it again.'],
     ]);
+  });
+
+  it('the engine\'s notifier asks this instance, the erasure and the backups before the backup push', async () => {
+    const { engine, received } = await boot('de');
+    const goes = new Date(Date.now() + 3 * 24 * 60 * 60_000);
+    const erasure = engine.getToolContext().containmentErasure!;
+    const backups = engine.getBackupManager()!;
+    let failed = true;
+    vi.spyOn(erasure, 'failedOpen').mockImplementation(() => failed);
+    vi.spyOn(backups, 'lastGoesAt').mockImplementation(() => goes);
+    const notifier = (engine as unknown as { _erasureNotifier(): { lastBackupGoes(d: Date): void } })._erasureNotifier();
+    // Self-hosted: no backup push at all.
+    notifier.lastBackupGoes(goes);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(received).toEqual([]);
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test');
+    failed = false;
+    notifier.lastBackupGoes(goes);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(received, 'no erasure that failed').toEqual([]);
+    failed = true;
+    notifier.lastBackupGoes(goes);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(received.map((m) => [m.audience, m.body.slice(0, 13)])).toEqual([['owner', `Am ${goes.toISOString().slice(0, 10)}`]]);
   });
 
   it('the hourly backup check hands its day to the same notifier', async () => {

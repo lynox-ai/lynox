@@ -955,14 +955,14 @@ describe('the refusals while an erasure that failed keeps its mark', () => {
 });
 
 describe('api_setup retry_erasure', () => {
-  const retry = async (over: { principal?: unknown; id?: unknown } = {}): Promise<string> => {
+  const retry = async (over: { principal?: unknown; id?: unknown; erasure?: ContainmentErasure } = {}): Promise<string> => {
     const { apiSetupTool } = await import('../tools/builtin/api-setup.js');
     return await apiSetupTool.handler({ action: 'retry_erasure', id: 'id' in over ? over.id : X } as never, {
       principal: over.principal ?? { kind: 'owner' },
       sessionCounters: { httpRequests: 0 },
       secretStore: { resolve: (n: string) => vault.get(n) ?? null },
       getAvailableTools: () => [{ definition: { name: 'api_setup' } }],
-      toolContext: { apiStore: store, containment, containmentErasure: erasureWith(), secretReleases: null, mandateEnds: null, userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
+      toolContext: { apiStore: store, containment, containmentErasure: over.erasure ?? erasureWith(), secretReleases: null, mandateEnds: null, userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
     } as never) as string;
   };
   const begun = async (): Promise<string> => {
@@ -977,10 +977,12 @@ describe('api_setup retry_erasure', () => {
   it('the owner starts a failed erasure again, and it runs on', async () => {
     const id = await begun();
     engine.getDb().prepare("UPDATE containment_erasures SET state = 'failed', failed_step = 'sinks' WHERE id = ?").run(id);
-    const out = await retry();
+    // The instance the tool starts the run on is the one waited for: one runner on the row.
+    const e = erasureWith();
+    const out = await retry({ erasure: e });
     expect(out).toBe(`Started the erasure of store connection "${X}" again: it goes on from where it stopped, and the connection goes once that is done. Tell the user the erasure has started again.`);
     expect(state(id)).toBe('running');
-    await erasureWith().runOnce(id);
+    await e.runOnce(id);
   });
 
   it('a person with access is refused with the owner-only text, and the failed erasure stays as it was', async () => {

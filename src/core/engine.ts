@@ -1630,7 +1630,7 @@ export class Engine {
         historyDb: () => this.runHistory?.getDb() ?? null,
         sinks: () => this.getContainedSinks(),
         // The owner hears of an erasure that failed without opening anything.
-        onFailed: () => this._erasureNotifier().failed(),
+        onFailed: (id) => this._erasureNotifier().failed(id),
       });
       if (exactHeldAtBoot(isExactHeld(marker), exactMirror)) refuseDebug();
     } else {
@@ -4452,6 +4452,7 @@ export class Engine {
       provisioned: () => isProvisionedInstance(),
       failedOpen: () => this._toolContext.containmentErasure?.failedOpen() ?? false,
       lastGoesAt: () => { try { return this._backupManager?.lastGoesAt() ?? null; } catch { return null; } },
+      stillFailed: (id) => this._toolContext.containmentErasure?.failedStill(id) ?? false,
     });
     return this._erasureNotifierOnce;
   }

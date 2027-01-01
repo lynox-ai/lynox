@@ -3,8 +3,10 @@
  *
  * Two pushes, to the owner's devices only, with no value in them (no store name, no id), so a lock
  * screen shows nothing of the store:
- * - when an erasure ends failed and keeps its mark ({@link ERASURE_FAILED_NOTICE}); an erasure whose
- *   settings could not be read never gets here, it is a record, not a run that ends;
+ * - when an erasure ends failed and keeps its mark ({@link erasureFailedNotice}); an erasure whose
+ *   settings could not be read never gets here, it is a record, not a run that ends. One erasure
+ *   pushes at most once a day ({@link ERASURE_FAILED_NOTICE_GAP_MS}); a push that found no channel
+ *   is tried again a minute later, up to ten times, while the erasure is still failed;
  * - on an instance the hosting provisioned, from five days before the last local backup goes at its
  *   age limit while such an erasure holds the fresh one back ({@link lastBackupNotice}). The hourly
  *   backup check asks; this sends once per day the backup goes, and asks again before it sends that
@@ -16,8 +18,20 @@
  *
  * The sentences follow {@link noticeLanguage}. Never throws, never waits.
  */
-import type { NotificationMessage, NotificationRouter } from './notification-router.js';
+import { summarizeDelivery, type NotificationMessage, type NotificationRouter, type NotifyReport } from './notification-router.js';
 import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
+import { runOutsideGroup } from './run-group.js';
+
+/**
+ * At most one push per erasure in this many milliseconds. A retry that ends failed at once (a
+ * profile whose delete is refused fails without waiting) would otherwise push again at every
+ * retry, and the chat can retry in a loop.
+ */
+export const ERASURE_FAILED_NOTICE_GAP_MS = 24 * 60 * 60_000;
+/** How long a push that found no channel waits before it is tried again (the boot registers the push channel after the erasure resumes). */
+export const ERASURE_FAILED_NOTICE_RETRY_MS = 60_000;
+/** How often such a push is tried again before it is dropped. */
+export const ERASURE_FAILED_NOTICE_RETRIES = 10;
 
 /** A push for the owner's devices: the side it is for is part of its type. */
 type OwnerNotice = NotificationMessage & { readonly audience: 'owner' };
@@ -56,12 +70,18 @@ export interface ErasureNotifierDeps {
   readonly failedOpen: () => boolean;
   /** The day the last local backup goes, asked again before the backup push; null when none is left or it cannot be read. */
   readonly lastGoesAt: () => Date | null;
+  /** Whether the erasure `id` still keeps its mark after it ended failed; asked again before a push that found no channel is tried again. */
+  readonly stillFailed: (id: string) => boolean;
   readonly now?: (() => Date) | undefined;
+  /** A clock that does not step back, for the gap between two pushes of one erasure; `performance.now` by default. */
+  readonly ticks?: (() => number) | undefined;
+  /** Schedules a push tried again; an unref'd `setTimeout` outside any run's group by default. */
+  readonly schedule?: ((run: () => void, delayMs: number) => void) | undefined;
 }
 
 export interface ErasureNotifier {
-  /** An erasure just ended failed and keeps its mark. */
-  failed(): void;
+  /** The erasure `id` just ended failed and keeps its mark. */
+  failed(id: string): void;
   /** The hourly backup check found the last local backup going on `goesAt` while an erasure holds the fresh one back. */
   lastBackupGoes(goesAt: Date): void;
 }
@@ -70,17 +90,38 @@ export function createErasureNotifier(deps: ErasureNotifierDeps): ErasureNotifie
   const now = deps.now ?? (() => new Date());
   // The days a backup push went out for, so the hourly check sends it once per day the backup goes.
   const sent = new Set<string>();
-  const notify = (msg: OwnerNotice): void => {
+  const ticks = deps.ticks ?? (() => performance.now());
+  const schedule = deps.schedule ?? ((run: () => void, delayMs: number) => {
+    // run-group-starter: a push tried again belongs to no run.
+    runOutsideGroup(() => setTimeout(run, delayMs)).unref();
+  });
+  // When each erasure's failed push last went out, so one erasure pushes once per gap.
+  const failedAt = new Map<string, number>();
+  const notify = (msg: OwnerNotice, reached?: (report: NotifyReport) => void): void => {
     try {
-      void deps.router.notify(msg).catch(() => {
+      void deps.router.notify(msg).then((report) => { reached?.(report); }, () => {
         // The router reports a failed channel itself; nothing here can do more.
       });
     } catch { /* a push must not end the caller's work */ }
   };
   const language = (): NoticeLanguage => noticeLanguage(deps.language?.(), deps.provisioned());
+  const sendFailed = (id: string, left: number): void => {
+    try {
+      if (!deps.stillFailed(id)) return;
+      failedAt.set(id, ticks());
+      notify(erasureFailedNotice(language()), (report) => {
+        // No channel yet: the boot resumes an erasure before it registers the push channel.
+        if (summarizeDelivery(report) !== 'no_channel') return;
+        failedAt.delete(id);
+        if (left > 0) schedule(() => sendFailed(id, left - 1), ERASURE_FAILED_NOTICE_RETRY_MS);
+      });
+    } catch { /* a push must not end the caller's work */ }
+  };
   return {
-    failed(): void {
-      notify(erasureFailedNotice(language()));
+    failed(id: string): void {
+      const last = failedAt.get(id);
+      if (last !== undefined && ticks() - last < ERASURE_FAILED_NOTICE_GAP_MS) return;
+      sendFailed(id, ERASURE_FAILED_NOTICE_RETRIES);
     },
     lastBackupGoes(goesAt: Date): void {
       try {

@@ -670,8 +670,13 @@ export class ContainmentErasure {
     return containersFor(this.deps.db, this.deps.mirror, kind, connectionId);
   }
 
-  /** {@link ContainmentErasureDeps.onFailed} for a run that just ended failed; a throw there stays there. */
-  private toldFailed(id: string): void {
+  /**
+   * {@link ContainmentErasureDeps.onFailed} for a run that just ended failed; a throw there stays
+   * there. Not for one failed at the `files` step: the sweep starts it again by itself once the
+   * profile directory is empty ({@link resumeHeldAtFiles}), so a retry by the owner changes nothing.
+   */
+  private toldFailed(id: string, step: string): void {
+    if (step === FILES_STEP) return;
     try { this.deps.onFailed?.(id); } catch { /* the owner's notice must not end the run's bookkeeping */ }
   }
 
@@ -687,6 +692,12 @@ export class ContainmentErasure {
   /** Whether an erasure still holds its mark after it ended failed: the one the owner has to start again. */
   failedOpen(): boolean {
     return this.deps.db.prepare("SELECT 1 FROM containment_erasures WHERE released_at IS NULL AND state = 'failed' LIMIT 1").get() !== undefined;
+  }
+
+  /** Whether the erasure `id` still keeps its mark after it ended failed. */
+  failedStill(id: string): boolean {
+    const row = this.read(id);
+    return row !== undefined && row.state === 'failed' && row.releasedAt === null;
   }
 
   /** Whether the open run of `connectionId` ended failed. */
@@ -794,13 +805,13 @@ export class ContainmentErasure {
     if (end.kind === 'failed') {
       const moved = db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id).changes;
       process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step}; the mark stays until the owner retries it\n`);
-      if (moved > 0) this.toldFailed(id);
+      if (moved > 0) this.toldFailed(id, end.step);
     } else {
       const r = db.prepare("UPDATE containment_erasures SET attempts = attempts + 1 WHERE id = ? AND state = 'running' RETURNING attempts").get(id) as { attempts: number } | undefined;
       if (r !== undefined && r.attempts >= E6_MAX_ATTEMPTS) {
         const moved = db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id).changes;
         process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step} after ${String(r.attempts)} attempts; the mark stays until the owner retries it\n`);
-        if (moved > 0) this.toldFailed(id);
+        if (moved > 0) this.toldFailed(id, end.step);
       }
     }
     // The contents go from `own_done` on (engine.db's at `engine_done`, history.db's at
