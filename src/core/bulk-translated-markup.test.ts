@@ -56,7 +56,7 @@ describe('a translated description against its source', () => {
 });
 
 describe('what no translation may carry, even where its source does', () => {
-  it('names a character the parser drops by its code point, not the whitespace read with it, whatever the source holds', () => {
+  it('names a character the parser drops by its code point, not the whitespace read with it, even where the source holds the same character', () => {
     expect(checkTranslatedMarkup('<pre>Olivenöl</pre>', '<pre>\n\u0000Huile</pre>')).toEqual({ ok: false, reason: 'hidden_char', detail: 'U+0000' });
     expect(checkTranslatedMarkup('<pre>\u0000Olivenöl</pre>', '<pre>\n\u0000Huile</pre>')).toEqual({ ok: false, reason: 'hidden_char', detail: 'U+0000' });
   });
