@@ -914,6 +914,15 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       }
     });
 
+    it('a removable folder whose name is not UTF-8 raises nothing', async () => {
+      const { backupDir, older, lines, round } = await aged();
+      const odd = Buffer.concat([Buffer.from(join(backupDir, older) + '/a'), Buffer.from([0xff])]);
+      mkdirSync(Buffer.concat([odd, Buffer.from('/inner')]), { recursive: true });
+      writeFileSync(Buffer.concat([odd, Buffer.from('/inner/f')]), 'x');
+      expect(await round()).toBe('ok');
+      expect(lines.join('')).not.toContain('cannot be removed');
+    });
+
     it.skipIf(process.getuid?.() === 0)('a folder whose name is not UTF-8 is walked too', async () => {
       const { backupDir, older, lines, round } = await aged();
       const odd = Buffer.concat([Buffer.from(join(backupDir, older) + '/a'), Buffer.from([0xff])]);
