@@ -860,7 +860,8 @@ const TRANSLATION_BODY_REASON: Readonly<Record<TranslatedMarkupRefusal, BulkInva
   source_unreadable: 'translation_body_source', source_not_allowed: 'translation_body_source',
   template_syntax: 'translation_body_placeholder',
   bracket: 'translation_body_bracket',
-  // The sentence for a hidden character a translation adds names invisible characters already.
+  // A hidden character a translation adds, or one the parser drops from the translation whatever
+  // its source holds: the sentence names invisible characters already.
   hidden_char: 'translation_foreign_char',
 });
 

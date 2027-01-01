@@ -104,6 +104,8 @@ describe('a translation checked against its source', () => {
     expect(body('<p>Olivenöl</p>', '<p>Huile</p>\u0000')).toBe('translation_foreign_char');
     // A tag the parser drops next to one stays a dropped tag.
     expect(body('<p>Olivenöl</p>', '<p>Huile\u0000</span></p>')).toBe('translation_body_dropped_tag');
+    // A dropped character first and a dropped tag apart from it later: the tag names the refusal.
+    expect(body('<p>Olivenöl</p><p>Kreta</p>', '<p>Huile\u0000</p><p>Crète</span></p>')).toBe('translation_body_dropped_tag');
     // A less-than sign before a letter in an alternative text reads as the start of a tag.
     expect(body('<p>Olivenöl <img src="https://cdn.shopify.com/x.png" alt="Grösse M"></p>', '<p>Huile <img src="https://cdn.shopify.com/x.png" alt="Taille &lt;M"></p>')).toBe('translation_body_not_allowed');
     // A word in a translated alt written like part of an address, which the source does not hold:
