@@ -52,7 +52,7 @@ import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
 import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled, mayCancelProviderErasure } from '../../core/connection-erasure.js';
-import { containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, storeRemovalSupportText, storeUnreadableText } from '../../core/containment-erasure.js';
+import { containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, STORE_RETRY_OWNER_ONLY_TEXT, storeRemovalSupportText, storeUnreadableText } from '../../core/containment-erasure.js';
 import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
@@ -88,7 +88,7 @@ function bootstrapStopped(): DOMException {
  */
 const DOCS_EXTRACT_BUDGET_USD = 0.50;
 
-type ApiSetupAction = 'create' | 'update' | 'delete' | 'list' | 'view' | 'bootstrap' | 'refine' | 'fetch_token' | 'connect' | 'adopt_connection' | 'release_secret' | 'withdraw_release';
+type ApiSetupAction = 'create' | 'update' | 'delete' | 'list' | 'view' | 'bootstrap' | 'refine' | 'fetch_token' | 'connect' | 'adopt_connection' | 'release_secret' | 'withdraw_release' | 'retry_erasure';
 
 interface RefinePatch {
   addGuidelines?: string[] | undefined;
@@ -2368,7 +2368,9 @@ async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProf
     case 'off': return `Error: ${storeRemovalSupportText()}`;
     case 'refused': return `Error: ${begun.text}`;
     case 'unreadable': return `Error: ${storeUnreadableText()} (record ${begun.id})`;
-    case 'existing': return `The erasure of store connection "${id}" is already under way (erasure ${begun.id}). Nothing new was started.`;
+    case 'existing': return erasure.failedFor(id)
+      ? `The erasure of store connection "${id}" failed and has stopped (erasure ${begun.id}). Nothing new was started. To start it again, call api_setup with action "retry_erasure" and this id.`
+      : `The erasure of store connection "${id}" is already under way (erasure ${begun.id}). Nothing new was started.`;
     case 'started': return `Started erasing store connection "${id}" (erasure ${begun.id}): what lynox read from the store is being erased, and the connection goes once that is done. Tell the user the erasure has started.`;
     case 'not_store': return `Error: "${id}" is not a store connection any more. Nothing was changed; ask for the delete again.`;
   }
@@ -2433,6 +2435,25 @@ export function foreignProfileRefusal(agent: IAgent, existing: ApiProfile | unde
   return `Error: API profile "${id}" was not set up in this session's name, so this session may not change or delete it. Nothing was changed. Ask the owner to make the change.`;
 }
 
+/**
+ * The owner's retry of a store connection's erasure that ended failed, the way the chat reaches
+ * it: the same as `POST /api/connections/erasures/:id/retry`, by the connection's id. Only the
+ * owner's, as the start of the erasure is. It asks nothing: it goes on with an erasure the owner
+ * already confirmed, and it can neither widen what is erased nor bring a connection back.
+ */
+async function retryStoreErasure(agent: IAgent, id: unknown): Promise<string> {
+  if (!isOwnerPrincipal(agent.principal)) return `Error: ${STORE_RETRY_OWNER_ONLY_TEXT}`;
+  if (typeof id !== 'string' || !ID_PATTERN.test(id)) return 'Error: retry_erasure needs `id`, the id of the store connection whose erasure failed. Nothing was changed.';
+  const erasure = agent.toolContext?.containmentErasure;
+  if (!erasure) return `Error: the erasure of store connection "${id}" was not started again: this engine has no database that records erasures. Nothing was changed.`;
+  switch (erasure.retryFor(id)) {
+    case 'not_found': return `Error: no erasure of store connection "${id}" is open. Nothing was started.`;
+    case 'not_failed': return `Error: the erasure of store connection "${id}" is still under way; only one that failed can be started again. Nothing was changed.`;
+    case 'unreadable': return `Error: ${storeUnreadableText()}`;
+    case 'started': return `Started the erasure of store connection "${id}" again: it goes on from where it stopped, and the connection goes once that is done. Tell the user the erasure has started again.`;
+  }
+}
+
 // ── Tool definition ───────────────────────────────────────────────────────────
 
 const apiSetupEntry: ToolEntry<ApiSetupInput> = {
@@ -2479,17 +2500,19 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
   undo: (input) => {
     if (input.action === 'list' || input.action === 'view') return null;
     if (input.action === 'fetch_token') return 'none';
+    // An erasure that ran on cannot be taken back.
+    if (input.action === 'retry_erasure') return 'none';
     return 'restorable';
   },
   definition: {
     name: 'api_setup',
-    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object. On update, an `auth` field you leave out keeps its stored value while auth.type stays the same; set it to null to remove it.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
+    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object. On update, an `auth` field you leave out keeps its stored value while auth.type stays the same; set it to null to remove it.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).\n- retry_erasure: pass `id` of a store connection whose erasure failed, to start it again.',
     input_schema: {
       type: 'object' as const,
       properties: {
         action: {
           type: 'string',
-          enum: ['create', 'update', 'delete', 'list', 'view', 'bootstrap', 'refine', 'fetch_token', 'connect', 'adopt_connection', 'release_secret', 'withdraw_release'],
+          enum: ['create', 'update', 'delete', 'list', 'view', 'bootstrap', 'refine', 'fetch_token', 'connect', 'adopt_connection', 'release_secret', 'withdraw_release', 'retry_erasure'],
           description: 'Action to perform',
         },
         profile: {
@@ -2532,6 +2555,8 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
     ' bearer / header: name the vault key holding the token in `vault_keys` (first entry; for `header` also set `header_name`, default X-Api-Key). The ENGINE attaches it to every http_request to this host — do NOT set the header yourself and do NOT pass `secret:NAME` in one. Hand-setting it is not merely redundant: the value resolves before the egress scanner runs, so a token shaped like a known credential (a JWT, `ghp_…`, `sk-…`) gets the request blocked as exfiltration. Store the value with ask_secret, then just call http_request.',
   handler: async (input: ApiSetupInput, agent: IAgent): Promise<string> => {
     const apisDir = getApisDir();
+
+    if (input.action === 'retry_erasure') return retryStoreErasure(agent, input.id);
 
     if (input.action === 'list') {
       const apiStore = agent.toolContext?.apiStore;

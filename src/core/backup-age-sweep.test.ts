@@ -25,7 +25,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  function setup(opts: { maxAgeDays?: number | undefined; retentionDays?: number } = {}): { word: () => string; manager: Manager; backupDir: string; lynoxDir: string; lines: string[]; sweep: () => Promise<BackupAgeSweepOutcome> } {
+  function setup(opts: { maxAgeDays?: number | undefined; retentionDays?: number } = {}): { word: () => string; manager: Manager; backupDir: string; lynoxDir: string; lines: string[]; told: string[]; sweep: () => Promise<BackupAgeSweepOutcome> } {
     const root = mkdtempSync(join(tmpdir(), 'lynox-backup-age-'));
     dirs.push(root);
     const lynoxDir = join(root, 'lynox');
@@ -37,9 +37,11 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const maxAgeDays = 'maxAgeDays' in opts ? opts.maxAgeDays : PROVISIONED_BACKUP_MAX_AGE_DAYS;
     const manager = new Manager(lynoxDir, { backupDir, retentionDays: opts.retentionDays ?? 30, encrypt: false, maxAgeDays }, null);
     const lines: string[] = [];
+    // The days the owner's notice was handed, as the engine's listener gets them.
+    const told: string[] = [];
     let state: BackupAgeSweepState = { cleanAt: Date.now(), failed: false };
-    return { word: () => backupRetentionState(state, Date.now()), manager, backupDir, lynoxDir, lines, sweep: async () => {
-      const outcome = await sweepBackupAge(manager, lynoxDir, (l) => lines.push(l));
+    return { word: () => backupRetentionState(state, Date.now()), manager, backupDir, lynoxDir, lines, told, sweep: async () => {
+      const outcome = await sweepBackupAge(manager, lynoxDir, (l) => lines.push(l), (goes) => told.push(goes.toISOString().slice(0, 10)));
       state = afterBackupAgeSweep(state, outcome, Date.now());
       return outcome;
     } };
@@ -189,7 +191,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
   }
 
   it('an open erasure of a store connection holds back the fresh copy, and the bound wins: the word and the log say so from five days before it, and at it the last backup goes too', async () => {
-    const { manager, backupDir, lynoxDir, lines, sweep, word } = setup();
+    const { manager, backupDir, lynoxDir, lines, told, sweep, word } = setup();
     const older = await made(manager);
     forward(HOUR);
     const last = await made(manager);
@@ -198,9 +200,12 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     forward(24 * DAY);
     expect(await sweep()).toBe('ok');
     expect(word()).toBe('ok');
+    expect(told, 'the owner hears nothing before the five days').toEqual([]);
     forward(DAY);
     expect(await sweep()).toBe('failed');
     expect(word()).toBe('stalled');
+    // The owner's notice is handed the same day the log names.
+    expect(told).toEqual(['2026-01-30']);
     // The day, and nothing that names the store or its connection.
     expect(lines.at(-1)).toBe('[lynox:backup] The last backup goes at its age limit on 2026-01-30 without a fresh one: the open deletion of a store connection\'s data holds it back. Starting the failed deletion again ends this\n');
     expect(names(backupDir)).toEqual([older, last]);

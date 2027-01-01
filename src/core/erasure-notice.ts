@@ -1,0 +1,99 @@
+/**
+ * Tells the owner of a store connection's erasure that failed, without their opening anything.
+ *
+ * Two pushes, to the owner's devices only, with no value in them (no store name, no id), so a lock
+ * screen shows nothing of the store:
+ * - when an erasure ends failed and keeps its mark ({@link ERASURE_FAILED_NOTICE}); an erasure whose
+ *   settings could not be read never gets here, it is a record, not a run that ends;
+ * - on an instance the hosting provisioned, from five days before the last local backup goes at its
+ *   age limit while such an erasure holds the fresh one back ({@link lastBackupNotice}). The hourly
+ *   backup check asks; this sends once per day the backup goes, and asks again before it sends that
+ *   the erasure is still failed and the backup still there. Which days were sent lives in the engine
+ *   process: a restart inside the five days sends it once more.
+ *
+ * Both name the chat as the way on, where the owner starts the erasure again (`api_setup`
+ * `retry_erasure`). A push without an `itemId` or `threadId` opens `/`, the chat.
+ *
+ * The sentences follow {@link noticeLanguage}. Never throws, never waits.
+ */
+import type { NotificationMessage, NotificationRouter } from './notification-router.js';
+import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
+
+/** A push for the owner's devices: the side it is for is part of its type. */
+type OwnerNotice = NotificationMessage & { readonly audience: 'owner' };
+
+// owner text: push when a store connection's erasure failed and stopped.
+const FAILED_BODY: Readonly<Record<NoticeLanguage, string>> = {
+  de: 'Die Löschung von Shop-Daten auf dieser Instanz ist gescheitert und steht still. Bitte lynox im Chat, sie neu zu starten.',
+  en: 'The erasure of store data on this instance failed and has stopped. Ask lynox in the chat to start it again.',
+};
+
+// owner text: push from five days before the last local backup goes while a failed erasure holds the fresh one back.
+function lastBackupBody(language: NoticeLanguage, goesAt: Date): string {
+  const day = goesAt.toISOString().slice(0, 10);
+  return language === 'de'
+    ? `Am ${day} löscht lynox die letzte lokale Sicherung dieser Instanz. Die Löschung von Shop-Daten steht still, darum macht lynox keine neue. Bitte lynox im Chat, sie neu zu starten.`
+    : `On ${day}, lynox deletes this instance's last local backup. The erasure of store data has stopped, so lynox makes no new one. Ask lynox in the chat to start it again.`;
+}
+
+/** The push for an erasure that ended failed, in the instance's language. */
+export function erasureFailedNotice(language: NoticeLanguage): OwnerNotice {
+  return { title: 'lynox', body: FAILED_BODY[language], priority: 'high', taskId: 'lynox-store-erasure-failed', audience: 'owner' };
+}
+
+/** The push for the last local backup that goes on `goesAt`, in the instance's language. */
+export function lastBackupNotice(language: NoticeLanguage, goesAt: Date): OwnerNotice {
+  return { title: 'lynox', body: lastBackupBody(language, goesAt), priority: 'high', taskId: 'lynox-store-erasure-last-backup', audience: 'owner' };
+}
+
+export interface ErasureNotifierDeps {
+  readonly router: Pick<NotificationRouter, 'notify'>;
+  /** The instance's configured language, read per push; see {@link noticeLanguage}. */
+  readonly language?: (() => string | undefined) | undefined;
+  /** Whether the hosting provisioned this instance; only there are backups bound. */
+  readonly provisioned: () => boolean;
+  /** Whether an erasure still holds its mark after it ended failed; asked again before the backup push. */
+  readonly failedOpen: () => boolean;
+  /** The day the last local backup goes, asked again before the backup push; null when none is left or it cannot be read. */
+  readonly lastGoesAt: () => Date | null;
+  readonly now?: (() => Date) | undefined;
+}
+
+export interface ErasureNotifier {
+  /** An erasure just ended failed and keeps its mark. */
+  failed(): void;
+  /** The hourly backup check found the last local backup going on `goesAt` while an erasure holds the fresh one back. */
+  lastBackupGoes(goesAt: Date): void;
+}
+
+export function createErasureNotifier(deps: ErasureNotifierDeps): ErasureNotifier {
+  const now = deps.now ?? (() => new Date());
+  // The days a backup push went out for, so the hourly check sends it once per day the backup goes.
+  const sent = new Set<string>();
+  const notify = (msg: OwnerNotice): void => {
+    try {
+      void deps.router.notify(msg).catch(() => {
+        // The router reports a failed channel itself; nothing here can do more.
+      });
+    } catch { /* a push must not end the caller's work */ }
+  };
+  const language = (): NoticeLanguage => noticeLanguage(deps.language?.(), deps.provisioned());
+  return {
+    failed(): void {
+      notify(erasureFailedNotice(language()));
+    },
+    lastBackupGoes(goesAt: Date): void {
+      try {
+        if (!deps.provisioned()) return;
+        if (sent.has(goesAt.toISOString().slice(0, 10))) return;
+        // Asked again as it goes out: an erasure started again since, or a backup gone, says nothing.
+        if (!deps.failedOpen()) return;
+        const still = deps.lastGoesAt();
+        if (still === null || still.getTime() <= now().getTime()) return;
+        sent.add(goesAt.toISOString().slice(0, 10));
+        sent.add(still.toISOString().slice(0, 10));
+        notify(lastBackupNotice(language(), still));
+      } catch { /* a push must not end the backup check */ }
+    },
+  };
+}

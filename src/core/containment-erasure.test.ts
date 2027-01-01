@@ -763,12 +763,11 @@ describe('the erasure view\'s word on the last local backup', () => {
   const now = new Date('2026-01-26T00:00:00Z');
   const goes = new Date('2026-01-30T23:00:00Z');
 
-  it('is not there while the retry cannot be reached from the app, which is so today, and the backups are not read for it', async () => {
+  it('is there now that the owner reaches the retry in the chat, and would not be without that way, the backups unread', async () => {
     const { ERASURE_RETRY_REACHABLE, lastBackupNotice } = await import('./containment-erasure.js');
-    expect(ERASURE_RETRY_REACHABLE).toBe(false);
-    expect(lastBackupNotice(failed, () => { throw new Error('read'); }, true, now)).toBeNull();
-    // The control: once reachable, the same erasure carries it.
-    expect(lastBackupNotice(failed, () => goes, true, now, true)).not.toBeNull();
+    expect(ERASURE_RETRY_REACHABLE).toBe(true);
+    expect(lastBackupNotice(failed, () => goes, true, now)).not.toBeNull();
+    expect(lastBackupNotice(failed, () => { throw new Error('read'); }, true, now, false)).toBeNull();
   });
 
   it('names the day and the way out for a failed erasure on a provisioned instance, and nothing that names the store', async () => {
@@ -902,5 +901,128 @@ describe('api_setup delete of a store connection', () => {
     expect(out).not.toMatch(/^Error|erasure/);
     expect(store.get('crm')).toBeUndefined();
     expect(rows()).toEqual([]);
+  });
+});
+
+describe('the refusals while an erasure that failed keeps its mark', () => {
+  const failedMark = async (): Promise<string> => {
+    const e = erasureWith();
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    await e.runOnce(begun.id);
+    engine.getDb().prepare("UPDATE containment_erasures SET state = 'failed', failed_step = 'sinks' WHERE id = ?").run(begun.id);
+    return begun.id;
+  };
+
+  it('name the chat as the way on, the same on every instance, and drop the way to lynox support', async () => {
+    const { storeErasureBackupRefusal, storeErasureImportRefusal, storeErasureRestoreRefusal } = await import('./containment-erasure.js');
+    for (const provisioned of [true, false]) {
+      expect(storeErasureBackupRefusal(provisioned, true)).toBe("A store connection's erasure on this instance failed and has stopped, and a backup would carry that data on. No backup was made. Ask lynox in the chat to start it again. Once the erasure is through, lynox makes backups again.");
+      expect(storeErasureImportRefusal(provisioned, true)).toBe("A store connection's erasure on this instance failed and has stopped, and an import would replace that erasure's record. Nothing was imported or changed. Ask lynox in the chat to start it again. Once the erasure is through, import again.");
+      expect(storeErasureRestoreRefusal(provisioned, true)).toBe("A store connection's erasure on this instance failed and has stopped, and a restore would replace that erasure's record. Nothing was restored or changed. Ask lynox in the chat to start it again. Once the erasure is through, restore again.");
+    }
+    // An erasure still under way keeps the text it had.
+    expect(storeErasureBackupRefusal(false)).toBe('lynox is erasing the data of a store connection on this instance, and a backup would carry that data on past the erasure. No backup was made. lynox makes backups again once the erasure has finished.');
+  });
+
+  it('are read from the file: a running mark, a failed one, a released one, a file without the table and none', async () => {
+    const { erasureFailedInFile } = await import('./containment-erasure.js');
+    const path = join(dir, 'engine.db');
+    expect(erasureFailedInFile(path)).toBe(false);
+    const e = erasureWith();
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error('fixture');
+    await e.runOnce(begun.id);
+    expect(erasureFailedInFile(path), 'a mark under way').toBe(false);
+    engine.getDb().prepare("UPDATE containment_erasures SET state = 'failed', failed_step = 'sinks' WHERE id = ?").run(begun.id);
+    expect(erasureFailedInFile(path)).toBe(true);
+    engine.getDb().prepare("UPDATE containment_erasures SET released_at = 'x' WHERE id = ?").run(begun.id);
+    expect(erasureFailedInFile(path), 'a released one holds nothing').toBe(false);
+    const bare = join(dir, 'bare.db');
+    new Database(bare).close();
+    expect(erasureFailedInFile(bare)).toBe(false);
+    expect(erasureFailedInFile(join(dir, 'missing.db'))).toBe(false);
+  });
+
+  it('a backup and a restore each answer with the failed text (the migration import: migration-exact-marker.test.ts)', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const { storeErasureBackupRefusal, storeErasureRestoreRefusal } = await import('./containment-erasure.js');
+    await failedMark();
+    const backups = new BackupManager(dir, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null);
+    expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open', error: storeErasureBackupRefusal(undefined, true) });
+    expect(await backups.restoreBackup(join(dir, 'no-backup'))).toMatchObject({ success: false, code: 'store_erasure_open', error: storeErasureRestoreRefusal(undefined, true) });
+  });
+});
+
+describe('api_setup retry_erasure', () => {
+  const retry = async (over: { principal?: unknown; id?: unknown } = {}): Promise<string> => {
+    const { apiSetupTool } = await import('../tools/builtin/api-setup.js');
+    return await apiSetupTool.handler({ action: 'retry_erasure', id: 'id' in over ? over.id : X } as never, {
+      principal: over.principal ?? { kind: 'owner' },
+      sessionCounters: { httpRequests: 0 },
+      secretStore: { resolve: (n: string) => vault.get(n) ?? null },
+      getAvailableTools: () => [{ definition: { name: 'api_setup' } }],
+      toolContext: { apiStore: store, containment, containmentErasure: erasureWith(), secretReleases: null, mandateEnds: null, userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
+    } as never) as string;
+  };
+  const begun = async (): Promise<string> => {
+    const e = erasureWith();
+    const b = e.begin(X);
+    if (b.kind !== 'started') throw new Error(`fixture: begin answered ${b.kind}`);
+    await e.runOnce(b.id);
+    return b.id;
+  };
+  const state = (id: string): unknown => (engine.getDb().prepare('SELECT state FROM containment_erasures WHERE id = ?').get(id) as { state: string }).state;
+
+  it('the owner starts a failed erasure again, and it runs on', async () => {
+    const id = await begun();
+    engine.getDb().prepare("UPDATE containment_erasures SET state = 'failed', failed_step = 'sinks' WHERE id = ?").run(id);
+    const out = await retry();
+    expect(out).toBe(`Started the erasure of store connection "${X}" again: it goes on from where it stopped, and the connection goes once that is done. Tell the user the erasure has started again.`);
+    expect(state(id)).toBe('running');
+    await erasureWith().runOnce(id);
+  });
+
+  it('a person with access is refused with the owner-only text, and the failed erasure stays as it was', async () => {
+    const id = await begun();
+    engine.getDb().prepare("UPDATE containment_erasures SET state = 'failed', failed_step = 'sinks' WHERE id = ?").run(id);
+    const out = await retry({ principal: { kind: 'mandate', mandateId: 'm-1', tag: 'mandate:someone@example.invalid' } });
+    expect(out).toBe("Error: Only the owner can start a store connection's erasure again. Nothing was changed.");
+    expect(state(id)).toBe('failed');
+  });
+
+  it('an erasure still under way, none at all, an unreadable record and a bad id are each answered, and nothing starts', async () => {
+    const { storeUnreadableText } = await import('./containment-erasure.js');
+    expect(await retry({ id: 'nothing-here' })).toBe('Error: no erasure of store connection "nothing-here" is open. Nothing was started.');
+    expect(await retry({ id: 'Bad Id' })).toMatch(/^Error: retry_erasure needs `id`/);
+    expect(await retry({ id: undefined })).toMatch(/^Error: retry_erasure needs `id`/);
+    const id = await begun();
+    expect(await retry()).toBe(`Error: the erasure of store connection "${X}" is still under way; only one that failed can be started again. Nothing was changed.`);
+    expect(state(id)).toBe('running');
+    engine.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, deadline) VALUES ('u-1', 'api', 'shop-unread', 'owner_remove', 'marked', 0, 'failed', 'profile_unreadable', '2026-01-01', '2026-01-01', 'later')").run();
+    expect(await retry({ id: 'shop-unread' })).toBe(`Error: ${storeUnreadableText()}`);
+  });
+
+  it('a second delete of a store connection whose erasure failed points to the retry instead of calling it under way', async () => {
+    const { apiSetupTool } = await import('../tools/builtin/api-setup.js');
+    const id = await begun();
+    engine.getDb().prepare("UPDATE containment_erasures SET state = 'failed', failed_step = 'sinks' WHERE id = ?").run(id);
+    const out = await apiSetupTool.handler({ action: 'delete', id: X } as never, {
+      principal: { kind: 'owner' },
+      sessionCounters: { httpRequests: 0 },
+      secretStore: { resolve: (n: string) => vault.get(n) ?? null },
+      promptUser: () => Promise.resolve('allow'),
+      getAvailableTools: () => [{ definition: { name: 'api_setup' } }],
+      toolContext: { apiStore: store, containment, containmentErasure: erasureWith(), secretReleases: null, mandateEnds: null, userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
+    } as never) as string;
+    expect(out).toBe(`The erasure of store connection "${X}" failed and has stopped (erasure ${id}). Nothing new was started. To start it again, call api_setup with action "retry_erasure" and this id.`);
+  });
+
+  it('cannot be undone, and is named in the tool\'s own description and action list', async () => {
+    const { apiSetupTool } = await import('../tools/builtin/api-setup.js');
+    const entry = apiSetupTool as unknown as { undo: (i: unknown) => unknown; definition: { description: string; input_schema: { properties: { action: { enum: string[] } } } } };
+    expect(entry.undo({ action: 'retry_erasure' })).toBe('none');
+    expect(entry.definition.input_schema.properties.action.enum).toContain('retry_erasure');
+    expect(entry.definition.description).toContain('- retry_erasure: pass `id` of a store connection whose erasure failed, to start it again.');
   });
 });

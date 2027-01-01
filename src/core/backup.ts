@@ -19,7 +19,7 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
-import { erasureOpenInFile, erasureStampInFile, storeErasureBackupRefusal, storeErasureRestoreRefusal } from './containment-erasure.js';
+import { erasureFailedInFile, erasureOpenInFile, erasureStampInFile, storeErasureBackupRefusal, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { stampedLeftOutOf, stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
@@ -985,7 +985,8 @@ function erasureRefused(lynoxDir: string, start: number): BackupResult {
     manifest: { version: 'unknown', created_at: '', lynox_dir: lynoxDir, encrypted: false, files: [], checksum: '' },
     duration_ms: Date.now() - start,
     code: 'store_erasure_open',
-    error: storeErasureBackupRefusal(),
+    // An erasure that failed waits for the owner to start it again, not for time to pass.
+    error: storeErasureBackupRefusal(undefined, erasureFailedInFile(join(lynoxDir, 'engine.db'))),
   };
 }
 
@@ -1556,7 +1557,7 @@ export class BackupManager {
     // A restore replaces engine.db, and with it the mark that fences a store connection being
     // erased: the connection could be contained again and the erasure's record would be lost.
     if (erasureOpenInFile(join(this.lynoxDir, 'engine.db'))) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'store_erasure_open', error: storeErasureRestoreRefusal() };
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'store_erasure_open', error: storeErasureRestoreRefusal(undefined, erasureFailedInFile(join(this.lynoxDir, 'engine.db'))) };
     }
 
     // Only a backup the list shows: a folder in the backup folder, under the name it stands there by.

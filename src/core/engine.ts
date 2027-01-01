@@ -32,6 +32,7 @@ import { EngineDb } from './engine-db.js';
 import { ApprovalStore, approvalQueueEnabled } from './approval-store.js';
 import { ApprovalExecutor, type TickResult } from './approval-executor.js';
 import { createApprovalNotifier } from './approval-notice.js';
+import { createErasureNotifier, type ErasureNotifier } from './erasure-notice.js';
 import { ExactClearance, controlPlaneFromEnv } from './exact-clearance.js';
 import { Containment, restoreUnknownHosts } from './containment.js';
 import { ContainmentErasure, sweepFlatFiles } from './containment-erasure.js';
@@ -641,6 +642,8 @@ export class Engine {
   private _backupAgeTimer: ReturnType<typeof setInterval> | null = null;
   private _backupAgeFirst: ReturnType<typeof setTimeout> | null = null;
   private _backupAge: BackupAgeSweepState | null = null;
+  /** The owner's pushes about a store connection's erasure that failed; built at first use. */
+  private _erasureNotifierOnce: ErasureNotifier | null = null;
   /** The last actor-trail sweep, for the health word; null before the first. */
   private _auditSweep: AuditSweepRecord | null = null;
   private _runRegistry: import('./run-registry.js').RunRegistry | null = null;
@@ -1626,6 +1629,8 @@ export class Engine {
         } : null),
         historyDb: () => this.runHistory?.getDb() ?? null,
         sinks: () => this.getContainedSinks(),
+        // The owner hears of an erasure that failed without opening anything.
+        onFailed: () => this._erasureNotifier().failed(),
       });
       if (exactHeldAtBoot(isExactHeld(marker), exactMirror)) refuseDebug();
     } else {
@@ -4436,8 +4441,19 @@ export class Engine {
 
   private async _sweepBackupAge(): Promise<void> {
     if (this._backupManager === null || this._backupAge === null) return;
-    const outcome = await sweepBackupAge(this._backupManager, getLynoxDir(), (line) => process.stderr.write(line));
+    const outcome = await sweepBackupAge(this._backupManager, getLynoxDir(), (line) => process.stderr.write(line), (goesAt) => this._erasureNotifier().lastBackupGoes(goesAt));
     this._backupAge = afterBackupAgeSweep(this._backupAge, outcome, performance.now());
+  }
+
+  private _erasureNotifier(): ErasureNotifier {
+    this._erasureNotifierOnce ??= createErasureNotifier({
+      router: this._notificationRouter,
+      language: () => this.config.language,
+      provisioned: () => isProvisionedInstance(),
+      failedOpen: () => this._toolContext.containmentErasure?.failedOpen() ?? false,
+      lastGoesAt: () => { try { return this._backupManager?.lastGoesAt() ?? null; } catch { return null; } },
+    });
+    return this._erasureNotifierOnce;
   }
 
   /** The health body's `engine.backup_retention` word; undefined where the hosting sets no age limit. */

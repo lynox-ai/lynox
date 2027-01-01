@@ -134,6 +134,19 @@ describe('migration import — the exact marker', { timeout: 30_000 }, () => {
     expect(readFileSync(join(dst, 'engine.db')).equals(before)).toBe(true);
   });
 
+  it('is refused with the text that names the chat while the open erasure ended failed', () => {
+    const src = tmp(); const dst = tmp();
+    seed(src); seed(dst);
+    const raw = new Database(join(dst, 'engine.db'));
+    raw.prepare(
+      "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, deadline) VALUES ('e-1', 'api', 'shop-acme', 'owner_remove', 'enumerated', 2, 'failed', 'sinks', 'now', 'later')",
+    ).run();
+    raw.close();
+    const before = readFileSync(join(dst, 'engine.db'));
+    expect(() => importInto(src, dst)).toThrow("A store connection's erasure on this instance failed and has stopped, and an import would replace that erasure's record. Nothing was imported or changed. Ask lynox in the chat to start it again. Once the erasure is through, import again.");
+    expect(readFileSync(join(dst, 'engine.db')).equals(before)).toBe(true);
+  });
+
   it('the control: a released erasure does not stop the import', () => {
     const src = tmp(); const dst = tmp();
     seed(src); seed(dst);

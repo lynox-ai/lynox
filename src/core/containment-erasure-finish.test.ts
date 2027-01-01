@@ -108,10 +108,10 @@ function registry(extra: readonly ContainedSink[] = []): ContainedSinkRegistry {
   return r;
 }
 
-function erasureWith(reg: ContainedSinkRegistry = registry(), apiStore: () => ErasureApiStore | null = () => store): ContainmentErasure {
+function erasureWith(reg: ContainedSinkRegistry = registry(), apiStore: () => ErasureApiStore | null = () => store, onFailed?: (id: string) => void): ContainmentErasure {
   return new ContainmentErasure({
     db: engine.getDb(), mirror, apiStore, containment: () => containment, secretStore: () => secrets(),
-    runs: () => null, waitBoundMs: 30, historyDb: () => history.getDb(), sinks: () => reg,
+    runs: () => null, waitBoundMs: 30, historyDb: () => history.getDb(), sinks: () => reg, onFailed,
   });
 }
 
@@ -255,6 +255,54 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(store.storedProfile(X)).toBeDefined();
     expect(vault.get(xAccess)).toBe(X_TOKEN);
     expect(openMarks()).toBe(1);
+  });
+
+  it('tells the owner once when a run ends failed, again when a retry ends failed, and not while it runs on', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    const refusing = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === 'deleteRefusal') return () => 'held by an unreadable entry';
+        const v: unknown = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const told: string[] = [];
+    // begin asks the store before the mark; the run asks the refusing one at step (5).
+    let asked: ErasureApiStore = store;
+    const e = erasureWith(registry(), () => asked, (id) => told.push(id));
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    asked = refusing;
+    await e.runOnce(begun.id);
+    expect(row(begun.id)).toMatchObject({ state: 'failed', failed_step: 'profile' });
+    expect(told).toEqual([begun.id]);
+    expect(e.failedOpen()).toBe(true);
+    expect(e.failedFor(X)).toBe(true);
+    expect(e.retryFor(X)).toBe('started');
+    await e.runOnce(begun.id);
+    expect(told).toEqual([begun.id, begun.id]);
+    // A listener that throws leaves the row as the run wrote it.
+    const throwing = erasureWith(registry(), () => refusing, () => { throw new Error('push'); });
+    expect(throwing.retryFor(X)).toBe('started');
+    await throwing.runOnce(begun.id);
+    expect(row(begun.id)).toMatchObject({ state: 'failed', failed_step: 'profile' });
+  });
+
+  it('tells the owner when the last counted attempt ends a run failed', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    const told: string[] = [];
+    let asked: ErasureApiStore | null = store;
+    const e = erasureWith(registry(), () => asked, (id) => told.push(id));
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    // Without a profile store step (5) stops short; one attempt before the bound, the next one ends it.
+    asked = null;
+    await e.runOnce(begun.id);
+    engine.getDb().prepare("UPDATE containment_erasures SET attempts = ?, state = 'running', failed_step = NULL WHERE id = ?").run(E6_MAX_ATTEMPTS - 1, begun.id);
+    told.length = 0;
+    await e.runOnce(begun.id);
+    expect(row(begun.id)).toMatchObject({ state: 'failed', attempts: E6_MAX_ATTEMPTS });
+    expect(told).toEqual([begun.id]);
   });
 
   for (const [label, reshape] of [
