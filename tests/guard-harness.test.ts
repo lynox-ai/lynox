@@ -334,6 +334,16 @@ const GATES: Readonly<Record<string, GateEntry>> = {
     expectStrippedExit: 2,
     expectStrippedStderr: /usage: corpus-structure-guard\.mjs/,
   },
+  // The pre-push form of the run-group starter guard, whose CI twin is a step in the required
+  // public-repo-guard job. Same shape as the hook above: each pushed range goes to the script as
+  // arguments, and the probe gives half a range, refused before git is asked.
+  'run-group-starter-guard-commits': {
+    kind: 'exempt',
+    reason:
+      'the hook hands each pushed range to the script as arguments and enumerates no tree; the script refuses a call without both refs. An unresolvable range and one that changes nothing exit 2 instead of reporting clean (tests/run-group-starter-guard.test.ts); the hook passes a range that changes nothing in sum by with a line, and is covered in tests/pre-push-scripts.test.ts',
+    expectStrippedExit: 2,
+    expectStrippedStderr: /usage: run-group-starter-guard\.mjs/,
+  },
   // Same correction as security-scan above. The probe invokes this script with NO
   // arguments, so what it proved was the `usage` path — and the old reason
   // described only the `strip` verb, which takes a file. The `check` verb takes a
@@ -481,6 +491,7 @@ const EXEMPT_COMMAND: Readonly<Record<string, { cmd: string; args: string[] }>> 
   'symlink-guard': { cmd: 'node', args: [join(repoRoot, 'scripts/symlink-guard.mjs')] },
   'corpus-structure-guard': { cmd: 'node', args: [join(repoRoot, 'scripts/corpus-structure-guard.mjs'), '--staged'] },
   'corpus-structure-guard-commits': { cmd: 'node', args: [join(repoRoot, 'scripts/corpus-structure-guard.mjs'), 'HEAD'] },
+  'run-group-starter-guard-commits': { cmd: 'node', args: [join(repoRoot, 'scripts/run-group-starter-guard.mjs'), 'HEAD'] },
   'pattern-scan': { cmd: 'bash', args: [join(repoRoot, 'scripts/secret-pattern-scan.sh')] },
   'disclosure-vocabulary': { cmd: 'node', args: [join(repoRoot, 'scripts/disclosure-vocabulary-scan.mjs')] },
   'hex-guard': { cmd: 'bash', args: [join(repoRoot, 'packages/web-ui/scripts/hex-guard.sh')] },

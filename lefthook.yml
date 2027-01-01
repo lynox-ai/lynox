@@ -110,6 +110,16 @@ pre-push:
       # a push made while a rebase is paused publishes like any other.
       runner: bash
       use_stdin: true
+    "run-group-starter-guard-commits.sh":
+      # The lines this push adds to the engine's source, read for a starter that says nothing about
+      # the run group (scripts/run-group-starter-guard.mjs). Its CI twin is a step in the required
+      # public-repo-guard job; before this hook a missing marker was only found there, after the
+      # push. A range that changes nothing in sum is passed by with a line. Ranges from
+      # pushed-ranges.sh; exit 2 when it could not check. The invocation lives in
+      # .lefthook/pre-push/run-group-starter-guard-commits.sh. No `skip` for merge or rebase, for
+      # the same reason as the hook above.
+      runner: bash
+      use_stdin: true
   commands:
     security-scan:
       run: sh scripts/security-scan.sh
