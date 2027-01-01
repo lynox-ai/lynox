@@ -1507,7 +1507,7 @@ describe('spawn_agent tool', () => {
    * `spawn_child_done` is what lets the chat show it as refused instead of done.
    */
   describe('refused child', () => {
-    const runChild = async (results: Array<{ contained?: 'contained_call' }>) => {
+    const runChild = async (results: Array<{ contained?: 'contained_call'; wayOut?: false }>) => {
       const { Agent: MockAgent } = await import('../../core/agent.js');
       mockSend.mockImplementationOnce(async () => {
         const config = vi.mocked(MockAgent).mock.calls.at(-1)![0] as { onStream: StreamHandler };
@@ -1526,6 +1526,11 @@ describe('spawn_agent tool', () => {
 
     it('marks a child whose every tool call was refused as refused', async () => {
       const done = await runChild([{ contained: 'contained_call' }, { contained: 'contained_call' }]);
+      expect(done).toMatchObject({ ok: true, refused: true });
+    });
+
+    it('marks a child refused whose calls were refused with no way out', async () => {
+      const done = await runChild([{ contained: 'contained_call', wayOut: false }]);
       expect(done).toMatchObject({ ok: true, refused: true });
     });
 

@@ -10,10 +10,10 @@
  * is stored only once the chat reads as contained for exactly this connection, so the erasure of
  * the connection, which looks for the cards of its contained chats, finds it.
  *
- * Once per chat while the contained-tools switch is off: after the read the chat is contained, and
- * the dispatch refuses a second call there (`containedCallRefusal`); the handler refuses it as
- * well, with the same text. With the switch on, a chat contained for exactly this one connection
- * may propose again, once the owner has decided on its open card, up to
+ * Only with the contained-tools switch on: after the read the chat is contained, and only with the
+ * switch does such a chat send an approved list on (`keyword_lookup`). Off, nothing is read and no
+ * card is made, since its list could lead nowhere. On, a chat contained for exactly this one
+ * connection may propose again, once the owner has decided on its open card, up to
  * {@link KEYWORD_CARDS_PER_CHAT_MAX} cards; a chat contained for any other connection is refused.
  */
 import type { IAgent, ToolEntry } from '../../types/index.js';
@@ -21,7 +21,7 @@ import type { ApiProfile } from '../../core/api-store.js';
 import { presetStoreHost } from '../../core/oauth-presets.js';
 import { joinCallSignal } from '../../core/call-connection.js';
 import {
-  chatIsContained, containedStoreToolsOpen, containerThreadOf, KEYWORD_LIST_CONTAINED_REFUSAL, type STAMP_HOST_UNKNOWN,
+  chatIsContained, containedStoreToolsOpen, containerThreadOf, keywordListSwitchOffRefusal, type STAMP_HOST_UNKNOWN,
   type Stamp, type StoreConnection,
 } from '../../core/containment.js';
 import { CATALOG_TERMS_MAX, type CatalogMatch, type CatalogMatchResult, type CatalogScopesBeyond } from '../../core/shop-catalog-terms.js';
@@ -178,7 +178,10 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     },
   },
   handler: async (input: KeywordCardProposeInput, agent: IAgent): Promise<string> => {
-    // First: on an instance that keeps no store data, nothing is read and the chat stays clean.
+    // First: without the contained-tools switch an approved list could not be sent, so none is
+    // proposed and nothing is read.
+    if (!containedStoreToolsOpen()) return keywordListSwitchOffRefusal();
+    // Then: on an instance that keeps no store data, nothing is read and the chat stays clean.
     if (agent.toolContext.shellIsolation.kind !== 'sidecar') return KEYWORD_CARD_NO_ISOLATION;
     const terms: unknown = input.terms;
     const refused = termsRefusal(terms);
@@ -193,10 +196,6 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     if (cards === null || containment === null || threadStore === null) return `Not run: keyword cards are not available on this instance. ${NOTHING_STORED}`;
     const threadId = containerThreadOf(agent);
     if (threadId === undefined || threadId === '') return `Not run: a search term list is made for a chat, and this run has none. Make the request from a chat. ${NOTHING_STORED}`;
-    // Off, the dispatch refuses this call in a contained chat already; asked here again from the
-    // record. On, a contained chat is asked below, once the connection is known.
-    const open = containedStoreToolsOpen();
-    if (!open && chatIsContained(agent)) return KEYWORD_LIST_CONTAINED_REFUSAL;
 
     const profileId = typeof input.profile_id === 'string' ? input.profile_id : '';
     const profile = toolContext.apiStore?.get(profileId);
@@ -207,14 +206,12 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     const connection: StoreConnection = { kind: 'api', connectionId: profile.id, host: storeHost };
     const owner = isOwnerPrincipal(agent.principal);
     if (containment.erasing(connection)) return erasingRefusal(owner, 'before');
-    if (open) {
-      // A contained chat proposes again only for the one connection it is contained for: anything
-      // else would mix a second store into it. Asked again from the record after the read.
-      if (chatIsContained(agent) && !readsOnly(containment, threadId, connection)) return KEYWORD_LIST_OTHER_STORE_REFUSAL;
-      // Asked before the read so a chat without a place reads nothing; asked again before the insert.
-      const noPlace = noPlaceRefusal(cards, threadId);
-      if (noPlace !== null) return noPlace;
-    }
+    // A contained chat proposes again only for the one connection it is contained for: anything
+    // else would mix a second store into it. Asked again from the record after the read.
+    if (chatIsContained(agent) && !readsOnly(containment, threadId, connection)) return KEYWORD_LIST_OTHER_STORE_REFUSAL;
+    // Asked before the read so a chat without a place reads nothing; asked again before the insert.
+    const noPlaceBefore = noPlaceRefusal(cards, threadId);
+    if (noPlaceBefore !== null) return noPlaceBefore;
 
     // The chat is clean here, or with the switch on contained for exactly this connection, so the
     // matcher reads exactly this connection; the read itself contains the chat for it.
@@ -240,12 +237,10 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     // finds the chat marked deleted here and is not stored.
     if (containment.erasing(connection)) return erasingRefusal(owner, 'after');
     if (threadStore.isDeleted(threadId)) return KEYWORD_CARD_CHAT_DELETED;
-    // Off, one card per chat; on, one open card and at most the limit. Also for two calls of one
-    // turn that both read the catalog before either stored.
-    if (open) {
-      const noPlace = noPlaceRefusal(cards, threadId);
-      if (noPlace !== null) return noPlace;
-    } else if (cards.countForThread(threadId) > 0) return KEYWORD_LIST_CONTAINED_REFUSAL;
+    // One open card and at most the limit, also for two calls of one turn that both read the
+    // catalog before either stored.
+    const noPlace = noPlaceRefusal(cards, threadId);
+    if (noPlace !== null) return noPlace;
     let stored: ReturnType<KeywordCardStore['propose']>;
     try {
       stored = cards.propose(threadId, stamp, outcome.match);

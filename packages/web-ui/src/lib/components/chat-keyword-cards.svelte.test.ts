@@ -37,7 +37,7 @@ const TEXTS = {
 		moreLabel: 'Ganzen Begriff zeigen',
 		lessLabel: 'Weniger zeigen',
 		less: 'Weniger zeigen ↑',
-		decided: 'Freigegeben: 1 von 2 vorgeschlagenen Begriffen. Nur sie gehen an dein DataForSEO-Konto.',
+		decided: 'Freigegeben: 1 von 2 vorgeschlagenen Begriffen. Nur sie gehen an dein DataForSEO-Konto. Bitte lynox in diesem Chat, sie nachzuschlagen.',
 	},
 	en: {
 		title: 'Send search terms to DataForSEO',
@@ -53,7 +53,7 @@ const TEXTS = {
 		moreLabel: 'Show whole term',
 		lessLabel: 'Show less',
 		less: 'Show less ↑',
-		decided: 'Approved: 1 of 2 suggested terms. Only these go to your DataForSEO account.',
+		decided: 'Approved: 1 of 2 suggested terms. Only these go to your DataForSEO account. Ask lynox in this chat to look them up.',
 	},
 } as const;
 
@@ -1211,5 +1211,49 @@ describe('own terms typed on a search term list', () => {
 		cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'], decidedAt: '2026-12-16T09:00:00Z' })];
 		await render();
 		expect(q('[data-keyword-card-typed]')).toBeNull();
+	});
+});
+
+describe('after a run of this chat', () => {
+	const listReads = (): number => calls.filter((c) => c.method === 'GET' && /\/threads\/[^/]+\/keyword-cards$/.test(c.url)).length;
+
+	it('shows a list the run sent as sent and a list it proposed, without a reload, and reads nothing while the run goes on', async () => {
+		cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'], decidedAt: '2026-12-16T09:00:00Z' })];
+		const props = $state({ threadId: 'shop-chat', streaming: true });
+		const { default: ChatKeywordCards } = await import('./ChatKeywordCards.svelte');
+		setLocale('en');
+		component = mount(ChatKeywordCards, { target, props });
+		await settle();
+		expect(q('[data-keyword-card="k1"]')!.getAttribute('data-keyword-card-state')).toBe('decided');
+		const before = listReads();
+		// The run sends k1 and proposes k2 on the server.
+		cards = [
+			makeCard({ state: 'consumed', version: 3, decided: ['lampe rot'], decidedAt: '2026-12-16T09:00:00Z', consumedAt: '2026-12-16T09:05:00Z' }),
+			makeCard({ id: 'k2' }),
+		];
+		props.streaming = true;
+		await settle();
+		expect(listReads()).toBe(before);
+		props.streaming = false;
+		await settle();
+		expect(listReads()).toBe(before + 1);
+		expect(q('[data-keyword-card="k1"]')!.getAttribute('data-keyword-card-state')).toBe('consumed');
+		expect(text('[data-keyword-card="k1"] [data-keyword-card-sent-count]')).toBe('Sent: 1 of 2 suggested terms, to your DataForSEO account.');
+		expect(q('[data-keyword-card="k2"]')!.getAttribute('data-keyword-card-state')).toBe('proposed');
+	});
+
+	it('reads the lists once on mount when no run goes on, and again only after a run that starts and ends', async () => {
+		const props = $state({ threadId: 'shop-chat', streaming: false });
+		const { default: ChatKeywordCards } = await import('./ChatKeywordCards.svelte');
+		component = mount(ChatKeywordCards, { target, props });
+		await settle();
+		const first = listReads();
+		expect(first).toBe(1);
+		props.streaming = true;
+		await settle();
+		expect(listReads()).toBe(first);
+		props.streaming = false;
+		await settle();
+		expect(listReads()).toBe(first + 1);
 	});
 });

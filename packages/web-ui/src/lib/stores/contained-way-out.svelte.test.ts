@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // run, and on no later one.
 
 type Store = typeof import('./chat.svelte.js');
+import { refusalOffersNewChat } from './contained-way-out.js';
 
 vi.mock('./toast.svelte.js', () => ({ addToast: () => 1 }));
 vi.mock('./threads.svelte.js', () => ({ loadThreads: async () => {}, getRunStatus: () => undefined }));
@@ -138,6 +139,21 @@ describe('the run that makes a chat read-only', () => {
 		await settle();
 		const reply = store.getMessages().find((m) => m.role === 'assistant' && m.toolCalls?.length);
 		expect(reply?.toolCalls?.[0]?.contained).toBe('contained_write');
+		expect(refusalOffersNewChat(reply!.toolCalls![0]!)).toBe(true);
+	});
+
+	it('keeps the reason of a refusal streamed with no way out, and offers no new chat under it', async () => {
+		containedAfterRun = true;
+		runEvents = [
+			['tool_call', { name: 'keyword_card_propose', input: { profile_id: 'shop', terms: ['kerze'] } }],
+			['tool_result', { name: 'keyword_card_propose', result: 'Not run: …', isError: true, contained: 'contained_call', wayOut: false }],
+		];
+		await store.sendMessage('Mach mir eine Suchbegriffliste', undefined, undefined, { typed: true });
+		await settle();
+		const reply = store.getMessages().find((m) => m.role === 'assistant' && m.toolCalls?.length);
+		expect(reply?.toolCalls?.[0]?.contained).toBe('contained_call');
+		expect(reply?.toolCalls?.[0]?.wayOut).toBe(false);
+		expect(refusalOffersNewChat(reply!.toolCalls![0]!)).toBe(false);
 	});
 });
 

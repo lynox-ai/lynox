@@ -12,7 +12,7 @@ import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
 import {
-  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_KEYWORD_TOOLS, CONTAINED_READ_REFUSAL, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedStoreToolsOpen, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
+  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_KEYWORD_TOOLS, CONTAINED_READ_REFUSAL, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, keywordListSwitchOffRefusal, containedStoreToolsOpen, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
 } from './containment.js';
 import { createToolContext } from './tool-context.js';
 import { CONTAINED_ORIGIN_CONTEXT, containedOriginContext, resolveChatContext, type ContainedWayOutState } from './chat-context.js';
@@ -100,12 +100,13 @@ describe('the calls a contained chat may make', () => {
       }
     });
 
-    it('are refused while the switch is unset or off, the proposal with its own new-chat text', () => {
+    it('are refused while the switch is unset or off, the proposal with the text that no list can be made here', () => {
       for (const value of [undefined, '0', 'false', 'yes', '']) {
         if (value === undefined) delete process.env[FLAG]; else process.env[FLAG] = value;
         for (const name of KEYWORD_TOOLS) {
-          const text = name === 'keyword_card_propose' ? KEYWORD_LIST_CONTAINED_REFUSAL : CONTAINED_CALL_REFUSAL;
-          expect(containedCallRefusal(name, { card_id: 'c1' }), `${name} ${String(value)}`).toEqual({ reason: 'contained_call', text });
+          const text = name === 'keyword_card_propose' ? keywordListSwitchOffRefusal() : CONTAINED_CALL_REFUSAL;
+          const wayOut = name === 'keyword_card_propose' ? { noWayOut: true } : {};
+          expect(containedCallRefusal(name, { card_id: 'c1' }), `${name} ${String(value)}`).toEqual({ reason: 'contained_call', text, ...wayOut });
           expect(containedCallAllowed(name, {}), `${name} ${String(value)}`).toBe(false);
         }
       }

@@ -6410,7 +6410,7 @@ export class Agent implements IAgent {
   /** The answer to a call a contained chat may not make, streamed with its reason so the chat's view can offer the way out under it. */
   private async _refuseContained(tc: BetaToolUseBlock, refusal: ContainedRefusal): Promise<BetaToolResultBlockParam> {
     if (this.onStream) {
-      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: refusal.reason });
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: refusal.reason, ...(refusal.noWayOut === true ? { wayOut: false as const } : {}) });
     }
     return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(refusal.text), is_error: true };
   }

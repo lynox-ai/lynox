@@ -38,7 +38,7 @@ import { PromptStore } from '../../core/prompt-store.js';
 import { ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedTxSink } from '../../core/contained-sinks.js';
 import { eraseThreads, registerThreadContentSinks, threadErasureIds, type SinkCoverage, type ThreadErasureResult } from '../../core/thread-erasure.js';
 import {
-  Containment, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal, threadIsContained,
+  Containment, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, KEYWORD_LIST_SWITCH_OFF_REFUSAL, KEYWORD_LIST_SWITCH_OFF_REFUSAL_MANAGED, containedCallRefusal, threadIsContained,
 } from '../../core/containment.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
@@ -60,6 +60,8 @@ const ENV = {
   LYNOX_MANAGED_CONTROL_PLANE_URL: 'https://cp.example.invalid',
   LYNOX_MANAGED_INSTANCE_ID: 'inst-1',
   LYNOX_HTTP_SECRET: 's',
+  // A list is proposed only with the contained-tools switch on; the off case has its own block.
+  LYNOX_FEATURE_CONTAINED_TOOLS: '1',
 };
 
 function shopProfile(): ApiProfile {
@@ -199,16 +201,14 @@ describe('keyword_card_propose in a chat that has not read the store', () => {
 });
 
 describe('a second call in the same chat', () => {
-  it('is refused at the dispatch gate and in the handler with the text that says to start a new chat, and stores no second card', async () => {
+  it('while the first card is open, is refused in the handler without a read, and stores no second card', async () => {
     await propose(chat('chat-1'));
     expect(cards.listForThread('chat-1')).toHaveLength(1);
-    // The gate the dispatch asks (`containedCallRefusal`): the same reason as every call off the list.
-    const gate = containedCallRefusal('keyword_card_propose', { profile_id: 'shop-acme', terms: ['kerze'] });
-    expect(gate).toEqual({ reason: 'contained_call', text: KEYWORD_LIST_CONTAINED_REFUSAL });
-    expect(KEYWORD_LIST_CONTAINED_REFUSAL).toContain('for a search term list they start a new chat');
+    // The gate the dispatch asks (`containedCallRefusal`) lets it through with the switch on.
+    expect(containedCallRefusal('keyword_card_propose', { profile_id: 'shop-acme', terms: ['kerze'] })).toBeNull();
     received.length = 0;
     const again = await propose(chat('chat-1'));
-    expect(again).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
+    expect(again).toBe(KEYWORD_LIST_OPEN_CARD_REFUSAL);
     expect(received).toEqual([]);
     expect(cards.listForThread('chat-1')).toHaveLength(1);
   });
@@ -463,7 +463,7 @@ describe('after the read', () => {
     const outs = await Promise.all([propose(chat('chat-1')), propose(chat('chat-1'))]);
     expect(cards.listForThread('chat-1')).toHaveLength(1);
     expect(outs.filter((o) => o.startsWith('Keyword card '))).toHaveLength(1);
-    expect(outs.filter((o) => o === KEYWORD_LIST_CONTAINED_REFUSAL)).toHaveLength(1);
+    expect(outs.filter((o) => o === KEYWORD_LIST_OPEN_CARD_REFUSAL)).toHaveLength(1);
   });
 });
 
@@ -570,11 +570,8 @@ describe('a chat deleted while its catalog is read (real chat erasure, real hist
     // A new chat, which the retry does not reach, is refused by the open mark before it reads anything.
     expect(await propose(chat('chat-2'))).toBe(refused);
     expect(threadIsContained(containment, 'chat-2')).toBe(false);
-    // With the switch off, the chat in the erasure is turned away as contained before the mark is
-    // asked. With it on, a chat contained for this connection may propose again, and its new card
-    // is one the retry would skip: the open mark refuses it too.
-    expect(await propose(chat('chat-1'))).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
-    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
+    // A chat contained for this connection may propose again, and its new card is one the retry
+    // would skip: the open mark refuses it too.
     expect(await propose(chat('chat-1'))).toBe(refused);
     expect(received).toHaveLength(before);
     expect(cardRows('chat-1') + cardRows('chat-2')).toBe(0);
@@ -682,13 +679,46 @@ describe('with the contained-tools switch on', () => {
 });
 
 describe('with the contained-tools switch off', () => {
-  it.each([undefined, '0', 'false'])('answers a chat whose card is decided exactly as before (%s): the new-chat text, nothing read', async (value) => {
-    if (value !== undefined) vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', value);
+  it('says in fixed words that no list can be made here, with support named only on a managed instance', () => {
+    expect(KEYWORD_LIST_SWITCH_OFF_REFUSAL).toBe('Not run: search term lists are not available on this instance yet. Nothing was read or stored. Tell the user in one sentence that lynox cannot make a search term list here yet.');
+    expect(KEYWORD_LIST_SWITCH_OFF_REFUSAL_MANAGED).toBe('Not run: search term lists are not available on this instance yet. Nothing was read or stored. Tell the user in one sentence that lynox cannot make a search term list here yet. If they need it, they can write to support@lynox.ai.');
+  });
+
+  it.each([undefined, '0', 'false'])('proposes no list in a clean chat (%s): no attach, no store request, the chat stays clean, no card', async (value) => {
+    if (value === undefined) vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', undefined as never);
+    else vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', value);
+    let attached = 0;
+    funnel.instead = async () => { attached++; return null; };
+    const out = await propose(chat('chat-1'));
+    expect(out).toBe(KEYWORD_LIST_SWITCH_OFF_REFUSAL_MANAGED);
+    expect(attached).toBe(0);
+    expect(received).toEqual([]);
+    expect(threadIsContained(containment, 'chat-1')).toBe(false);
+    expect(skipSet).toEqual([]);
+    expect(cards.listForThread('chat-1')).toEqual([]);
+    expect(catalogRows()).toEqual([]);
+  });
+
+  it.each(['', undefined])('on a self-hosted instance (instance id %j) names no support, and reads nothing', async (id) => {
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', id as never);
+    const out = await propose(chat('chat-1'));
+    expect(out).toBe(KEYWORD_LIST_SWITCH_OFF_REFUSAL);
+    expect(received).toEqual([]);
+    expect(threadIsContained(containment, 'chat-1')).toBe(false);
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('is turned away with the same words at the dispatch gate of a contained chat and in the handler, without a read', async () => {
     await propose(chat('chat-1'));
-    engineDb.getDb().prepare("UPDATE keyword_cards SET state = 'decided' WHERE thread_id = ?").run('chat-1');
+    expect(cards.listForThread('chat-1')).toHaveLength(1);
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
     received.length = 0;
-    expect(containedCallRefusal('keyword_card_propose', { profile_id: 'shop-acme', terms: ['lampe'] })).toEqual({ reason: 'contained_call', text: KEYWORD_LIST_CONTAINED_REFUSAL });
-    expect(await propose(chat('chat-1'), ['lampe'])).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
+    expect(containedCallRefusal('keyword_card_propose', { profile_id: 'shop-acme', terms: ['lampe'] })).toEqual({ reason: 'contained_call', text: KEYWORD_LIST_SWITCH_OFF_REFUSAL_MANAGED, noWayOut: true });
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', '');
+    expect(containedCallRefusal('keyword_card_propose', { profile_id: 'shop-acme', terms: ['lampe'] })).toEqual({ reason: 'contained_call', text: KEYWORD_LIST_SWITCH_OFF_REFUSAL, noWayOut: true });
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-1');
+    expect(await propose(chat('chat-1'), ['lampe'])).toBe(KEYWORD_LIST_SWITCH_OFF_REFUSAL_MANAGED);
     expect(received).toEqual([]);
     expect(cards.listForThread('chat-1')).toHaveLength(1);
   });

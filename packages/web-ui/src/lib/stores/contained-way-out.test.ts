@@ -93,6 +93,7 @@ describe('the reason on a refusal', () => {
 		expect(refusalOffersNewChat({ contained: 'contained_plan' })).toBe(true);
 		expect(refusalOffersNewChat({ contained: 'contained_call' })).toBe(true);
 		expect(refusalOffersNewChat({})).toBe(false);
+		expect(refusalOffersNewChat({ contained: 'contained_call', wayOut: false })).toBe(false);
 		expect(refusalOffersNewChat({ contained: undefined })).toBe(false);
 		expect(refusalOffersNewChat({ contained: 'contained_other' as never })).toBe(false);
 	});
