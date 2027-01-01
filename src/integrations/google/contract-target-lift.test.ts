@@ -32,7 +32,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import type { GrantLift } from '../../core/call-connection.js';
 import { isDangerousDetailed } from '../../tools/permission-guard.js';
-import { createSheetsTool, liftableSheetsTarget } from './google-sheets.js';
+import { createSheetsTool, liftableSheetsTarget, sheetsPathProblem } from './google-sheets.js';
 import { createCalendarTool, liftableCalendarTarget } from './google-calendar.js';
 import type { GoogleAuth } from './google-auth.js';
 import { FULL_SCOPES } from './google-auth.js';
@@ -280,6 +280,44 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     expect(result.is_error).toBe(true);
     expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('a lifted Sheets write the tool refuses before any question', () => {
+  // A sheet named in quotes may hold any character, so this range has the form the lift takes
+  // (`liftableSheetsTarget`), while the tool refuses it for the `secret:` reference (`sheetsPathProblem`).
+  const refused = (): Record<string, unknown> => write(SHEET, { range: "'secret:API_KEY'!A1:B1" });
+
+  it('has the lifted form and the tool refuses it (the premise of the next test)', () => {
+    expect(liftableSheetsTarget(refused())).toEqual({ kind: 'document', value: SHEET });
+    expect(sheetsPathProblem(refused() as never)).toContain('"range" must be an A1 range');
+  });
+
+  it('is refused with the tool\'s own text, and no request goes out: Google is not asked whether the file is private', async () => {
+    const result = await call(runAgent(runContract), 'google_sheets', refused());
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toContain('"range" must be an A1 range');
+    expect(order).toEqual([]);
+  });
+
+  it('records the guard\'s block for it, as for any write that is not lifted', async () => {
+    const { channels } = await import('../../core/observability.js');
+    const blocks: unknown[] = [];
+    const listener = (m: unknown): void => { blocks.push(m); };
+    channels.guardBlock.subscribe(listener);
+    try {
+      await call(runAgent(runContract), 'google_sheets', refused());
+    } finally {
+      channels.guardBlock.unsubscribe(listener);
+    }
+    expect(blocks).toEqual([expect.objectContaining({ toolName: 'google_sheets' })]);
+  });
+
+  it('a lifted write the tool allows still reads the file\'s sharing state once (control)', async () => {
+    const result = await call(runAgent(runContract), 'google_sheets', write(SHEET));
+    expect(result.is_error).not.toBe(true);
+    expect(checks.filter((u) => u.includes('ownedByMe'))).toHaveLength(1);
+    expect(checks.filter((u) => u.includes('/revisions?'))).toHaveLength(1);
   });
 });
 
