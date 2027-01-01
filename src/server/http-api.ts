@@ -15803,7 +15803,8 @@ export class LynoxHTTPApi {
 
     // Whether erasures of store connections wait on profile files from before engine.db, for the
     // control plane (`StoreErasureFilesStatus`): counts, days and the last pass's code, read in one
-    // transaction; no connection, erasure, host, shop or file. 503 when it cannot be read, never a
+    // transaction, plus the finished erasures by id, day and a connection digest keyed with the admin
+    // secret; no connection name, host, shop or file. 503 when it cannot be read, never a
     // body of zeros. On a self-hosted instance an admin route like any other.
     this.addCpAdminRoute('GET /api/admin/store-erasure/files', async (_req, res) => {
       const db = engine.getEngineDb();
@@ -15814,7 +15815,7 @@ export class LynoxHTTPApi {
       if (flatLeftRowStale()) { errorResponse(res, 503, 'The last result of the profile file cleanup could not be recorded.', 'store_erasure_unreadable'); return; }
       let out: StoreErasureFilesStatus;
       try {
-        out = storeErasureFilesStatus(db.getDb());
+        out = storeErasureFilesStatus(db.getDb(), process.env['LYNOX_HTTP_ADMIN_SECRET']);
       } catch {
         errorResponse(res, 503, 'The state of the store erasures could not be read.', 'store_erasure_unreadable');
         return;

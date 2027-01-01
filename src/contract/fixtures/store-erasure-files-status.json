@@ -6,5 +6,12 @@
   "open_since": "2026-01-01",
   "open_set": "0000000000000abc",
   "left_count": 1,
-  "left_code": "unrecognised"
+  "left_code": "unrecognised",
+  "done": [
+    {
+      "id": "TEST-ERASURE-1",
+      "conn": "000000000000000d",
+      "day": "2026-01-01"
+    }
+  ]
 }

@@ -732,7 +732,8 @@ export function isStoreErasureLeftCode(v: unknown): v is string {
 /**
  * Whether erasures of store connections are held because profile files from before engine.db are
  * left on the instance, answered on the control plane's admin route
- * `GET /api/admin/store-erasure/files`. No connection, erasure, host, shop or file is named.
+ * `GET /api/admin/store-erasure/files`. No connection, host, shop or file is named; a finished
+ * erasure is listed by its own id, its day and a keyed digest of its connection (`done`).
  * - `held`, `runs`, `since`: the unreleased erasures that wait on those files (`runs` of them; the
  *   earliest marked on `since`, a UTC day `YYYY-MM-DD`, null when none waits);
  * - `open_runs`, `open_since`: every unreleased erasure, at any step, and the earliest one's day;
@@ -741,7 +742,9 @@ export function isStoreErasureLeftCode(v: unknown): v is string {
  *   is open. It changes whenever a run opens or ends and names none of them; a reader that kept it
  *   compares for equality only, and so sees a run replaced on the same day, which the day hides;
  * - `left_count`, `left_code`: what the engine's last recorded pass over the directory left, and
- *   why ({@link STORE_ERASURE_LEFT_CODES}); `0` and null when it records none.
+ *   why ({@link STORE_ERASURE_LEFT_CODES}); `0` and null when it records none;
+ * - `done`: the finished erasures, newest first, at most {@link STORE_ERASURE_DONE_MAX}
+ *   ({@link StoreErasureDone}); empty when none has finished.
  */
 export interface StoreErasureFilesStatus {
   held: boolean;
@@ -752,7 +755,40 @@ export interface StoreErasureFilesStatus {
   open_set: string | null;
   left_count: number;
   left_code: string | null;
+  done: StoreErasureDone[];
 }
+
+/** How many finished erasures one answer lists at most, the newest ones. */
+export const STORE_ERASURE_DONE_MAX = 100;
+
+/**
+ * One finished erasure of a store connection, as the control plane may keep it:
+ * - `id`: the erasure's own id (a random UUID, never derived from the connection);
+ * - `conn`: which connection it was, as a digest keyed with the instance's admin secret
+ *   (`LYNOX_HTTP_ADMIN_SECRET`), so that it names no connection to a reader without that secret;
+ *   null on an instance without one. Each side computes it in its own code, since this directory
+ *   imports nothing:
+ *
+ *       conn = hex(HMAC-SHA256(key = HMAC-SHA256(secret, STORE_ERASURE_CONN_LABEL), connection id))[0..16]
+ *
+ *   and both drive {@link STORE_ERASURE_CONN_GOLDEN};
+ * - `day`: the UTC day it finished, `YYYY-MM-DD`.
+ */
+export interface StoreErasureDone {
+  id: string;
+  conn: string | null;
+  day: string;
+}
+
+/** The label the connection digest is keyed under, so the same secret yields no other digest. */
+export const STORE_ERASURE_CONN_LABEL = 'lynox store-erasure conn v1';
+
+/** One vector for the connection digest that both sides' code must reproduce. Fake values. */
+export const STORE_ERASURE_CONN_GOLDEN = {
+  secret: 'TEST-ADMIN-SECRET',
+  connectionId: 'shopify-example-store',
+  conn: '6143af0187b5df20',
+} as const;
 
 /**
  * Reasons the control plane can refuse a magic link, as sent on the wire.

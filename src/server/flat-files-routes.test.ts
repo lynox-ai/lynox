@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { IncomingMessage, Server } from 'node:http';
@@ -11,7 +11,8 @@ import type { EngineDb } from '../core/engine-db.js';
 import { ConnectionStore } from '../core/connection-store.js';
 import type { RequestPrincipal } from '../core/request-principal.js';
 import { RESTORE_LOCK_FILE } from '../core/restore-lock.js';
-import { setContainmentErasureForTests } from '../core/containment-erasure.js';
+import { setContainmentErasureForTests, storeErasureConnDigest, storeErasureFilesStatus } from '../core/containment-erasure.js';
+import { STORE_ERASURE_CONN_GOLDEN, STORE_ERASURE_DONE_MAX, type StoreErasureFilesStatus } from '../contract/http.js';
 
 /**
  * The two routes over the profile files from before engine.db, on a real engine of a managed
@@ -73,6 +74,11 @@ describe('the routes over the profile files from before engine.db (real engine)'
       id, o.conn ?? `conn-${id}`, o.state, o.failedStep ?? null, o.markedAt, o.released === true ? '2026-12-20T00:00:00.000Z' : null,
       o.filesPending === true ? JSON.stringify({ 'flat-files': { state: 'pending', count: 1, code: 'unrecognised' } }) : '{}',
     );
+  };
+  /** A finished store erasure, released and done on `doneAt`. */
+  const doneRun = (id: string, conn: string, doneAt: string): void => {
+    db().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, done_at, sinks_json, deadline)
+      VALUES (?, 'api', ?, 'owner_remove', 'released', 7, 'done', '2025-12-01T00:00:00.000Z', ?, ?, '{}', '2027-01-30T00:00:00.000Z')`).run(id, conn, doneAt, doneAt);
   };
   /** Run `fn` as a self-hosted instance. */
   const selfHosted = async (fn: () => Promise<void>): Promise<void> => {
@@ -231,7 +237,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const res = await status();
       expect(res.status).toBe(200);
       const text = await res.text();
-      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', open_set: '4e7988b29bbe4fd3', left_count: 0, left_code: null });
+      expect(JSON.parse(text)).toEqual({ held: true, since: '2026-12-01', runs: 2, open_runs: 3, open_since: '2026-11-30', open_set: '4e7988b29bbe4fd3', left_count: 0, left_code: null, done: [] });
       expect(text).not.toMatch(/conn-|r1|r2|r3|127\.0\.0\.1|localhost/);
     });
 
@@ -245,10 +251,10 @@ describe('the routes over the profile files from before engine.db (real engine)'
 
     it('only a run failed at the vault: not held, one open, from its day; a released run is not open', async () => {
       run('v', { state: 'failed', failedStep: 'vault', markedAt: '2026-12-05T12:00:00.000Z' });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', open_set: '0777dafc1646c543', left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 1, open_since: '2026-12-05', open_set: '0777dafc1646c543', left_count: 0, left_code: null, done: [] });
       db().prepare('DELETE FROM containment_erasures').run();
       run('done', { state: 'failed', failedStep: 'files', markedAt: '2026-12-05T12:00:00.000Z', released: true });
-      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, open_set: null, left_count: 0, left_code: null });
+      expect(await (await status()).json()).toEqual({ held: false, since: null, runs: 0, open_runs: 0, open_since: null, open_set: null, left_count: 0, left_code: null, done: [] });
     });
 
     it('open_set stays for the same open runs and changes when a run is replaced on the same day, opens or ends', async () => {
@@ -349,15 +355,50 @@ describe('the routes over the profile files from before engine.db (real engine)'
       expect(await (await status()).json()).toMatchObject({ held: false });
     });
 
-    it('answers the contract\'s golden bytes for one run held at files and a recorded leftover', async () => {
+    it('answers the contract\'s golden bytes for one run held at files, a recorded leftover and one finished run', async () => {
       run('g', { state: 'failed', failedStep: 'files', markedAt: '2026-01-01T09:00:00.000Z' });
+      doneRun('d-1', 'conn-d', '2026-01-01T23:59:00.000Z');
       setImport('done');
       db().prepare("UPDATE api_flat_import SET left_count = 1, left_code = 'unrecognised' WHERE id = 1").run();
       const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'contract', 'fixtures', 'store-erasure-files-status.json'), 'utf8')) as unknown;
-      // The fixture carries an obviously fake digest (contract S4); the real one for run 'g' is pinned here.
+      // The fixture carries obviously fake digests and ids (contract S4); the real ones are pinned here.
       const body = await (await status()).json() as Record<string, unknown>;
       expect(body['open_set']).toBe('e2d36675dc1af86e');
-      expect({ ...body, open_set: '0000000000000abc' }).toEqual(fixture);
+      expect(body['done']).toEqual([{ id: 'd-1', conn: storeErasureConnDigest('conn-d', ADMIN), day: '2026-01-01' }]);
+      expect({ ...body, open_set: '0000000000000abc', done: [{ id: 'TEST-ERASURE-1', conn: '000000000000000d', day: '2026-01-01' }] }).toEqual(fixture);
+    });
+
+    it('lists finished runs newest first by id, keyed connection digest and day, never the connection id, and at most the contract\'s maximum', async () => {
+      doneRun('old', 'shopify-first-store', '2026-03-01T10:00:00.000Z');
+      doneRun('new', 'shopify-second-store', '2026-03-02T01:00:00.000Z');
+      run('open', { state: 'running', markedAt: '2026-03-03T00:00:00.000Z', conn: 'shopify-third-store' });
+      run('rel', { state: 'failed', failedStep: 'files', markedAt: '2026-03-03T00:00:00.000Z', released: true, conn: 'shopify-fourth-store' });
+      const res = await status();
+      const text = await res.text();
+      const body = JSON.parse(text) as StoreErasureFilesStatus;
+      expect(body.done).toEqual([
+        { id: 'new', conn: storeErasureConnDigest('shopify-second-store', ADMIN), day: '2026-03-02' },
+        { id: 'old', conn: storeErasureConnDigest('shopify-first-store', ADMIN), day: '2026-03-01' },
+      ]);
+      for (const d of body.done) expect(d.conn).toMatch(/^[0-9a-f]{16}$/);
+      // The digest is keyed: the plain sha256 of the id is not what is sent.
+      expect(body.done[0]!.conn).not.toBe(createHash('sha256').update('shopify-second-store').digest('hex').slice(0, 16));
+      expect(text).not.toMatch(/shopify-|store"/);
+      db().prepare('DELETE FROM containment_erasures').run();
+      for (let i = 0; i < STORE_ERASURE_DONE_MAX + 5; i++) doneRun(`m-${String(i).padStart(3, '0')}`, `c-${String(i)}`, new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString());
+      const many = await (await status()).json() as StoreErasureFilesStatus;
+      expect(many.done).toHaveLength(STORE_ERASURE_DONE_MAX);
+      expect(many.done[0]!.id).toBe(`m-${String(STORE_ERASURE_DONE_MAX + 4).padStart(3, '0')}`);
+      expect(many.done.map((d) => d.id)).not.toContain('m-004');
+    });
+
+    it('the connection digest reproduces the contract\'s vector, and without an admin secret it is null', () => {
+      expect(storeErasureConnDigest(STORE_ERASURE_CONN_GOLDEN.connectionId, STORE_ERASURE_CONN_GOLDEN.secret)).toBe(STORE_ERASURE_CONN_GOLDEN.conn);
+      expect(storeErasureConnDigest('x', 'secret-a')).not.toBe(storeErasureConnDigest('x', 'secret-b'));
+      doneRun('s', 'conn-s', '2026-04-01T00:00:00.000Z');
+      for (const none of [undefined, null, '']) {
+        expect(storeErasureFilesStatus(db(), none).done).toEqual([{ id: 's', conn: null, day: '2026-04-01' }]);
+      }
     });
 
     it('a recorded code outside the vocabulary is answered as error', async () => {
@@ -375,7 +416,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const contract = readFileSync(join(import.meta.dirname, '..', 'contract', 'http.ts'), 'utf8');
       const iface = /export interface StoreErasureFilesStatus \{([\s\S]*?)\n\}/.exec(contract)![1]!;
       const fields = [...iface.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]!);
-      expect(fields.length).toBe(8);
+      expect(fields.length).toBe(9);
       for (const f of fields) expect(keys).not.toContain(f);
       expect(keys.filter((k) => /erasure|flat|apis|left_/i.test(k))).toEqual([]);
     });
