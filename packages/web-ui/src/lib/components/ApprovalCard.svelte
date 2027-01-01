@@ -141,7 +141,7 @@
 				<p class="text-xs {mail.original.senderCheck === 'confirmed' || mail.bexioContacts === undefined ? 'text-text-subtle' : 'text-warning'}" data-sender-check={mail.original.senderCheck}>{t(`approvals.sender_check_${mail.original.senderCheck}`)}</p>
 			{/if}
 			{#each mail.bexioContacts ?? [] as c, i (i)}
-				<p class="text-xs break-all {c.found === 'contact' ? 'text-text-subtle' : 'text-warning'}" data-bexio-contact={c.found}>{tf(c.found === 'contact' && (c.names ?? []).length > 1 ? 'approvals.bexio_contact_contacts' : `approvals.bexio_contact_${c.found}`, {
+				<p class="text-xs break-words {c.found === 'contact' ? 'text-text-subtle' : 'text-warning'}" data-bexio-contact={c.found}>{tf(c.found === 'contact' && (c.names ?? []).length > 1 ? 'approvals.bexio_contact_contacts' : `approvals.bexio_contact_${c.found}`, {
 					address: visibleText(c.address, ADDRESS), names: (c.names ?? []).map((n) => tf('approvals.bexio_contact_name', { name: visibleText(n) })).join(', '),
 				})}</p>
 			{/each}

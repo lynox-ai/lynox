@@ -257,6 +257,8 @@ describe('what the card shows', () => {
 			'In bexio: info@kunde.example steht bei Kontakt „Kunde AG“',
 		]);
 		expect(lines.map((l) => /warning/.test(l.className))).toEqual([false, true, true, true, false]);
+		// A line breaks between words; only a word longer than the card breaks inside (break-all split "contac / t").
+		expect(lines.map((l) => [/\bbreak-words\b/.test(l.className), /\bbreak-all\b/.test(l.className)])).toEqual(lines.map(() => [true, false]));
 	});
 
 	it.each([
