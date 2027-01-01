@@ -8,7 +8,9 @@
 	import { bulkTime } from './bulk-runs.js';
 	import { unarchiveThread } from '../stores/threads.svelte.js';
 	import { runLabel } from '../utils/scheduled-task-turn.js';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import { page } from '$app/stores';
+	import { goto } from '$app/navigation';
 
 	interface RunRecord {
 		id: string;
@@ -257,7 +259,7 @@
 		toolCallsError = false;
 		expandedInputs = new Set();
 		try {
-			const res = await fetch(`${getApiBase()}/history/runs/${id}/tool-calls`);
+			const res = await fetch(`${getApiBase()}/history/runs/${encodeURIComponent(id)}/tool-calls`);
 			ensureOk(res);
 			const data = (await res.json()) as { toolCalls: ToolCall[] };
 			toolCalls = data.toolCalls;
@@ -393,6 +395,43 @@
 	$effect(() => {
 		void loadRuns(); /* catches and sets its error */
 	});
+
+	// A link to one run (`?run=<id>`, from a plan whose agent's or watch's run failed,
+	// `failedRunLink`): that run opens in its group once the list is loaded. A run the list does not
+	// hold is read by its exact id through the run's own route, with the reader's check there, and put
+	// on top; a run that route does not give stays closed. The link is then taken out of the address,
+	// so coming back to this tab does not open the run again; a click closes it as any other.
+	let linkedRun: string | null = null;
+	$effect(() => {
+		const id = $page.url.searchParams.get('run');
+		if (loading || id === null || id === '' || id === linkedRun) return;
+		linkedRun = id;
+		untrack(() => { void openLinkedRun(id); });
+	});
+
+	async function openLinkedRun(id: string) {
+		let run = runs.find((r) => r.id === id);
+		if (run === undefined) {
+			try {
+				const res = await fetch(`${getApiBase()}/history/runs/${encodeURIComponent(id)}`);
+				ensureOk(res);
+				const read = (await res.json()) as RunRecord;
+				if (read.id === id) run = read;
+			} catch {
+				run = undefined;
+			}
+			if (run === undefined) return;
+			runs = [run, ...runs];
+		}
+		const key = groupedRuns ? groupKeyOf(run) : undefined;
+		if (key !== undefined && !expandedThreads.has(key)) expandedThreads = new Set([...expandedThreads, key]);
+		if (expandedRun !== id) await toggleRun(id);
+		const url = new URL($page.url);
+		url.searchParams.delete('run');
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+		await tick();
+		document.getElementById(`run-${id}`)?.scrollIntoView({ block: 'start' });
+	}
 </script>
 
 <div class="p-6 max-w-4xl mx-auto">

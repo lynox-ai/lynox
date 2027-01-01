@@ -117,8 +117,9 @@
 		// Why its run does not do its work, as a cause the view says in its own language
 		// (`GET /api/triggers`; a watch the instance's network_policy keeps from its page, U-392).
 		blocked_reason?: BlockedReason;
-		// The last run of a workflow plan, where the reader may read it (`GET /api/triggers`): a failed
-		// run without a known cause links there, where it shows its error (`failedRunLink`).
+		// The last run of a workflow plan, or the model run of an agent's or a watch's, where the reader
+		// may read it (`GET /api/triggers`): a failed run without a known cause links there, where it
+		// shows its error (`failedRunLink`).
 		last_run_link?: string;
 		// From before its creator was recorded, nobody else's hand in it: it sends to none of the
 		// recipients it names until the owner confirms them (`GET /api/triggers`, owner only).
@@ -1006,9 +1007,9 @@
 								<p class="mt-1 text-xs text-text-muted break-words" data-overwrite-held-way>{t('triggers.run_cause.overwrite_held_way')}</p>
 								{/if}
 							{/if}
-							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
-							     line points to the run, where it is shown. Only where the engine named a run the reader
-							     may open. -->
+							<!-- A failed run: its error is the run's own text, which this list never shows; the line
+							     points to the run (a workflow's in the workflow runs, an agent's or a watch's in the run
+							     history), where it is shown. Only where the engine named a run the reader may open. -->
 							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read' && shownRunStatus(trigger) !== 'rows_not_written'}
 								{@const runHref = failedRunLink(trigger)!}
 								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>

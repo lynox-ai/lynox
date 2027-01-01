@@ -2294,6 +2294,12 @@ const MIGRATIONS: string[] = [
   // it was.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (116);
    ALTER TABLE inbound_events ADD COLUMN limit_kind TEXT;`,
+  // v117: the run history id (`runs.id` in history.db, a soft reference) of the model run an agent
+  // or watch trigger's last run was, so the trigger list can link to it for a reader who may read
+  // it. A column of its own: `last_run_id` holds only a workflow trigger's `pipeline_runs` id.
+  // Written on every run end, NULL for an end without such a run and on every existing row.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (117);
+   ALTER TABLE triggers ADD COLUMN last_agent_run_id TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

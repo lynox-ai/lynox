@@ -137,7 +137,8 @@ export interface StoredTrigger {
  * `source`/`effect` are the clean typed axes carried through 1:1; `condition_json`
  * carries `schedule_cron` + the raw `watch_config`. `assignee` is dropped (constant
  * 'lynox' for fired rows). engine.db columns with no record source
- * (`source_connection_id`, `subject_id`) are left for S4; `last_run_id` is written by a run's end
+ * (`source_connection_id`, `subject_id`) are left for S4; `last_run_id` and `last_agent_run_id` are
+ * written by a run's end
  * ({@link TriggerStore.updateRunResult}), not by the mirror.
  * `targetWorkflowId` is the raw candidate; the FK-guard lives in {@link TriggerStore.upsert}.
  */
@@ -223,6 +224,7 @@ interface TriggerFullDbRow {
   last_run_cause: string | null;
   last_run_member_notes: string | null;
   last_run_id: string | null;
+  last_agent_run_id: string | null;
   notification_channel: string | null;
   max_retries: number | null;
   retry_count: number;
@@ -287,7 +289,7 @@ const TRIGGER_READ_COLS =
    last_escalation_outcome, last_escalation_case, last_escalation_thread_id, last_escalation_chat_kind,
    paused_at, paused_due_at, paused_for,
    covered_created_by, covered_created_id, covered_created_at, covered_edited_by, covered_edited_id, covered_edited_at,
-   last_run_member_notes, text_by, text_by_mandate_id, last_run_id`;
+   last_run_member_notes, text_by, text_by_mandate_id, last_run_id, last_agent_run_id`;
 
 /**
  * Pure INVERSE of {@link triggerRecordToRow}: map an engine.db `triggers` row onto
@@ -386,6 +388,7 @@ export function triggerDbRowToRecord(row: TriggerFullDbRow): TriggerRecord {
     last_run_cause: row.last_run_cause ?? undefined,
     ...memberNotesOf(row.last_run_member_notes),
     last_run_id: row.last_run_id ?? undefined,
+    last_agent_run_id: row.last_agent_run_id ?? undefined,
     waiting_until: row.waiting_until ?? undefined,
     source: row.source as TriggerSource,
     effect: row.effect as TriggerEffect,
@@ -592,8 +595,8 @@ export class TriggerStore {
    * NOT `INSERT OR REPLACE` — so a re-projection (a) preserves `created_at` and
    * (b) does not delete+reinsert the row (which would trip the
    * `tasks.due_trigger_id` ON DELETE SET NULL on any child task). Columns the
-   * mirror does not own (`source_connection_id`/`subject_id`, filled by S4/later; `last_run_id`,
-   * written by a run's end) are left untouched on conflict rather than clobbered.
+   * mirror does not own (`source_connection_id`/`subject_id`, filled by S4/later; `last_run_id` and
+   * `last_agent_run_id`, written by a run's end) are left untouched on conflict rather than clobbered.
    *
    * FK-guards `target_workflow_id`: engine.db enforces `foreign_keys = ON`, so a
    * candidate pointing at a not-yet-mirrored workflow (a pre-flag orphan) is
@@ -1320,12 +1323,15 @@ export class TriggerStore {
      *  `diagnose_workflow_run` reads. Never a `runs` id: a `run_agent` or watch run, and a run
      *  refused before it started, record none, which clears the last one. */
     lastRunId?: string | undefined;
+    /** `last_agent_run_id`: the run history id (`runs.id`) of the model run a `run_agent` or watch
+     *  trigger's run was. None (a workflow run, a run that never reached its model) clears it. */
+    lastAgentRunId?: string | undefined;
     nextRunAt?: string | null | undefined;
     retryCount?: number | undefined;
   }): void {
     const notes = update.lastRunMemberNotes ?? [];
-    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?', 'last_run_id = ?'];
-    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, memberNotesColumn(notes, update.lastRunRefused, update.lastRunOf), update.lastRunId ?? null];
+    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?', 'last_run_id = ?', 'last_agent_run_id = ?'];
+    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, memberNotesColumn(notes, update.lastRunRefused, update.lastRunOf), update.lastRunId ?? null, update.lastAgentRunId ?? null];
     if (update.nextRunAt !== undefined) { sets.push('next_run_at = ?'); values.push(update.nextRunAt); }
     if (update.retryCount !== undefined) { sets.push('retry_count = ?'); values.push(update.retryCount); }
     sets.push("updated_at = datetime('now')");

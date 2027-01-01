@@ -467,6 +467,78 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     }
   });
 
+  it('links an agent\'s plan to the model run its failed last run made only where the reader may read that run, and opens it there', async () => {
+    const engine = (api as unknown as Inner).engine;
+    const raw = engine.getEngineDb()!.getDb();
+    const history = engine.getRunHistory()!;
+    const setRun = (id: string, runId: string | null, status: string | null): void => {
+      raw.prepare('UPDATE triggers SET last_agent_run_id = ?, last_run_status = ? WHERE id = ?').run(runId, status, id);
+    };
+    const runIn = (chat: string): string => history.insertRun({ sessionId: chat, taskText: 'task', modelTier: 'balanced', modelId: 'm', triggerOrigin: 'cron' });
+    const inOpen = runIn('c-open');
+    const inOwnerClosed = runIn('c-owner-closed');
+    const noChat = runIn('');
+    // An open chat's run under a plan the reader reads whole; another person's contained chat's run
+    // under a plan the reader reads whole (their own chat's plan); the same run under a plan whose
+    // words are kept from the reader; a run that is gone; a run that names no chat; a run that did
+    // not fail.
+    const named: Array<[string, string, string]> = [
+      ['a-open', inOpen, 'failed'], ['a-own', inOwnerClosed, 'failed'], ['a-closed', inOwnerClosed, 'failed'],
+      ['a-gone', 'run-gone', 'failed'], ['p-agent', noChat, 'failed'],
+    ];
+    for (const [id, runId, status] of named) setRun(id, runId, status);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('a-open')!['last_run_link']).toBe(inOpen);
+      expect(owner.get('a-own')!['last_run_link']).toBe(inOwnerClosed);
+      expect(owner.get('a-closed')!['last_run_link']).toBe(inOwnerClosed);
+      expect(owner.get('a-gone')).not.toHaveProperty('last_run_link');
+      expect(owner.get('p-agent')).not.toHaveProperty('last_run_link');
+
+      const mandate = await triggers(asMandate());
+      agentShown(mandate.get('a-open')!);
+      expect(mandate.get('a-open')!['last_run_link']).toBe(inOpen);
+      // The plan is theirs to read; the run is of a chat they may not read.
+      agentShown(mandate.get('a-own')!);
+      expect(mandate.get('a-own')).not.toHaveProperty('last_run_link');
+      // The plan's words are kept from them: no link either.
+      hidden(mandate.get('a-closed')!);
+      expect(mandate.get('a-closed')).not.toHaveProperty('last_run_link');
+
+      // The stored id itself never leaves the engine; only the link does.
+      for (const rows of [owner, mandate]) for (const row of rows.values()) expect(row).not.toHaveProperty('last_agent_run_id');
+
+      // The link opens where it leads, by the same reader: the run's own route reads it to the owner
+      // and to the reader who was given the link, and refuses the run that reader was given none for.
+      const runOf = async (id: string, headers: Record<string, string>): Promise<number> => {
+        (api as unknown as Inner).rateCounts.clear();
+        return (await fetch(`${base}/api/history/runs/${encodeURIComponent(id)}`, { headers })).status;
+      };
+      expect(await runOf(inOpen, asOwner())).toBe(200);
+      expect(await runOf(inOwnerClosed, asOwner())).toBe(200);
+      expect(await runOf(inOpen, asMandate())).toBe(200);
+      expect(await runOf(inOwnerClosed, asMandate())).toBe(403);
+
+      // A run that did not fail is not linked.
+      setRun('a-open', inOpen, 'success');
+      expect((await triggers(asOwner())).get('a-open')).not.toHaveProperty('last_run_link');
+      setRun('a-open', inOpen, 'failed');
+
+      // A read of the runs that fails gives nobody a link.
+      const spy = vi.spyOn(history, 'getSpawnLink').mockImplementation(() => { throw new Error('read failed'); });
+      try {
+        for (const rows of [await triggers(asOwner()), await triggers(asMandate())]) {
+          for (const row of rows.values()) expect(row).not.toHaveProperty('last_run_link');
+        }
+        expect(spy, 'positive control: the read was asked').toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      for (const [id] of named) setRun(id, null, null);
+    }
+  });
+
   describe('a plan whose workflow is deleted', () => {
     // Plans on a workflow carry its name as their title. Once the workflow is gone they name no
     // workflow any more, and keep the chats that wrote it and that it ran from as their own.

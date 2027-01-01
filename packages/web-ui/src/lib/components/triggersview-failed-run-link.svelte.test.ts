@@ -90,3 +90,25 @@ describe('a workflow plan whose last run failed', () => {
 		}
 	});
 });
+
+// An agent's or a watch's plan whose run failed links to the model run it made, in the run history.
+describe('an agent\'s or a watch\'s plan whose last run failed', () => {
+	for (const [name, over] of [['agent', { effect: 'run_agent' }], ['watch', { effect: 'run_agent', source: 'watch', schedule_cron: undefined, watch_config: JSON.stringify({ url: 'https://shop.example/news', interval_minutes: 60 }) }]] as const) {
+		for (const [locale, sentence, label] of [['de', 'Den Fehler zeigt der Lauf.', 'Lauf öffnen'], ['en', 'The run shows the error.', 'Open run']] as const) {
+			it(`says the run shows the error and links to that run in the run history, ${name}, ${locale}`, async () => {
+				const line = await render(locale, { ...over, last_run_link: 'run-a9' });
+				expect(line!.textContent).toBe(`${sentence} ${label}`);
+				expect(line!.querySelector('a')!.getAttribute('href')).toBe('/app/activity?tab=history&run=run-a9');
+			});
+		}
+	}
+
+	it('has no line where the engine named no run or the run did not fail', async () => {
+		for (const over of [{ effect: 'run_agent', last_run_link: undefined }, { effect: 'run_agent', last_run_status: 'success' }]) {
+			const line = await render('de', over);
+			expect(line, JSON.stringify(over)).toBeNull();
+			if (component) unmount(component);
+			component = undefined;
+		}
+	});
+});

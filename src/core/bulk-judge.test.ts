@@ -1136,7 +1136,7 @@ describe('runBulkJudge over data-store rows', () => {
       expect(startShown(started, shownNow()).ok).toBe(true);
       const waiting = await plan(['B']);
       const db = engineDb.getDb();
-      db.exec('ALTER TABLE inbound_events DROP COLUMN limit_kind; ALTER TABLE bulk_targets DROP COLUMN target_image_shared; ALTER TABLE bulk_targets DROP COLUMN target_parent; ALTER TABLE bulk_targets DROP COLUMN target_image_of; ALTER TABLE bulk_targets DROP COLUMN target_image_n; ALTER TABLE bulk_runs DROP COLUMN judge_model; DELETE FROM schema_version WHERE version >= 110;');
+      db.exec('ALTER TABLE triggers DROP COLUMN last_agent_run_id; ALTER TABLE inbound_events DROP COLUMN limit_kind; ALTER TABLE bulk_targets DROP COLUMN target_image_shared; ALTER TABLE bulk_targets DROP COLUMN target_parent; ALTER TABLE bulk_targets DROP COLUMN target_image_of; ALTER TABLE bulk_targets DROP COLUMN target_image_n; ALTER TABLE bulk_runs DROP COLUMN judge_model; DELETE FROM schema_version WHERE version >= 110;');
       engineDb.close();
       engineDb = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
       ledger = new BulkLedger(engineDb, null);

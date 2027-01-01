@@ -674,9 +674,9 @@ function webhookTriggerTakesEvents(triggers: TriggerStore, row: WebhookReceiverR
     && parseWebhookSpec(row.conditionJson)?.state === undefined;
 }
 
-export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_refused' | 'last_run_of' | 'last_run_notes_migrated' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
+export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_refused' | 'last_run_of' | 'last_run_notes_migrated' | 'last_run_id' | 'last_agent_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
   // The stored run cause leaves only as `blocked_reason`, parsed (`storedRunCause`), never as stored.
-  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_refused: _refused, last_run_of: _runOf, last_run_notes_migrated: _migrated, last_run_id: _runId, ...shaped } = trigger;
+  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_refused: _refused, last_run_of: _runOf, last_run_notes_migrated: _migrated, last_run_id: _runId, last_agent_run_id: _agentRunId, ...shaped } = trigger;
   // The last run's member-connection lines never leave as a column, nor the mark that its result may
   // hold some, nor its refused steps: the owner reads the lines under the result, anyone else a fixed
   // sentence in place of a result that has or may hold them, and their own lines in place of the
@@ -12058,7 +12058,26 @@ export class LynoxHTTPApi {
       if (lastRunIds.length > 0) {
         try { unreadableRuns = this._unreadableChats(principal, lastRunIds); } catch { unreadableRuns = null; }
       }
+      // The same for the model run an agent's or a watch's failed last run made, linked where the run
+      // history shows it with its error: only while the run is there (read by its exact id, holding
+      // no text) and names the chat it ran in, and only where the reader may read that chat by the
+      // rule the run history lists by. A run that names no chat is linked for nobody.
+      const linksAgentRun = (t: TriggerRecord): t is TriggerRecord & { last_agent_run_id: string } =>
+        t.effect !== 'run_workflow' && t.last_run_status === 'failed' && typeof t.last_agent_run_id === 'string' && t.last_agent_run_id !== '';
+      const agentRunChats = new Map<string, string>();
+      let unreadableAgentChats: ReadonlySet<string> | null = new Set();
+      try {
+        for (const t of rows.filter(linksAgentRun)) {
+          const chat = history?.getSpawnLink(t.last_agent_run_id)?.session_id;
+          if (typeof chat === 'string' && chat !== '') agentRunChats.set(t.last_agent_run_id, chat);
+        }
+        if (agentRunChats.size > 0) unreadableAgentChats = this._unreadableChats(principal, [...new Set(agentRunChats.values())]);
+      } catch { unreadableAgentChats = null; }
       const lastRunLinkOf = (trigger: TriggerRecord): { last_run_link: string } | null => {
+        if (linksAgentRun(trigger)) {
+          const chat = agentRunChats.get(trigger.last_agent_run_id);
+          return chat !== undefined && unreadableAgentChats !== null && !unreadableAgentChats.has(chat) ? { last_run_link: trigger.last_agent_run_id } : null;
+        }
         if (!linksRun(trigger) || unreadableRuns === null || unreadableRuns.has(trigger.last_run_id)) return null;
         let there = false;
         try { there = history?.getPipelineRunOrigin(trigger.last_run_id) !== undefined; } catch { there = false; }

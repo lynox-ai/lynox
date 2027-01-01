@@ -3669,6 +3669,60 @@ describe('WorkerLoop', () => {
     expect(calls.map((c) => (c[3] as { runId?: string } | undefined)?.runId)).toEqual([undefined]);
   });
 
+  // The model run an agent's or a watch's run made goes onto the trigger in a column of its own
+  // (`last_agent_run_id`), read off the run's session once its run returns or throws.
+  describe('the model run of an agent\'s or a watch\'s run', () => {
+    const agentRunIds = (tm: TaskManager): Array<string | undefined> =>
+      vi.mocked(tm.recordTaskRun).mock.calls.map((c) => (c[3] as { agentRunId?: string } | undefined)?.agentRunId);
+    const withRunId = (session: Session, lastRunId: string | null): Session => ({ ...(session as unknown as Record<string, unknown>), lastRunId }) as unknown as Session;
+
+    it('is recorded with the end of an agent run that finished, and not as the workflow run id', async () => {
+      const task = makeTask();
+      const tm = makeTaskManager([task]);
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: withRunId(makeSession('All done.'), 'run-a1') }), makeNotificationRouter(), 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => c[2])).toEqual(['success']);
+      expect(agentRunIds(tm)).toEqual(['run-a1']);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => (c[3] as { runId?: string } | undefined)?.runId)).toEqual([undefined]);
+    });
+
+    it('is recorded with the end of an agent run that threw', async () => {
+      const task = makeTask();
+      const tm = makeTaskManager([task]);
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: withRunId(makeSession(new Error('provider down')), 'run-a2') }), makeNotificationRouter(), 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => c[2])).toEqual(['failed']);
+      expect(agentRunIds(tm)).toEqual(['run-a2']);
+    });
+
+    it('is none where the session recorded no run', async () => {
+      const task = makeTask();
+      const tm = makeTaskManager([task]);
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: withRunId(makeSession('All done.'), null) }), makeNotificationRouter(), 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(tm.recordTaskRun)).toHaveBeenCalledTimes(1);
+      expect(agentRunIds(tm)).toEqual([undefined]);
+    });
+
+    it('is recorded with the end of a watch whose page changed', async () => {
+      vi.useRealTimers();
+      const analysisSession = { run: vi.fn().mockResolvedValue('Summary.'), _recreateAgent: vi.fn(), promptUser: undefined, lastRunId: 'run-w1' } as unknown as Session;
+      const task = makeTask({ id: 't-watch-run', source: 'watch', effect: 'run_agent', watch_config: JSON.stringify({ url: 'https://x.test', interval_minutes: 60 }) });
+      const tm = makeTaskManager([task]);
+      (tm as unknown as { updateWatchConfig: unknown }).updateWatchConfig = vi.fn();
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: analysisSession }), makeNotificationRouter(false), 60_000);
+      mockFetchPinned.mockResolvedValueOnce(new Response('<html><body><main>Headline One</main></body></html>', { status: 200 }));
+      await loop.tick();
+      await vi.waitFor(() => { expect(tm.recordTaskRun).toHaveBeenCalledTimes(1); });
+      expect(analysisSession.run, 'positive control: the analysis ran').toHaveBeenCalledTimes(1);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => c[2])).toEqual(['success']);
+      expect(agentRunIds(tm)).toEqual(['run-w1']);
+    });
+  });
+
   it('records success and sends notification on successful task', async () => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
