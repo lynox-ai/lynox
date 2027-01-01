@@ -5,9 +5,12 @@
  * not cover the *conventions* the two sides agree on out-of-band: the image
  * tags this repo publishes, the `repository_dispatch` payload the control
  * plane listens for, the container port and health path a tenant is wired to,
- * and the admin scope on the GDPR export route. Those live here, deliberately
- * outside the contract module — vendoring a convention would couple the repos
- * exactly where they are meant to stay decoupled.
+ * and the admin scope of the routes the control plane polls or proxies by a
+ * pinned path with the instance admin bearer (among them the GDPR export, the
+ * store-erasure and workspace-status polls).
+ * Those live here, deliberately outside the contract module — vendoring a
+ * convention would couple the repos exactly where they are meant to stay
+ * decoupled.
  *
  * WHAT THIS FILE DOES: it derives each value from the real artifact — the
  * workflow YAML is parsed and its dispatch step is *executed* against a stubbed
@@ -111,8 +114,17 @@ const CONTAINER_HOST = '127.0.0.1';
 const HEALTH_PATHS = ['/health', '/api/health'] as const;
 const HEALTH_METHOD = 'GET';
 
-/** Routes the control plane reaches with the instance admin bearer. */
-const ADMIN_SCOPED_ROUTES = ['GET /api/export'] as const;
+/**
+ * Routes the control plane calls with the instance admin bearer, which a provisioned engine
+ * treats as cp-admin: each must be admin-scoped and registered for cp-admin. The private repo
+ * pins the same paths as literals, so a rename on this side turns red here. Not the complete set
+ * of cp-admin routes, only the ones the control plane polls or proxies by a pinned path.
+ */
+const ADMIN_SCOPED_ROUTES = [
+  'GET /api/export',
+  'GET /api/admin/store-erasure/files',
+  'GET /api/admin/workspace/status',
+] as const;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -585,7 +597,7 @@ describe('container seam', () => {
 
 // ── Seam: admin-scoped routes the control plane calls ───────────────────────
 
-describe('export route seam', () => {
+describe('admin-scoped routes the control plane calls', () => {
   /** The live route table, read the way the request dispatcher reads it. */
   function lookupScope(method: string, pathname: string): string | null {
     const api = new LynoxHTTPApi();
@@ -603,6 +615,21 @@ describe('export route seam', () => {
     for (const route of ADMIN_SCOPED_ROUTES) {
       const [method, path] = route.split(' ') as [string, string];
       expect(lookupScope(method, path), `${route} is not admin-scoped`).toBe('admin');
+    }
+  });
+
+  it('the routes the control plane calls are registered for cp-admin', () => {
+    // On a provisioned instance the control plane's bearer is cp-admin, which the dispatcher lets
+    // through only on a route registered for it; an admin-scoped route without that answers 403.
+    const api = new LynoxHTTPApi();
+    const priv = api as unknown as { engine: unknown; _registerRoutes: () => void };
+    priv.engine = {};
+    priv._registerRoutes();
+    const stances = api.routeStancesForTesting();
+    for (const route of ADMIN_SCOPED_ROUTES) {
+      const [method, path] = route.split(' ') as [string, string];
+      const found = stances.find((r) => r.method === method && r.path === path);
+      expect(found?.cpAdmin, `${route} is not registered for cp-admin`).toBe(true);
     }
   });
 
