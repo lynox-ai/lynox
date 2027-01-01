@@ -24624,7 +24624,7 @@ describe('metered audio routes: managed credit gate + debit', () => {
       mockEngineHooks = [{ onBeforeRun: () => { throw new RunAdmissionRefusedError('AI budget for this period reached.'); } }];
       const held = await jsonFetch('/api/speak', { method: 'POST', body: JSON.stringify({ text: 'hello' }) });
       expect(held.status).toBe(402);
-      expect(((await held.json()) as { error: string }).error).toBe('Not enough AI budget is free for voice right now. If another task is running, try again once it has finished; otherwise buy a credit pack or wait for your next billing cycle.');
+      expect(((await held.json()) as { error: string }).error).toBe('Not enough AI budget is free for voice right now. If another task is running, try again once it has finished. Otherwise buy a credit pack or wait for your next billing cycle.');
       repayRateWindow();
       mockEngineHooks = [{ onBeforeRun: () => { throw new Error('AI budget for this period reached.'); } }];
       const plain = await jsonFetch('/api/speak', { method: 'POST', body: JSON.stringify({ text: 'hello' }) });
@@ -24877,7 +24877,7 @@ describe('metered audio routes: managed credit gate + debit', () => {
       mockGetActiveTranscribeProvider.mockReturnValue({ name: 'mistral-voxtral' });
       const res = await jsonFetch('/api/transcribe', { method: 'POST', body: JSON.stringify({ audio: Buffer.from('x').toString('base64') }) });
       expect(res.status).toBe(402);
-      expect(((await res.json()) as { error: string }).error).toBe('Not enough AI budget is free for voice right now. If another task is running, try again once it has finished; otherwise buy a credit pack or wait for your next billing cycle.');
+      expect(((await res.json()) as { error: string }).error).toBe('Not enough AI budget is free for voice right now. If another task is running, try again once it has finished. Otherwise buy a credit pack or wait for your next billing cycle.');
       expect(mockTranscribeWithStream).not.toHaveBeenCalled();
     });
 
@@ -24964,6 +24964,32 @@ describe('metered audio routes: managed credit gate + debit', () => {
         'Tagesbudget von $5.00 erreicht, heute $5.00.',
         hookBlock,
       ]);
+      expect(mockSpeakStream).not.toHaveBeenCalled();
+      expect(mockTranscribeWithStream).not.toHaveBeenCalled();
+    });
+
+    it('on a German instance, both voice routes say a refusal within the balance in German', async () => {
+      // Kills: either route keeping the English sentence, and a fixed language for it.
+      const { loadConfig } = await import('../core/config.js');
+      type Mocked = { mockReturnValue: (v: unknown) => void };
+      (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', language: 'de' });
+      mockGetActiveTranscribeProvider.mockReturnValue({ name: 'mistral-voxtral' });
+      const { RunAdmissionRefusedError } = await import('../core/run-admission.js');
+      const errors: string[] = [];
+      try {
+        mockEngineHooks = [{ onBeforeRun: () => { throw new RunAdmissionRefusedError('AI budget for this period reached.'); } }];
+        for (const route of ['/api/speak', '/api/transcribe'] as const) {
+          repayRateWindow();
+          const body = route === '/api/speak' ? { text: 'hallo' } : { audio: Buffer.from('x').toString('base64') };
+          const res = await jsonFetch(route, { method: 'POST', body: JSON.stringify(body) });
+          expect(res.status).toBe(402);
+          errors.push(((await res.json()) as { error: string }).error);
+        }
+      } finally {
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep' });
+      }
+      const german = 'Für Sprachfunktionen ist vom KI-Budget gerade nicht genug frei. Läuft eine andere Aufgabe, versuch es noch einmal, sobald sie fertig ist. Sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.';
+      expect(errors).toEqual([german, german]);
       expect(mockSpeakStream).not.toHaveBeenCalled();
       expect(mockTranscribeWithStream).not.toHaveBeenCalled();
     });
