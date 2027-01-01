@@ -157,6 +157,16 @@ describe('RunHistory', () => {
     h.close();
   });
 
+  it('updateRun stamps the tier and model that served the run, where the run moved to another tier', () => {
+    const h = createHistory();
+    const id = h.insertRun({ taskText: 'lies den Shop', modelTier: 'fast', modelId: 'claude-haiku-4-5' });
+    h.updateRun(id, { status: 'completed' });
+    expect(h.getRun(id)).toMatchObject({ model_tier: 'fast', model_id: 'claude-haiku-4-5' });
+    h.updateRun(id, { modelTier: 'balanced', modelId: 'claude-sonnet-4-6' });
+    expect(h.getRun(id)).toMatchObject({ model_tier: 'balanced', model_id: 'claude-sonnet-4-6' });
+    h.close();
+  });
+
   it('A2: updateRun stamps the resolved model_id + tool_call_count at a pipeline_step finalize', () => {
     const h = createHistory();
     // Mirror the runner's pipeline_step lifecycle: only the tier is known at
