@@ -267,7 +267,7 @@ export type BulkInvalidReason =
   | 'translation_new_number'
   /** the text to translate or its translation names a price (`namesPrice`): left out, before a model is called where the text to translate does */
   | 'translation_price'
-  /** a translation holds a character its source does not that is outside the set any target may hold (`allowedChar`: a sign such as €, ™ or ², an emoji, a letter of another script or of Latin Extended-B), or a control, format, line or paragraph separator character, which no target holds even where its source does (`translationRefusal` and `translatedBodyRefusal`, bulk-translation-checks.ts; a translated description may hold a tab, line feed, carriage return or form feed, read as a space); or a translated description holds a hidden character more often than its source does (`hidden_char`, `checkTranslatedMarkup`) */
+  /** a character the translation checks refuse; the checks themselves are `translationRefusal` and `translatedBodyRefusal` (bulk-translation-checks.ts) and `checkTranslatedMarkup` (bulk-html.ts) */
   | 'translation_foreign_char'
   /** a translated title or SEO text holds `<` */
   | 'translation_markup'
