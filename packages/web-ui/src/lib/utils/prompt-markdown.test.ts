@@ -580,6 +580,13 @@ describe('ChatView wiring', () => {
 		expect(inParts.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort()).toEqual(['../utils/value-box.js', '../utils/value-breaks.js']);
 		expect(inParts.filter((n) => n.type === 'MemberExpression' && n['computed'])).toEqual([]);
 		expect(inParts.filter((n) => n.type === 'AssignmentExpression')).toEqual([]);
+		// Its script whole: no module script, and in the instance the two imports, the props' type and
+		// the props, nothing else; the one call in it is `$props()`. Nowhere in the file, template
+		// included, is a method called by name, so no DOM call can slip in under a known one.
+		expect(parts.module ?? null).toBeNull();
+		expect((parts.instance!.content as unknown as { body: SvelteNode[] }).body.map((n) => n.type)).toEqual(['ImportDeclaration', 'ImportDeclaration', 'TSInterfaceDeclaration', 'VariableDeclaration']);
+		expect(svelteNodes(parts.instance).filter((n) => n.type === 'CallExpression').map((n) => code(partsSource, n))).toEqual(['$props()']);
+		expect(inParts.filter((n) => n.type === 'CallExpression' && (n['callee'] as SvelteNode).type === 'MemberExpression').map((n) => code(partsSource, n))).toEqual([]);
 		expect(parts.css).toBeNull();
 		// Its markup as a whole, classes included: every line and the head shown as text, none
 		// clipped or left out, none hidden but a pair of the frame's marks a value's box holds and a
