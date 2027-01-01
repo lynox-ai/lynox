@@ -103,6 +103,7 @@ describe('a translated description that names a price', () => {
     ['a word behind a block, around an empty element', '<p>Tasse</p><p>C<b></b>HF 49</p>'],
     ['a word around an empty element at the edge of a cell', '<table><tr><td>C<b></b>HF</td><td>Lieferung</td></tr></table>'],
     ['a word split by markup beside an image, behind a block', '<p>Tasse</p><p>C<b>HF</b><img src="a.jpg">Lieferung</p>'],
+    ['a word split by markup beside an image, behind a cell', '<table><tr><td>Tasse</td><td>C<b>HF</b><img src="a.jpg">Lieferung</td></tr></table>'],
     ['a dash in the last cell of a table, before a number', '<table><tr><td>49.</td><td>–</td></tr></table><p>20 Stück</p>'],
     ['a word across two blocks a style may set in one line', '<div style="display:inline">C</div><div style="display:inline">HF 49</div>'],
     ['a dash behind a break, before a number', '<p>49.<br>–</p><p>20 Stück</p>'],

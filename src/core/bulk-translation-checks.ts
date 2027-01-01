@@ -617,8 +617,8 @@ const BODY_READINGS = ['parted', 'spaced', 'joined'] as const;
 type BodyReading = typeof BODY_READINGS[number];
 
 /** The text of a description on `reading`, block by block, and the text of its `alt` and `title`
- *  attributes: text nodes with their references decoded, a template's content left out, white space
- *  between blocks not counted. A block with no text is no block. */
+ *  attributes: text nodes with their references decoded, a template left out, its own attributes
+ *  with its content, white space between blocks not counted. A block with no text is no block. */
 function bodyTextOf(value: string, reading: BodyReading): { blocks: string[]; attributes: string[] } {
   const blocks: string[] = [];
   const attributes: string[] = [];
@@ -710,7 +710,8 @@ const PRICE_EDGES: readonly ((tag: string, empty: boolean) => boolean)[] = [
   (tag) => tag === 'br' || TEXT_BLOCKS.has(tag),
   // A row and a broken line in one: `49.</td><td>–`, `49.<br>–`.
   (tag) => BLOCK_ELEMENTS.has(tag),
-  // An element without child nodes parts too, and a cell: `C<b>HF</b><img>Lieferung`.
+  // An element without child nodes parts too, and every text block, a cell as well as a paragraph:
+  // `C<b>HF</b><img>Lieferung`.
   (tag, empty) => empty || TEXT_BLOCKS.has(tag),
   // Every element parts: `<span>49 CHF</span>Lieferung`.
   () => true,
