@@ -17,8 +17,9 @@ const LEADING_WARNING = /^\s*\u26A0\uFE0F?\s*/u;
  * two addresses would read the same. Without segments, which only an older engine sends, the question
  * stands as it came: its values cannot be told from its marks.
  *
- * A sentence the engine marked (`shortLine`) is a fact the line must keep although it stands after
- * the first line or after its question mark: it follows the line, and where the whole question is read instead, it comes first,
+ * A sentence the engine marked (`shortLine`) is a fact the line must keep, wherever it stands: after
+ * the first line, after its question mark, or on the first line before it. It is taken out of the
+ * question and follows the line, and where the whole question is read instead, it comes first,
  * so a long mail cannot push it out of the rows the line shows.
  *
  * The engine may say the question in one line of its own (`line`: a mail to few recipients). That
@@ -66,22 +67,42 @@ function clean(line: readonly BoxedSegment[]): BoxedSegment[] {
 
 /** The marked sentences read as words, each run of marked segments one sentence, in their order. */
 function keptSentences(all: readonly BarSegment[]): BoxedSegment[] {
-	const runs: BarSegment[][] = [];
-	let run: BarSegment[] | null = null;
-	for (const s of all) {
-		if (s.shortLine !== true) { run = null; continue; }
+	const runs: number[][] = [];
+	let run: number[] | null = null;
+	all.forEach((s, i) => {
+		if (s.shortLine !== true) { run = null; return; }
 		if (run === null) { run = []; runs.push(run); }
-		run.push({ kind: s.kind, text: s.text });
-	}
+		run.push(i);
+	});
+	// For a run of values only: boxed in the whole question, so a value quoted by the frames around
+	// its run is seen as quoted. A run with words is read on its own (`promptBarSegments`).
+	const boxed = boxedSegments(all.map((s) => ({ kind: s.kind, text: s.text })));
 	const out: BoxedSegment[] = [];
 	for (const r of runs) {
-		// A run of values only keeps its boxes: read as words, a lone value would turn into prose.
-		const words = r.some((s) => s.kind === 'frame' && s.text.trim() !== '') ? promptBarSegments(r) : boxedSegments(r.filter((s) => s.kind === 'value'));
+		const segs = r.map((i) => all[i]!);
+		// A run of values only keeps its boxes: read as words, a lone value would turn into prose. The
+		// space between two of its values stays one space, so the boxes do not touch.
+		const words = segs.some((s) => s.kind === 'frame' && s.text.trim() !== '')
+			? promptBarSegments(segs.map((s) => ({ kind: s.kind, text: s.text })))
+			: valuesOnly(r, all, boxed);
 		const read = clean(words.map((s, i) => (i === 0 && s.kind === 'frame' ? { ...s, text: s.text.trimStart() } : s)));
 		if (read.length === 0) continue;
 		if (out.length > 0) out.push({ kind: 'frame', text: ' ' });
 		out.push(...read);
 	}
+	return out;
+}
+
+/** A run of values with nothing but space between them: each value in its box, the space between two
+ *  of them one space, none at its ends. */
+function valuesOnly(run: readonly number[], all: readonly BarSegment[], boxed: readonly BoxedSegment[]): BoxedSegment[] {
+	const out: BoxedSegment[] = [];
+	for (const i of run) {
+		const b = boxed[i]!;
+		if (b.kind === 'value') out.push({ ...b });
+		else if (all[i]!.text !== '' && out.at(-1)?.kind === 'value') out.push({ kind: 'frame', text: ' ' });
+	}
+	while (out.at(-1)?.kind === 'frame') out.pop();
 	return out;
 }
 

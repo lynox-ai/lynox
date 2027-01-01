@@ -431,6 +431,33 @@ describe('the engine\'s own confirmation', () => {
 		expect(target.querySelector('[data-answered-line] [data-answered-whole]')?.textContent, 'the whole mail is still one click away').toContain('Guten Tag');
 	});
 
+	it('the bar between the click and the run\'s next output shows the line an answered mail folds to', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: '**E-Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '\n**Betreff:** ' }, { kind: 'value', text: 'Offerte' }, { kind: 'frame', text: '\n\n> ' }, { kind: 'value', text: 'Guten Tag' }];
+		const line = [{ kind: 'frame', text: 'E-Mail an ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: ' senden · Betreff ' }, { kind: 'value', text: 'Offerte' }];
+		const bar = await renderPrompt(['send', 'cancel'], 'send', undefined, { question: segments.map((g) => g.text).join(''), segments, line });
+		await click(bar, i18n.t('chat.consent.send'));
+		svelte.flushSync();
+		expect(target.querySelector('[data-answered-running]'), 'positive control: the bar is up').not.toBeNull();
+		const running = target.querySelector('[data-answered-running-line]');
+		expect(running?.textContent).toBe('E-Mail an a@x.test senden · Betreff Offerte');
+		expect([...(running?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['a@x.test', 'Offerte']);
+		// No tooltip: plain text has no box to keep a value apart. The bar stands for seconds, right after
+		// the card that showed the whole question; on a phone a tooltip would not show at all.
+		expect(running?.hasAttribute('title')).toBe(false);
+	});
+
+	it('the bar of a question without the engine\'s own line shows it without the marks of its markdown', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: '**Datei löschen?**\n\n**Pfad:** ' }, { kind: 'value', text: '/tmp/a.txt' }];
+		const bar = await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: segments.map((g) => g.text).join(''), segments });
+		await click(bar, i18n.t('chat.consent.confirm'));
+		svelte.flushSync();
+		const running = target.querySelector('[data-answered-running-line]');
+		expect(running?.textContent, 'positive control: the bar names the file').toContain('/tmp/a.txt');
+		expect(running?.textContent).not.toContain('**');
+	});
+
 	it('an answered mail whose own line names an address its question does not keeps the usual form', async () => {
 		i18n.setLocale('de');
 		const segments = [{ kind: 'frame', text: '**E-Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'a@x.test' }];

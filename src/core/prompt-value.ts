@@ -203,9 +203,9 @@ export function promptFrame(text: string): PromptText {
 
 /**
  * Mark a sentence the folded line of the answered question must keep: a fact, in a sentence lynox
- * wrote, that stands after the first line or after its question mark, which the web UI would
- * otherwise cut (a reply that goes
- * to another address than the sender, every guest removed). The engine decides which sentence
+ * wrote, which the web UI would otherwise cut or lose among the rest: after the first line, after
+ * its question mark, or on the first line before it (a reply that goes to another address than the
+ * sender, every guest removed). The engine decides which sentence
  * that is, because the web UI cannot tell it from the rest of the text. Frame and value keep
  * their kind; only the mark is added.
  */

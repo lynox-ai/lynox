@@ -156,6 +156,18 @@ describe('the sentence the engine keeps in the line', () => {
 	it('without a mark the line is as before', () => {
 		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nDiese Felder ändern sich:\nGäste: keine — alle bisherigen Gäste werden entfernt'))).toBe('Termin [evt_1] ändern');
 	});
+
+	it('a marked run of two values with a space between them keeps both boxes and the space', () => {
+		expect(shown(f('Termin ändern\n'), k(v('a@x.test')), k(f(' ')), k(v('b@x.test'))))
+			.toBe('Termin ändern · [a@x.test] [b@x.test]');
+	});
+
+	it('a marked value between the quotes of the frames around it is seen as quoted', () => {
+		const kept = answeredLine('', [f('Termin ändern\nGast „'), k(v('a"b@x.test')), f('“ entfernen')]).find((s) => s.kind === 'value' && s.text.includes('b@x.test'));
+		expect(kept, 'positive control: the marked value is in the line').toBeDefined();
+		expect(kept?.quoted).toBe(true);
+		expect(kept?.marks).toEqual({ open: '„', close: '“' });
+	});
 });
 
 // The engine's own line for a mail to few recipients: it stands for the question only

@@ -47,26 +47,71 @@ describe('the line of an answered question', () => {
 });
 
 describe('a line break inside a value of the folded line', () => {
-	it('shows as a muted sign, read aloud as a break; the opened text keeps the break', async () => {
+	const mountValue = async (value: string): Promise<Element | null> => {
 		app = mount(AnsweredLine, { target: host, props: {
-			question: 'Befehl „rm -rf a\nrm -rf b“ ausführen?',
-			segments: [{ kind: 'frame', text: '⚠ Befehl „' }, { kind: 'value', text: 'rm -rf a\nrm -rf b' }, { kind: 'frame', text: '“ ausführen?' }],
+			question: `Befehl „${value}“ ausführen?`,
+			segments: [{ kind: 'frame', text: '⚠ Befehl „' }, { kind: 'value', text: value }, { kind: 'frame', text: '“ ausführen?' }],
 			state: 'allowed',
 		} });
 		flushSync();
 		await tick();
-		const about = host.querySelector('[data-answered-about]');
+		return host.querySelector('[data-answered-about]');
+	};
+
+	it('shows as a drawn sign, not as a character of the value, read aloud as an image named line break with a space on either side', async () => {
+		const about = await mountValue('rm -rf a\nrm -rf b');
 		const sign = about?.querySelector('[data-value-break]');
-		expect(sign?.textContent).toBe('\u21B5');
-		// Seen, and read aloud as a break, so the value's two lines never touch.
-		expect(sign?.className).not.toContain('sr-only');
-		expect(sign?.getAttribute('aria-hidden')).toBeNull();
+		expect(sign, 'positive control: the sign is there').not.toBeNull();
+		// A drawing, not text: no character a value could hold is it, and a copy does not carry it.
+		expect(sign?.tagName.toLowerCase()).toBe('svg');
+		expect(sign?.textContent).toBe('');
 		expect(sign?.getAttribute('role')).toBe('img');
 		expect(sign?.getAttribute('aria-label')).toBe('Zeilenumbruch');
-		expect(about?.textContent).not.toContain('\n');
+		expect(sign?.getAttribute('class')).toContain('text-accent-text');
+		// A space on either side, for a screen reader only, so the name never runs into the value's words.
+		expect(sign?.previousElementSibling?.className).toBe('sr-only');
+		expect(sign?.previousElementSibling?.textContent).toBe(' ');
+		expect(sign?.nextElementSibling?.className).toBe('sr-only');
+		expect(sign?.nextElementSibling?.textContent).toBe(' ');
+		expect(about?.textContent).toContain('rm -rf a  rm -rf b');
 		const whole = host.querySelector('[data-answered-whole]');
 		expect(whole?.querySelector('[data-value-break]')).toBeNull();
 		expect(whole?.textContent).toContain('rm -rf a\nrm -rf b');
+	});
+
+	it('a value that holds the sign itself shows it as its code point, never as the break', async () => {
+		const about = await mountValue('rm -rf a\u21B5rm -rf b');
+		expect(about?.querySelector('[data-value-break]')).toBeNull();
+		expect(about?.querySelector('[data-value-codepoint]')?.textContent).toBe('\u27E8U+21B5\u27E9');
+		expect(about?.textContent).not.toContain('\u21B5');
+	});
+});
+
+describe('the opened text wraps as the card does', () => {
+	it('a question mark after a value stands with the value\'s box in one row, as on the card', async () => {
+		app = mount(AnsweredLine, { target: host, props: {
+			question: 'Seite auf „docs.example.ch“ lesen?\nEin Ja gilt nur für dieses eine Lesen.',
+			segments: [{ kind: 'frame', text: 'Seite auf ' }, { kind: 'value', text: 'docs.example.ch' }, { kind: 'frame', text: '? Ein Ja gilt nur für dieses eine Lesen.\nNoch eine Zeile.' }],
+			state: 'allowed',
+		} });
+		flushSync();
+		await tick();
+		const whole = host.querySelector('[data-answered-whole]');
+		const tail = whole?.querySelector('[data-value-tail]');
+		expect(tail, 'positive control: the value and its tail are one unit').not.toBeNull();
+		expect(tail?.querySelector('[data-prompt-value]')?.textContent).toBe('docs.example.ch');
+		expect(tail?.textContent).toBe('docs.example.ch?');
+		// The value breaks only between its pieces, as on the card.
+		expect(whole?.querySelector('[data-prompt-value] wbr')).not.toBeNull();
+	});
+
+	it('a question without segments that ends on a line break shows no empty last row', async () => {
+		app = mount(AnsweredLine, { target: host, props: { question: 'Weiter?\n', state: 'allowed' } });
+		flushSync();
+		await tick();
+		const whole = host.querySelector('[data-answered-whole]');
+		expect(whole?.textContent).toBe('Weiter?');
+		expect(whole?.querySelector('br')).toBeNull();
 	});
 });
 

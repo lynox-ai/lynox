@@ -552,22 +552,42 @@ describe('ChatView wiring', () => {
 		expect(allHtml.map((n) => code(source, n['expression']).slice(0, 18))).toEqual(['chatError.replace(']);
 		expect(svelteNodes(ast).filter((n) => n.type === 'UseDirective' && n['name'] === 'insertChecked')).toHaveLength(1);
 
-		// The field: plain elements and text, and a script that only measures and scrolls.
+		// The field: plain elements and text, its parts drawn by one component, and a script that only
+		// measures and scrolls.
 		const fieldSource = readFileSync(new URL('../components/PromptQuestionField.svelte', import.meta.url), 'utf-8');
 		const field = parse(fieldSource, { modern: true });
 		const inField = svelteNodes(field);
-		expect(inField.filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag|ImportExpression)/.test(n.type))).toEqual([]);
-		// Three ways to reuse markup, and only these: the field's own snippet for a segment, rendered in
-		// the head and in each line, and inside it the snippet for a value's box, rendered with the
-		// frame's mark after it or alone, and the one for the text of the engine's code block. Inside
-		// the box's snippet and the block's, no way to markup; inside the segment's, none but those two.
-		expect(inField.filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}', '{@renderpart(b)}', '{@renderpart(b)}']);
-		const snippets = inField.filter((n) => n.type === 'SnippetBlock');
-		expect(snippets.map((n) => code(fieldSource, n['expression']))).toEqual(['box', 'code', 'part']);
+		expect(inField.filter((n) => /^(HtmlTag|RenderTag|SnippetBlock|Svelte|UseDirective|AttachTag|ImportExpression)/.test(n.type))).toEqual([]);
+		// The one component is the parts' own, given the head and each line as they are, and nothing else.
+		expect(inField.filter((n) => n.type === 'Component').map((n) => code(fieldSource, n))).toEqual(['<PromptPartssegs={head}/>', '<PromptPartssegs={line}/>']);
+		// The parts: plain elements and text and no script but the prop. Three ways to reuse markup, and
+		// only these: the snippet for a segment, rendered for each part, and inside it the snippet for a
+		// value's box, rendered with the frame's mark after it or alone, and the one for the text of the
+		// engine's code block. Inside the box's snippet and the block's, no way to markup; inside the
+		// segment's, none but those two.
+		const partsSource = readFileSync(new URL('../components/PromptParts.svelte', import.meta.url), 'utf-8');
+		const parts = parse(partsSource, { modern: true });
+		const inParts = svelteNodes(parts);
+		expect(inParts.filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag|ImportExpression|BindDirective)/.test(n.type))).toEqual([]);
+		expect(inParts.filter((n) => n.type === 'RenderTag').map((n) => code(partsSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}', '{@renderpart(b)}']);
+		const snippets = inParts.filter((n) => n.type === 'SnippetBlock');
+		expect(snippets.map((n) => code(partsSource, n['expression']))).toEqual(['box', 'code', 'part']);
 		expect(svelteNodes(snippets[0]!['body']).filter((n) => /^(HtmlTag|RenderTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
 		expect(svelteNodes(snippets[1]!['body']).filter((n) => /^(HtmlTag|RenderTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
 		expect(svelteNodes(snippets[2]!['body']).filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
-		expect(svelteNodes(snippets[2]!['body']).filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}']);
+		expect(svelteNodes(snippets[2]!['body']).filter((n) => n.type === 'RenderTag').map((n) => code(partsSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}']);
+		expect(inParts.filter((n) => n.type === 'VariableDeclarator').map((n) => code(partsSource, n))).toEqual(['{segs}:Props=$props()']);
+		expect(inParts.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort()).toEqual(['../utils/value-box.js', '../utils/value-breaks.js']);
+		expect(inParts.filter((n) => n.type === 'MemberExpression' && n['computed'])).toEqual([]);
+		expect(inParts.filter((n) => n.type === 'AssignmentExpression')).toEqual([]);
+		// Its script whole: no module script, and in the instance the two imports, the props' type and
+		// the props, nothing else; the one call in it is `$props()`. Nowhere in the file, template
+		// included, is a method called by name, so no DOM call can slip in under a known one.
+		expect(parts.module ?? null).toBeNull();
+		expect((parts.instance!.content as unknown as { body: SvelteNode[] }).body.map((n) => n.type)).toEqual(['ImportDeclaration', 'ImportDeclaration', 'TSInterfaceDeclaration', 'VariableDeclaration']);
+		expect(svelteNodes(parts.instance).filter((n) => n.type === 'CallExpression').map((n) => code(partsSource, n))).toEqual(['$props()']);
+		expect(inParts.filter((n) => n.type === 'CallExpression' && (n['callee'] as SvelteNode).type === 'MemberExpression').map((n) => code(partsSource, n))).toEqual([]);
+		expect(parts.css).toBeNull();
 		// Its markup as a whole, classes included: every line and the head shown as text, none
 		// clipped or left out, none hidden but a pair of the frame's marks a value's box holds and a
 		// quoted value's escapes, both for a screen reader and a copy (`VALUE_MARK_CLASS`), no further
@@ -580,10 +600,11 @@ describe('ChatView wiring', () => {
 		// A line that is not the last and not empty ends in a newline as text, so a copy keeps the line
 		// break in every browser (Firefox runs a boxed value into the next line without it).
 		// A change here is a change to the boundary and is made on purpose, by updating this line.
-		const markup = (field.fragment.nodes as unknown as SvelteNode[])
+		const markupOf = (src: string, ast: { fragment: { nodes: unknown[] } }): string => (ast.fragment.nodes as unknown as SvelteNode[])
 			.filter((n) => n.type !== 'Comment' && !(n.type === 'Text' && !String(n['data']).trim()))
-			.map((n) => code(fieldSource, n)).join('');
-		expect(markup).toBe("{#snippetbox(seg:BoxedSegment)}<bdidata-prompt-valuedata-foreign-valuedir={valueDirection(seg.text)}class={VALUE_BOX_CLASS}>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippetcode(seg:BoxedSegment)}<bdidata-prompt-valuedata-prompt-codedir='ltr'>{seg.text}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.block===true}{@rendercode(b.seg)}{b.tail}{:elseifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'>{#eachboxedTails(head)asb,i(i)}{@renderpart(b)}{/each}</div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-linedata-prompt-block-line={block.at(i)===true?'':undefined}class={block.at(i)===true?BLOCK_LINE_CLASS:'block'}>{#ifline.length===0}<br/>{:else}{#eachboxedTails(line)asb,j(j)}{@renderpart(b)}{/each}{#ifi<lines.length-1}{LINE_END}{/if}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
+			.map((n) => code(src, n)).join('');
+		expect(markupOf(partsSource, parts)).toBe("{#snippetbox(seg:BoxedSegment)}<bdidata-prompt-valuedata-foreign-valuedir={valueDirection(seg.text)}class={VALUE_BOX_CLASS}>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippetcode(seg:BoxedSegment)}<bdidata-prompt-valuedata-prompt-codedir='ltr'>{seg.text}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.block===true}{@rendercode(b.seg)}{b.tail}{:elseifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}{#eachboxedTails(segs)asb,i(i)}{@renderpart(b)}{/each}");
+		expect(markupOf(fieldSource, field)).toBe("<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'><PromptPartssegs={head}/></div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-linedata-prompt-block-line={block.at(i)===true?'':undefined}class={block.at(i)===true?BLOCK_LINE_CLASS:'block'}>{#ifline.length===0}<br/>{:else}<PromptPartssegs={line}/>{#ifi<lines.length-1}{LINE_END}{/if}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
 		expect(field.css).toBeNull();
 		// The engine's code block: its lines on one ground with a bar, in a fixed-width font, nothing of
 		// them hidden or clipped. Pinned like the box's classes.
@@ -604,7 +625,7 @@ describe('ChatView wiring', () => {
 		expect(inField.filter((n) => (n.type === 'VariableDeclarator' && !code(fieldSource, n).includes('$props(') && names(n['id'] as SvelteNode).some((x) => x === 'head' || x === 'lines'))
 			|| (n.type === 'AssignmentExpression' && names(n['left'] as SvelteNode).some((x) => x === 'head' || x === 'lines')))).toEqual([]);
 		expect(inField.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort())
-			.toEqual(['../i18n.svelte.js', '../utils/pipeline-status.js', '../utils/prompt-head.js', '../utils/value-box.js', '../utils/value-breaks.js', 'svelte']);
+			.toEqual(['../i18n.svelte.js', '../utils/pipeline-status.js', '../utils/prompt-head.js', '../utils/value-box.js', './PromptParts.svelte', 'svelte']);
 		// Every DOM call is named, none is computed, and no property is written: a
 		// way to markup (innerHTML, setHTMLUnsafe, a parser) cannot slip in under a known name.
 		const members = inField.filter((n) => n.type === 'MemberExpression');
