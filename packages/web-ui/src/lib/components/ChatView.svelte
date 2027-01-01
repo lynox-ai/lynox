@@ -137,7 +137,7 @@
 	import ThinkingLine from './ThinkingLine.svelte';
 	import AnsweredLine from './AnsweredLine.svelte';
 	import FoldedLine from './FoldedLine.svelte';
-	import { answeredLine } from '../utils/answered-line.js';
+	import { answeredLine, answeredLineText } from '../utils/answered-line.js';
 	import type { PromptSegment } from '../stores/chat.svelte.js';
 	import { setPromptAttention, clearPromptAttention } from '../utils/prompt-attention.js';
 	import StreamingActivityBar from './StreamingActivityBar.svelte';
@@ -3974,7 +3974,7 @@
 					{/if}
 				</svg>
 				<div class="flex-1 min-w-0">
-					<div class="text-xs text-text-subtle truncate" title={inflightLine.map((s) => s.text).join('')} data-answered-running-line><FoldedLine segs={inflightLine} /></div>
+					<div class="text-xs text-text-subtle truncate" title={answeredLineText(inflightLine)} data-answered-running-line><FoldedLine segs={inflightLine} /></div>
 					<div class="flex items-center gap-2 text-sm text-text-muted mt-0.5">
 						<svg class="h-3.5 w-3.5 animate-spin text-accent shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>

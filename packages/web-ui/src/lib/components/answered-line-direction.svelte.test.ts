@@ -58,19 +58,22 @@ describe('a line break inside a value of the folded line', () => {
 		return host.querySelector('[data-answered-about]');
 	};
 
-	it('shows as a sign drawn by the style sheet, not as a character of the value, read aloud as a break with a space on either side', async () => {
+	it('shows as a drawn sign, not as a character of the value, read aloud as an image named line break with a space on either side', async () => {
 		const about = await mountValue('rm -rf a\nrm -rf b');
 		const sign = about?.querySelector('[data-value-break]');
 		expect(sign, 'positive control: the sign is there').not.toBeNull();
-		// Out of the text: no character a value could hold looks like it, and a copy does not carry it.
+		// A drawing, not text: no character a value could hold is it, and a copy does not carry it.
+		expect(sign?.tagName.toLowerCase()).toBe('svg');
 		expect(sign?.textContent).toBe('');
-		expect(sign?.getAttribute('aria-hidden')).toBe('true');
-		expect(sign?.className).toContain("before:content-['\u21B5']");
-		expect(sign?.className).toContain('text-accent-text');
-		const name = about?.querySelector('[data-value-break-name]');
-		expect(name?.className).toContain('sr-only');
-		expect(name?.textContent).toBe(' Zeilenumbruch ');
-		expect(about?.textContent).toContain('rm -rf a Zeilenumbruch rm -rf b');
+		expect(sign?.getAttribute('role')).toBe('img');
+		expect(sign?.getAttribute('aria-label')).toBe('Zeilenumbruch');
+		expect(sign?.getAttribute('class')).toContain('text-accent-text');
+		// A space on either side, for a screen reader only, so the name never runs into the value's words.
+		expect(sign?.previousElementSibling?.className).toBe('sr-only');
+		expect(sign?.previousElementSibling?.textContent).toBe(' ');
+		expect(sign?.nextElementSibling?.className).toBe('sr-only');
+		expect(sign?.nextElementSibling?.textContent).toBe(' ');
+		expect(about?.textContent).toContain('rm -rf a  rm -rf b');
 		const whole = host.querySelector('[data-answered-whole]');
 		expect(whole?.querySelector('[data-value-break]')).toBeNull();
 		expect(whole?.textContent).toContain('rm -rf a\nrm -rf b');
@@ -79,7 +82,7 @@ describe('a line break inside a value of the folded line', () => {
 	it('a value that holds the sign itself shows it as its code point, never as the break', async () => {
 		const about = await mountValue('rm -rf a\u21B5rm -rf b');
 		expect(about?.querySelector('[data-value-break]')).toBeNull();
-		expect(about?.querySelector('[data-value-codepoint]')?.textContent).toBe('U+21B5');
+		expect(about?.querySelector('[data-value-codepoint]')?.textContent).toBe('\u27E8U+21B5\u27E9');
 		expect(about?.textContent).not.toContain('\u21B5');
 	});
 });

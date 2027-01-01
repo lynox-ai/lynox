@@ -1,5 +1,6 @@
+import { printCodePoint } from '../hidden-chars.js';
 import { promptBarSegments, wholeQuestionAsWords, type BarSegment } from './prompt-bar.js';
-import { boxedSegments, type BoxedSegment } from './value-box.js';
+import { boxedSegments, pieceParts, type BoxedSegment } from './value-box.js';
 
 /** The words a question ends on that offer the button, not what was asked: "… — Allow?", and for a
  *  request that carries data "… — Allow outbound data?". Read in lynox's own last words only. */
@@ -74,7 +75,8 @@ function keptSentences(all: readonly BarSegment[]): BoxedSegment[] {
 		if (run === null) { run = []; runs.push(run); }
 		run.push(i);
 	});
-	// Boxed in the whole question, so a value quoted by the frames around its run is seen as quoted.
+	// For a run of values only: boxed in the whole question, so a value quoted by the frames around
+	// its run is seen as quoted. A run with words is read on its own (`promptBarSegments`).
 	const boxed = boxedSegments(all.map((s) => ({ kind: s.kind, text: s.text })));
 	const out: BoxedSegment[] = [];
 	for (const r of runs) {
@@ -103,6 +105,13 @@ function valuesOnly(run: readonly number[], all: readonly BarSegment[], boxed: r
 	}
 	while (out.at(-1)?.kind === 'frame') out.pop();
 	return out;
+}
+
+/** The line as plain text, for a tooltip: a value with the marks its box holds and without the
+ *  escapes the box hides, a line break in it as the sign the line shows. */
+export function answeredLineText(line: readonly BoxedSegment[]): string {
+	return line.map((s) => (s.kind !== 'value' || s.block === true ? s.text
+		: `${s.marks?.open ?? ''}${pieceParts(s.text, s.quoted === true).filter((p) => !p.hidden).map((p) => p.text).join('').replaceAll('\u21B5', printCodePoint('\u21B5', true)).replace(/\r?\n/gu, ' \u21B5 ')}${s.marks?.close ?? ''}`)).join('');
 }
 
 function withoutOffer(line: BoxedSegment[]): BoxedSegment[] {
