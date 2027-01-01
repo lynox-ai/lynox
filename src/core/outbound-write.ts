@@ -569,6 +569,24 @@ const RETARGETING_HEADER_LETTERS: ReadonlySet<string> = new Set([...RETARGETING_
 const RETARGETING_FAMILY_LETTERS: readonly string[] = RETARGETING_FAMILIES.map(headerLetters);
 const CLIENT_ADDRESS_LETTERS = headerLetters('x-forwarded-for');
 
+/**
+ * The re-targeting headers a front end reads a PATH from (`X-Original-URL`, `X-Rewrite-URL` and
+ * their families, `X-Forwarded-Prefix`, `X-Forwarded-Path`, the bare `X-Forwarded`): on a read
+ * they can move it onto another route than the one its URL names, a plugin's door among them. A
+ * header that names only a host (`Host`, `X-Forwarded-Host`, `Forwarded`) leaves the path the
+ * gate read ({@link doorReadReasons}).
+ */
+const PATH_RETARGETING_LETTERS: readonly string[] = ['x-original', 'x-rewrite'].map(headerLetters);
+const PATH_FORWARDED_LETTERS: ReadonlySet<string> = new Set(['x-forwarded', 'x-forwarded-prefix', 'x-forwarded-path'].map(headerLetters));
+
+/** The first header that can re-target a read onto another path ({@link PATH_RETARGETING_LETTERS}), by name. */
+export function pathRetargetingHeader(headers: Readonly<Record<string, string>>): string | undefined {
+  return Object.keys(headers).find((raw) => {
+    const name = headerLetters(raw);
+    return PATH_FORWARDED_LETTERS.has(name) || PATH_RETARGETING_LETTERS.some((family) => name.startsWith(family));
+  });
+}
+
 export function isRetargetingHeaderName(raw: string): boolean {
   const name = headerLetters(raw);
   if (RETARGETING_HEADER_LETTERS.has(name)) return true;
@@ -2192,13 +2210,17 @@ export function pluginDoorOffer(url: string, method: string, body: BodyReadings 
  * registered one, so a route whose namespace is read exactly, and is no payment provider's, is not
  * counted; one whose namespace is not read exactly (a payment provider's among them,
  * {@link pluginDoorNameOf}) is, as it holds a write whatever the owner allowed. Read with no
- * door allowed: the owner's yes that treats a door like other writes is a yes for writes, and a read
+ * door allowed (a route WordPress may serve other than the one read counts, as for a write): the
+ * owner's yes that treats a door like other writes is a yes for writes, and a read
  * through the door is not the same promise.
  */
 export function doorReadReasons(url: string, headers?: Readonly<Record<string, string>>): readonly string[] {
   const reading = readWriteRequest(url, undefined, headers, NO_DOOR_ALLOWS);
   const says = new Set<string>();
   if (reading.unclearWhy === 'legacy_api') says.add(UNCLEAR_SAYS.legacy_api);
+  // A route WordPress may serve that is not the one read (a key PHP renames to `rest_route`, a
+  // path it decodes otherwise), as for a write ({@link outboundEffectReasons}): a plugin's may be it.
+  if (reading.unclearWhy === 'route' || mayReachTwoRoutes(reading)) says.add(UNCLEAR_SAYS.route);
   for (const { door, name } of reading.doorKeys) {
     if (door !== 'rest' || name === null) says.add(PLUGIN_DOOR_SAYS[door]);
   }

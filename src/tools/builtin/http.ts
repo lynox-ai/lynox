@@ -51,7 +51,7 @@ import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallS
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, doorReadReasons, PLUGIN_DOOR_READ_WAY, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, doorReadReasons, pathRetargetingHeader, PLUGIN_DOOR_READ_WAY, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyAdminApiVersion, shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
@@ -3790,6 +3790,12 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     if (retarget !== undefined) {
       blockedVerbatim(`Blocked: ${writeShown} to ${service()} sets a header that re-targets the request (${retarget.trim().toLowerCase()}), which a write may not do. Send it without one.`);
     }
+    // On a read, a header a front end reads a path from can move it onto a plugin's door that runs
+    // its action on a read as well (`doorReadReasons` reads the URL, not the header), unasked.
+    const readRetarget = writes ? undefined : pathRetargetingHeader(headers);
+    if (readRetarget !== undefined) {
+      blockedVerbatim(`Blocked: ${method.trim().toUpperCase()} to ${service()} sets a header that re-targets the request (${readRetarget.trim().toLowerCase()}), which can move a read onto a plugin's own door that runs the plugin's action. Send it without one.`);
+    }
 
     // A GraphQL endpoint takes a read and every mutation the token can run as the same POST to
     // the same path. So a write there is read as the document it sends (`graphqlWrite`): one the
@@ -4698,15 +4704,24 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // A hop that would read through a plugin's door (`doorReadReasons`) is not followed, in any
       // run and after any request (a read, or a write a 301, 302 or 303 turns into a GET): sent
       // directly such a read is asked, and no one can be asked in the middle of a redirect. Only the
-      // read the question showed is followed, where that read was asked: the same key, with empty
-      // segments dropped, as a write's hop (`writeKey`).
+      // read the question showed is followed, where that read was asked, as a write's hop is: on
+      // the asked host and service, by the same key with empty segments dropped (`writeKey`), on
+      // one hop at most, and never to the very target it came from (a retry, not a move). The
+      // caller's own hop check speaks first, with its own words.
       const askedDoorRead = doorRead ? writeKey(askedUrl, headers, 'drop') : null;
+      let doorHopFollowed = false;
+      let hopFrom = input.url;
       const hopHook: typeof readHops = (nextUrl, hopMethod, hopHeaders) => {
-        if (isReadMethod(hopMethod.toUpperCase()) && doorReadReasons(nextUrl, hopHeaders).length > 0
-          && (askedDoorRead === null || writeKey(new URL(nextUrl), hopHeaders, 'drop') !== askedDoorRead)) {
-          throw new PluginDoorHopRefused(nextUrl);
-        }
         readHops?.(nextUrl, hopMethod, hopHeaders);
+        if (isReadMethod(hopMethod.toUpperCase()) && doorReadReasons(nextUrl, hopHeaders).length > 0) {
+          const next = new URL(nextUrl);
+          const covered = askedDoorRead !== null && !doorHopFollowed && !sameTarget(hopFrom, nextUrl)
+            && normalizeApprovalHost(next.hostname) === approvalHost && sameServiceOnHost(askedUrl, next)
+            && writeKey(next, hopHeaders, 'drop') === askedDoorRead;
+          if (!covered) throw new PluginDoorHopRefused(nextUrl);
+          doorHopFollowed = true;
+        }
+        hopFrom = nextUrl;
       };
       const { response, finalUrl: finalRequestUrl, answered: answeredHopUrls, writeFollowedAsRead, sent } = await Promise.race([
         fetchWithValidatedRedirects(input.url, opts, { surface: 'full-control', ackHosts: guardedAckHosts }, toolContext, redirectGuard, attachedAuthSlot, (v) => agent.secretStore?.containsSecret(v) ?? false, hopHook, auth.pass, (write) => { carriedWrite = write; }, (again) => { againWrite = again; }),

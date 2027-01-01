@@ -11482,7 +11482,7 @@ describe('write approvals for the write the question showed (270)', () => {
         expect(prompt.mock.calls[0]![1]).not.toContain('allow-door');
       });
 
-      it('refuses it unattended with its reason and the way out, under a grant for it too, and sends nothing', async () => {
+      it('refuses it unattended with its reason and the way out, and sends nothing', async () => {
         const fetchMock = vi.fn().mockImplementation(async () => ok());
         vi.stubGlobal('fetch', fetchMock);
         const refused = await visible(DOOR_GET, unattended(grantFor('GET', '/*')));
@@ -11506,6 +11506,74 @@ describe('write approvals for the write the question showed (270)', () => {
         await visible({ url: 'https://shop.example/wp-json/wc/v3/products/1', method: 'GET' }, plain);
         expect(none).not.toHaveBeenCalled();
         expect(fetchMock).toHaveBeenCalledTimes(6);
+      });
+
+      it('asks for a read whose query names a route under a key PHP renames to rest_route', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270({ answer: 'deny' });
+        await visible({ url: 'https://shop.example/?rest.route=/stripe/v1/return/7', method: 'GET' }, agent);
+        expect(question(prompt, 0)).toContain(` Reason: ${ROUTE_SAYS}.`);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('asks for a HEAD through such a door', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { agent, prompt } = agent270({ answer: 'deny' });
+        await visible({ url: DOOR_GET.url, method: 'HEAD' }, agent);
+        expect(question(prompt, 0)).toContain(" — Call this route and possibly run a plugin's action?");
+      });
+
+      it('refuses a read that sets a header re-targeting it, and sends nothing; CONTROL: the same read without it is sent', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        const refused = await visible({ url: 'https://shop.example/', method: 'GET', headers: { 'X-Original-URL': '/wp-admin/admin-ajax.php?action=acme_pay' } }, agent);
+        expect(refused).toContain("Blocked: GET to shop.example sets a header that re-targets the request (x-original-url), which can move a read onto a plugin's own door that runs the plugin's action. Send it without one.");
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(prompt).not.toHaveBeenCalled();
+        await visible({ url: 'https://shop.example/', method: 'GET' }, agent);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('follows an asked door read once to the address it showed, with empty segments dropped', async () => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wc-api/acme_return/' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        await visible({ url: 'https://shop.example/wc-api/acme_return', method: 'GET' }, agent);
+        expect(prompt).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not follow an asked door read a second time, nor to the very address it came from', async () => {
+        const looping = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wc-api/acme_return/' } }))
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wc-api/acme_return' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', looping);
+        const { agent } = agent270();
+        await expect(visible({ url: 'https://shop.example/wc-api/acme_return', method: 'GET' }, agent)).rejects.toThrow(PLUGIN_DOOR_REDIRECT_REFUSAL);
+        expect(looping).toHaveBeenCalledTimes(2);
+        const retry = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wc-api/acme_return' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', retry);
+        await expect(visible({ url: 'https://shop.example/wc-api/acme_return', method: 'GET' }, agent)).rejects.toThrow(PLUGIN_DOOR_REDIRECT_REFUSAL);
+        expect(retry).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not follow an asked door read to the same address on another host, port or scheme', async () => {
+        const { agent } = agent270();
+        for (const location of ['https://shop-b.example/?wc-ajax=acme_x&order=7', 'https://shop.example:8443/?wc-ajax=acme_x&order=7', 'http://shop.example/?wc-ajax=acme_x&order=7']) {
+          const fetchMock = vi.fn()
+            .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location } }))
+            .mockResolvedValue(ok());
+          vi.stubGlobal('fetch', fetchMock);
+          await expect(visible(DOOR_GET, agent)).rejects.toThrow(PLUGIN_DOOR_REDIRECT_REFUSAL);
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+        }
       });
 
       // No one can be asked in the middle of a redirect: a hop that would read through such a door
