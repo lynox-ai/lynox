@@ -387,6 +387,17 @@ interface PersistedChat {
 	/** A chat opened with "Plan in a new chat" → the chat that only reads it came from, kept once
 	 *  the server took the new chat's first run: the way back. On this device only. */
 	origins?: Record<string, string>;
+	/** Written by every client that takes a message's chips only from a `suggest_follow_ups` call
+	 *  the engine made. A saved root without it is older, and the chips it kept may come from a
+	 *  reply's text trailer, past the engine's filters: they are dropped on read
+	 *  ({@link withoutTrailerChips}), and the thread's server copy brings the real ones back. */
+	chipsFromCallOnly?: true;
+}
+
+/** A saved thread without chips, for a root written before {@link PersistedChat.chipsFromCallOnly}. */
+function withoutTrailerChips(list: unknown): ChatMessage[] {
+	if (!Array.isArray(list)) return [];
+	return list.map((m) => (m !== null && typeof m === 'object' && 'followUps' in m ? (({ followUps: _old, ...rest }) => rest)(m as ChatMessage) : m) as ChatMessage);
 }
 
 /** The `origins` of a saved root, each a pair of ids; anything else in it is dropped. */
@@ -411,13 +422,16 @@ function readPersistedRoot(): PersistedChat {
 			const sid = typeof raw.sessionId === 'string' ? raw.sessionId : null;
 			return {
 				sessionId: sid,
-				threads: sid ? { [sid]: raw.messages } : {},
+				threads: sid ? { [sid]: withoutTrailerChips(raw.messages) } : {},
 			};
 		}
 		const origins = readOrigins(raw.origins);
+		const savedThreads = raw.threads ?? {};
+		const threads = raw.chipsFromCallOnly === true ? savedThreads
+			: Object.fromEntries(Object.entries(savedThreads).map(([id, list]) => [id, withoutTrailerChips(list)]));
 		return {
 			sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : null,
-			threads: raw.threads ?? {},
+			threads,
 			...(raw.queues ? { queues: raw.queues } : {}),
 			...(origins ? { origins } : {}),
 		};
@@ -449,7 +463,7 @@ function writePersistedRoot(root: PersistedChat): void {
 	try {
 		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
 		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, frames: _frames, ...rest }) => rest)(m) : m)) : list]));
-		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
+		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads, chipsFromCallOnly: true }));
 	}
 	catch { /* quota exceeded */ }
 }
@@ -3466,21 +3480,14 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 		case 'tool_call': {
 			const toolName = String(data['name'] ?? '');
 			const toolInput = data['input'];
-			// suggest_follow_ups is a terminal, INVISIBLE tool: its input IS the
-			// follow-up pills. Populate them directly and render nothing — no tool
-			// card, no context flash, not pushed to toolCalls/blocks. The turn ends
-			// server-side (endsTurn), so no further model output follows.
-			if (toolName === 'suggest_follow_ups') {
-				// A CHILD's suggestions are not the main agent's. This short-circuit sat above
-				// `recordToolCall`, which is the one function that routes by attribution — so
-				// it was the single path that falsified the guarantee stated three lines below
-				// it, and a spawned sub-agent's chips replaced the ones the user was looking at.
-				// Dropped rather than rendered elsewhere: a child's follow-ups have no surface.
-				if (isChildEvent(data['subAgentId'], data['subAgent'])) break;
-				const fu = followUpsFromToolInput(toolInput);
-				if (fu.length > 0) msg.followUps = fu;
-				break;
-			}
+			// suggest_follow_ups is an INVISIBLE tool: render nothing — no tool card, no context
+			// flash, not pushed to toolCalls/blocks — and set no chips from it here. The chips come
+			// only from the call the engine makes after the run, which arrives after `done` and is
+			// read there (`drainLateFollowUps`); the engine filters that call. One during the run is
+			// the turn's model calling a tool it was never offered: the engine refuses it, but the
+			// event goes out first, with the model's input, past every filter. A child's call is
+			// dropped the same way.
+			if (toolName === 'suggest_follow_ups') break;
 			// One function owns the routing so a child's call CANNOT land in the main
 			// agent's list — see recordToolCall. It reports where the event went; the
 			// streaming indicator follows, and a dropped event moves nothing.

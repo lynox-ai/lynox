@@ -72,6 +72,14 @@ function stripInvisible(s: string): string {
 	return s.replace(/[\p{Cf}\p{Cc}]/gu, '').trim();
 }
 
+/** An item of a bare trailer: a string `label` and `task`, and no other key. */
+function isTrailerItem(item: unknown): boolean {
+	if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
+	const keys = Object.keys(item);
+	return keys.length === 2 && typeof (item as Record<string, unknown>)['label'] === 'string'
+		&& typeof (item as Record<string, unknown>)['task'] === 'string';
+}
+
 export function parseFollowUps(text: string): { suggestions: FollowUpSuggestion[]; cleanText: string } {
 	// Locate the follow-up block: preferred wrapped <follow_ups>…</follow_ups>, else a bare array
 	// anchored at the end, else the LAST label+task array anywhere (so trailing prose after the
@@ -121,6 +129,10 @@ export function parseFollowUps(text: string): { suggestions: FollowUpSuggestion[
 	// Not a follow-up block → leave the text completely untouched (never strip mid-text JSON).
 	if (!Array.isArray(parsed)) return { suggestions: [], cleanText: text };
 
+	// A bare array is taken for a trailer only in the trailer's own shape: every item an object with
+	// a string `label` and `task` and no other key. Nothing asks for the trailer any more, so an
+	// array with any other key, or an item of another shape, is reply content and stays in the text.
+	if (!wrapped && !parsed.every(isTrailerItem)) return { suggestions: [], cleanText: text };
 	const suggestions = normalizeSuggestions(parsed);
 	if (suggestions.length === 0) return { suggestions: [], cleanText: text };
 
@@ -172,14 +184,14 @@ export function followUpsFromToolInput(input: unknown): FollowUpSuggestion[] {
 }
 
 /**
- * The chips of a stored turn: the input of its LAST `suggest_follow_ups` call. A turn can hold
- * two (the model is asked once more for a reply it left out and may suggest again), and the live
- * view shows the later set, since each call replaces the chips; a reload must show the same.
+ * The chips of a stored turn: the input of its LAST `suggest_follow_ups` call that did not fail.
+ * A failed one is the turn's model calling the tool it was never offered, which the engine
+ * refused: its input passed none of the engine's filters, so it gives no chips.
  */
 export function followUpsFromToolCalls(
-	toolCalls: ReadonlyArray<{ name: string; input?: unknown }> | undefined,
+	toolCalls: ReadonlyArray<{ name: string; input?: unknown; status?: string }> | undefined,
 ): FollowUpSuggestion[] {
-	const call = toolCalls?.findLast((t) => t.name === 'suggest_follow_ups');
+	const call = toolCalls?.findLast((t) => t.name === 'suggest_follow_ups' && t.status !== 'error');
 	return call ? followUpsFromToolInput(call.input) : [];
 }
 
@@ -235,8 +247,10 @@ export interface FollowUpHistoryMessage {
  * one would show what the engine dropped.
  */
 export function stripFollowUpTrailer(m: FollowUpHistoryMessage): void {
-	if (!m.content || parseFollowUps(m.content).suggestions.length === 0) return;
-	m.content = parseFollowUps(m.content).cleanText;
+	if (!m.content) return;
+	const parsed = parseFollowUps(m.content);
+	if (parsed.suggestions.length === 0) return;
+	m.content = parsed.cleanText;
 	const lastBlock = m.blocks?.at(-1);
 	if (lastBlock && lastBlock.type === 'text' && typeof lastBlock.text === 'string') {
 		lastBlock.text = parseFollowUps(lastBlock.text).cleanText;

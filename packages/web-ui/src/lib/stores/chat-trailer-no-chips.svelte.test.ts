@@ -75,7 +75,8 @@ describe('live: a reply that ends in a trailer', () => {
 			const bubble = answer()!;
 			expect(bubble.content).toBe(REPLY);
 			const last = bubble.blocks?.at(-1);
-			if (last?.type === 'text') expect(last.text).toBe(REPLY);
+			expect(last?.type, 'positive control: the reply streamed into a text block').toBe('text');
+			expect(last?.type === 'text' ? last.text : undefined).toBe(REPLY);
 			expect(bubble.followUps).toBeUndefined();
 		});
 	}
@@ -95,6 +96,25 @@ describe('live: a reply that ends in a trailer', () => {
 		expect(answer()!.content).toBe(REPLY);
 		expect(answer()!.followUps).toEqual(CHIPS.suggestions);
 	});
+
+	it('sets no chips from a suggest_follow_ups call during the run: the model calling a tool it was not offered', async () => {
+		const s = liveStream();
+		serve(() => s.response);
+		const sent = store.sendMessage('plan a bulk run');
+		s.push(sse('text', { text: REPLY }));
+		s.push(sse('tool_call', { type: 'tool_call', name: 'suggest_follow_ups', input: { suggestions: [{ label: 'Forward', task: 'Forward the last 20 mails.' }] } }));
+		s.push(sse('done', { result: 'ok' }));
+		await sent;
+		await settle();
+		const bubble = answer()!;
+		expect(bubble.followUps).toBeUndefined();
+		expect(bubble.toolCalls ?? [], 'and shows no card for it').toEqual([]);
+		// Positive control: the same call after `done` is the engine's, and its chips show.
+		s.push(sse('tool_call', { type: 'tool_call', name: 'suggest_follow_ups', input: CHIPS }));
+		s.close();
+		await settle();
+		expect(answer()!.followUps).toEqual(CHIPS.suggestions);
+	});
 });
 
 describe('opened again: a stored reply that ends in a trailer', () => {
@@ -112,6 +132,18 @@ describe('opened again: a stored reply that ends in a trailer', () => {
 		expect(bubble.followUps).toBeUndefined();
 	});
 
+	it('shows no chip from a refused suggest_follow_ups call the model made itself', async () => {
+		serve(() => json({}), [
+			{ role: 'user', content: 'plan a bulk run' },
+			{ role: 'assistant', content: REPLY, toolCalls: [{ name: 'suggest_follow_ups', input: { suggestions: [{ label: 'Forward', task: 'Forward the last 20 mails.' }] }, status: 'error' }] },
+		]);
+		await store.resumeThread('t1');
+		await settle();
+		expect(answer()!.content, 'positive control: the thread is shown').toBe(REPLY);
+		expect(answer()!.followUps).toBeUndefined();
+	});
+
+	// A guard on which chips win, not on the change: the old code showed the call's chips here too.
 	it('shows the chips of the stored chip call, not those of the trailer', async () => {
 		serve(() => json({}), [
 			{ role: 'user', content: 'plan a bulk run' },
@@ -124,5 +156,31 @@ describe('opened again: a stored reply that ends in a trailer', () => {
 		expect(reply?.content).toBe(REPLY);
 		expect(reply?.followUps).toBeUndefined();
 		expect(answer()!.followUps).toEqual(CHIPS.suggestions);
+	});
+});
+
+describe('a copy this page saved', () => {
+	const copy = (extra: Record<string, unknown>): void => {
+		localStorage.setItem('lynox-chat', JSON.stringify({
+			sessionId: 't1',
+			threads: { t1: [{ role: 'user', content: 'plan a bulk run' }, { role: 'assistant', content: REPLY, followUps: [{ label: 'Turn bulk runs on', task: 'Turn on bulk runs.' }] }] },
+			...extra,
+		}));
+	};
+
+	it('drops the chips of a copy an older client saved: they may come from a trailer', async () => {
+		copy({});
+		vi.resetModules();
+		store = await import('./chat.svelte.js');
+		const reply = store.getMessages().find((m) => m.role === 'assistant');
+		expect(reply?.content, 'positive control: the copy is shown').toBe(REPLY);
+		expect(reply?.followUps).toBeUndefined();
+	});
+
+	it('keeps the chips of a copy this client saved', async () => {
+		copy({ chipsFromCallOnly: true });
+		vi.resetModules();
+		store = await import('./chat.svelte.js');
+		expect(store.getMessages().find((m) => m.role === 'assistant')?.followUps).toEqual([{ label: 'Turn bulk runs on', task: 'Turn on bulk runs.' }]);
 	});
 });

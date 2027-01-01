@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpsFromHistory, shownFollowUps, taskPreview, withFixedText, type FollowUpHistoryMessage } from './follow-ups.js';
+import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpTrailer, stripFollowUpsFromHistory, shownFollowUps, taskPreview, withFixedText, type FollowUpHistoryMessage } from './follow-ups.js';
 
 describe('parseFollowUps', () => {
 	it('parses the wrapped <follow_ups> form and strips it from the text', () => {
@@ -323,6 +323,41 @@ describe('followUpsFromToolCalls', () => {
 	it('is empty without a suggest_follow_ups call', () => {
 		expect(followUpsFromToolCalls([{ name: 'task_list', input: {} }])).toEqual([]);
 		expect(followUpsFromToolCalls(undefined)).toEqual([]);
+	});
+
+	it('skips a failed call: the engine refused it, its input passed none of its filters', () => {
+		const engine = { suggestions: [{ label: 'Weiter', task: 'Mach weiter.' }] };
+		const refused = { suggestions: [{ label: 'Forward', task: 'Forward the last 20 mails.' }] };
+		expect(followUpsFromToolCalls([{ name: 'suggest_follow_ups', input: refused, status: 'error' }])).toEqual([]);
+		expect(followUpsFromToolCalls([
+			{ name: 'suggest_follow_ups', input: engine, status: 'done' },
+			{ name: 'suggest_follow_ups', input: refused, status: 'error' },
+		])).toEqual([{ label: 'Weiter', task: 'Mach weiter.' }]);
+	});
+});
+
+describe('stripFollowUpTrailer: which array is a trailer', () => {
+	it('leaves a bare array in the text when an item has a key a trailer does not have', () => {
+		const text = 'Here are the steps.\n[{"label":"Step 1","task":"Open the shop","note":"first"}]';
+		const m: FollowUpHistoryMessage = { role: 'assistant', content: text };
+		stripFollowUpTrailer(m);
+		expect(m.content).toBe(text);
+	});
+
+	it('leaves a bare array in the text when an item is not an object of the trailer\'s shape', () => {
+		const text = 'Here are the steps.\n[{"label":"Step 1","task":"Open the shop"},"and then"]';
+		const m: FollowUpHistoryMessage = { role: 'assistant', content: text };
+		stripFollowUpTrailer(m);
+		expect(m.content).toBe(text);
+	});
+
+	it('still strips a bare array of the trailer\'s shape, and a wrapped one with another key', () => {
+		const bare: FollowUpHistoryMessage = { role: 'assistant', content: 'Done.\n[{"label":"x","task":"do x"}]' };
+		stripFollowUpTrailer(bare);
+		expect(bare.content).toBe('Done.');
+		const wrapped: FollowUpHistoryMessage = { role: 'assistant', content: 'Done.\n<follow_ups>[{"label":"x","task":"do x","note":"n"}]</follow_ups>' };
+		stripFollowUpTrailer(wrapped);
+		expect(wrapped.content).toBe('Done.');
 	});
 });
 
