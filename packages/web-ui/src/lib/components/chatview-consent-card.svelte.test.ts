@@ -442,7 +442,8 @@ describe('the engine\'s own confirmation', () => {
 		const running = target.querySelector('[data-answered-running-line]');
 		expect(running?.textContent).toBe('E-Mail an a@x.test senden · Betreff Offerte');
 		expect([...(running?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['a@x.test', 'Offerte']);
-		// No tooltip: plain text has no box to keep a value apart; the whole question is in the answered line.
+		// No tooltip: plain text has no box to keep a value apart. The bar stands for seconds, right after
+		// the card that showed the whole question; on a phone a tooltip would not show at all.
 		expect(running?.hasAttribute('title')).toBe(false);
 	});
 
