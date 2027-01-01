@@ -191,6 +191,27 @@ export const STORE_REMOVAL_OWNER_ONLY_TEXT =
 // owner text: someone other than the owner asked to start a failed store erasure again.
 export const STORE_RETRY_OWNER_ONLY_TEXT = "Only the owner can start a store connection's erasure again. Nothing was changed.";
 
+/** The most store connections {@link failedErasureNote} names. */
+export const FAILED_ERASURE_NOTE_MAX = 5;
+const CONNECTION_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * The line an owner's turn carries while store erasures failed and keep their mark: the push
+ * asks the owner to have lynox start them again, and it names none, so the model is told which
+ * and with what. Model-facing only; null when none failed. Only ids of the form a connection id
+ * takes can appear.
+ */
+export function failedErasureNote(ids: readonly string[]): string | null {
+  const named = ids.filter((id) => CONNECTION_ID.test(id)).slice(0, FAILED_ERASURE_NOTE_MAX);
+  if (named.length === 0) return null;
+  const when = 'When the user asks to start the erasure of store data again, or says it is stuck or has stopped,';
+  if (named.length === 1) {
+    return `Instance state: the erasure of store connection "${named[0]}" failed and has stopped. ${when} call api_setup with action "retry_erasure" and id "${named[0]}". The user need not name the store.`;
+  }
+  const list = named.map((id) => `"${id}"`).join(', ');
+  return `Instance state: the erasures of store connections ${list} failed and have stopped. ${when} call api_setup with action "retry_erasure" once for each of these ids, unless the user names only some of them. Then tell the user, for each connection by its id, what the call answered.`;
+}
+
 /**
  * Whether `id` names a store connection: its stored profile (registered or held back by the boot)
  * is of a store preset, or a container is contained for it in either record (a thread the user
@@ -691,6 +712,13 @@ export class ContainmentErasure {
   /** Whether an erasure still holds its mark after it ended failed: the one the owner has to start again. */
   failedOpen(): boolean {
     return this.deps.db.prepare("SELECT 1 FROM containment_erasures WHERE released_at IS NULL AND state = 'failed' LIMIT 1").get() !== undefined;
+  }
+
+  /** The connections whose erasure ended failed and keeps its mark, oldest first, at most {@link FAILED_ERASURE_NOTE_MAX}. */
+  failedIds(): string[] {
+    return (this.deps.db.prepare(
+      "SELECT connection_id FROM containment_erasures WHERE released_at IS NULL AND state = 'failed' ORDER BY marked_at, id LIMIT ?",
+    ).all(FAILED_ERASURE_NOTE_MAX) as Array<{ connection_id: string }>).map((r) => r.connection_id);
   }
 
   /** Whether the erasure `id` still keeps its mark after it ended failed. */

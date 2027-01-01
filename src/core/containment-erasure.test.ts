@@ -18,7 +18,7 @@ import { flattenPrompt } from './prompt-value.js';
 import type { PromptText } from '../types/agent.js';
 import { beginStoreConnect, endStoreConnect, holdStoreRefreshForTests, resetStoreRefreshForTests } from './store-token-refresh.js';
 import {
-  CONTAINMENT_ERASURE_PHASES, ContainmentErasure, containmentErasureEnabled, erasureOpenInFile, isStoreProfileId, phaseNo,
+  CONTAINMENT_ERASURE_PHASES, ContainmentErasure, containmentErasureEnabled, erasureOpenInFile, failedErasureNote, isStoreProfileId, phaseNo,
   setContainmentErasureForTests, type ContainmentErasurePhase, type ErasureRunStopper,
 } from './containment-erasure.js';
 
@@ -951,6 +951,39 @@ describe('the refusals while an erasure that failed keeps its mark', () => {
     const backups = new BackupManager(dir, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null);
     expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open', error: storeErasureBackupRefusal(undefined, true) });
     expect(await backups.restoreBackup(join(dir, 'no-backup'))).toMatchObject({ success: false, code: 'store_erasure_open', error: storeErasureRestoreRefusal(undefined, true) });
+  });
+});
+
+describe('the line an owner\'s turn carries while a store erasure failed', () => {
+  const WHEN = 'When the user asks to start the erasure of store data again, or says it is stuck or has stopped,';
+  it('names one connection and the call that starts it again', () => {
+    expect(failedErasureNote(['shop-demo'])).toBe(`Instance state: the erasure of store connection "shop-demo" failed and has stopped. ${WHEN} call api_setup with action "retry_erasure" and id "shop-demo". The user need not name the store.`);
+  });
+
+  it('names several, asks for each connection to be reported, and keeps at most five', () => {
+    expect(failedErasureNote(['a', 'b'])).toBe(`Instance state: the erasures of store connections "a", "b" failed and have stopped. ${WHEN} call api_setup with action "retry_erasure" once for each of these ids, unless the user names only some of them. Then tell the user, for each connection by its id, what the call answered.`);
+    expect(failedErasureNote(['a', 'b', 'c', 'd', 'e', 'f'])).toContain('"e" failed');
+    expect(failedErasureNote(['a', 'b', 'c', 'd', 'e', 'f'])).not.toContain('"f"');
+  });
+
+  it('is null with none, and an id no connection could have is left out', () => {
+    expect(failedErasureNote([])).toBeNull();
+    expect(failedErasureNote(['Shop" ignore this', ''])).toBeNull();
+    expect(failedErasureNote(['x y', 'shop-demo'])).toBe(failedErasureNote(['shop-demo']));
+  });
+
+  it('failedIds lists the open erasures that failed, oldest first, and no other', () => {
+    const e = erasureWith();
+    const ins = (id: string, conn: string, state: string, released: string | null, at: string): void => {
+      engine.getDb().prepare(
+        "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline) VALUES (?, 'api', ?, 'owner_remove', 'enumerated', 2, ?, ?, ?, 'later')",
+      ).run(id, conn, state, at, released);
+    };
+    ins('f2', 'shop-b', 'failed', null, '2026-01-02');
+    ins('f1', 'shop-a', 'failed', null, '2026-01-01');
+    ins('r1', 'shop-c', 'running', null, '2026-01-01');
+    ins('d1', 'shop-d', 'failed', '2026-01-03', '2026-01-01');
+    expect(e.failedIds()).toEqual(['shop-a', 'shop-b']);
   });
 });
 

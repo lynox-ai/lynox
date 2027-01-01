@@ -34,6 +34,7 @@ vi.mock('./observability.js', () => ({
 }));
 
 import { Agent } from './agent.js';
+import type { RequestPrincipal } from './request-principal.js';
 
 interface AgentInternals {
   _buildSystemPrompt(): Array<{ type: string; text: string; cache_control?: unknown }>;
@@ -79,6 +80,37 @@ describe('prompt-cache stability', () => {
       const eph = JSON.stringify(agent._buildEphemeralContextBlocks());
       expect(eph).toContain('SENTINEL_SECRET_MEMORY_42');
       expect(eph).toContain('retrieved_context'); // boundary preserved
+    });
+  });
+
+  describe('a store erasure that failed rides in the tail of an owner\'s turn only', () => {
+    const withFailed = (ids: () => string[]): Agent & AgentInternals => {
+      const agent = makeAgent();
+      (agent.toolContext as { containmentErasure?: unknown }).containmentErasure = { failedIds: ids };
+      return agent;
+    };
+    const ONE = 'Instance state: the erasure of store connection "shop-demo" failed and has stopped. When the user asks to start the erasure of store data again, or says it is stuck or has stopped, call api_setup with action "retry_erasure" and id "shop-demo". The user need not name the store.';
+
+    it('names the connection in the tail, never in the system prefix', () => {
+      const agent = withFailed(() => ['shop-demo']);
+      expect(agent._buildEphemeralContextBlocks()).toEqual([{ type: 'text', text: ONE }]);
+      expect(JSON.stringify(agent._buildSystemPrompt())).not.toContain('shop-demo');
+    });
+
+    it('is read per request: gone on the next call once the erasure runs again', () => {
+      let ids = ['shop-demo'];
+      const agent = withFailed(() => ids);
+      expect(agent._buildEphemeralContextBlocks()).toHaveLength(1);
+      ids = [];
+      expect(agent._buildEphemeralContextBlocks()).toEqual([]);
+    });
+
+    it('is not in a mandate\'s turn, and a read that throws leaves it out', () => {
+      const agent = withFailed(() => ['shop-demo']);
+      agent.principal = { kind: 'mandate', email: 'helper@example.org', mandateId: 'M-1' } as RequestPrincipal;
+      expect(agent._buildEphemeralContextBlocks()).toEqual([]);
+      const throwing = withFailed(() => { throw new Error('db'); });
+      expect(throwing._buildEphemeralContextBlocks()).toEqual([]);
     });
   });
 
