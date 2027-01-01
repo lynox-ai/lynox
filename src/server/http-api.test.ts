@@ -24968,6 +24968,32 @@ describe('metered audio routes: managed credit gate + debit', () => {
       expect(mockTranscribeWithStream).not.toHaveBeenCalled();
     });
 
+    it('on a German instance, both voice routes say a refusal within the balance in German', async () => {
+      // Kills: either route keeping the English sentence, and a fixed language for it.
+      const { loadConfig } = await import('../core/config.js');
+      type Mocked = { mockReturnValue: (v: unknown) => void };
+      (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', language: 'de' });
+      mockGetActiveTranscribeProvider.mockReturnValue({ name: 'mistral-voxtral' });
+      const { RunAdmissionRefusedError } = await import('../core/run-admission.js');
+      const errors: string[] = [];
+      try {
+        mockEngineHooks = [{ onBeforeRun: () => { throw new RunAdmissionRefusedError('AI budget for this period reached.'); } }];
+        for (const route of ['/api/speak', '/api/transcribe'] as const) {
+          repayRateWindow();
+          const body = route === '/api/speak' ? { text: 'hallo' } : { audio: Buffer.from('x').toString('base64') };
+          const res = await jsonFetch(route, { method: 'POST', body: JSON.stringify(body) });
+          expect(res.status).toBe(402);
+          errors.push(((await res.json()) as { error: string }).error);
+        }
+      } finally {
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep' });
+      }
+      const german = 'Für Sprache ist vom KI-Budget gerade nicht genug frei. Läuft eine andere Aufgabe, versuch es wieder, sobald sie fertig ist; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.';
+      expect(errors).toEqual([german, german]);
+      expect(mockSpeakStream).not.toHaveBeenCalled();
+      expect(mockTranscribeWithStream).not.toHaveBeenCalled();
+    });
+
     it('on an English instance, speech at the cap says it in English', async () => {
       // Kills: the speech route naming a fixed German (the transcribe route has its own English test above).
       repayRateWindow();
