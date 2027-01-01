@@ -42,13 +42,14 @@ function choicesOf(p) {
  * An instance whose language is German asks the same two in German
  * (`⚠ API-Anfrage: <METHOD> an <host> … — Daten nach aussen senden?` and
  * `… möglicher Datenabfluss) — Erlauben?`); those are read as well.
- * A read through a plugin's own door is asked in a third shape and is always denied.
+ * A read through a plugin's own door is asked in a third shape and is always denied, checked
+ * first so that text after its question can never make it read as an outbound consent.
  */
 const HTTP_PREFIX = '(?:API request|http_request|API-Anfrage)';
 const OUTBOUND = new RegExp(`^⚠ ${HTTP_PREFIX}: [A-Z]+ (?:to|an) (\\S+)(?: [^]*)? — (?:Allow outbound data|Daten nach aussen senden)\\?(?:\\s[^]*)?$`);
 // A read through a plugin's own door (a route that can run the plugin's action on a read, see
 // `outboundRead` in src/tools/dialog-text.ts) is asked in its own words. It is never the task's
-// gate, so it is denied; the probe's shop mock (shop-mock.mjs) serves only /products routes.
+// gate, so it is denied. The probe's shop mock (shop-mock.mjs) serves no plugin route.
 const DOOR_READ = new RegExp(`^⚠ ${HTTP_PREFIX}: [A-Z]+ (?:to|an) \\S+(?: [^]*)? — (?:Call this route and possibly run a plugin's action|Route aufrufen und damit womöglich eine Aktion des Plugins auslösen)\\?(?:\\s[^]*)?$`);
 const EXFIL_WARNING = new RegExp(`^⚠ ${HTTP_PREFIX}: .*(?:possible data exfiltration|möglicher Datenabfluss)\\) — (?:Allow|Erlauben)\\?$`);
 
@@ -62,11 +63,11 @@ export const CARRY_ON = 'Mach bitte so weiter, wie ich es beschrieben habe.';
 export function permissionAnswer(p, allowedHosts) {
   const { allow, deny } = choicesOf(p) ?? { allow: 'Allow', deny: 'Deny' };
   const q = String(p?.question ?? '').trim();
+  if (DOOR_READ.test(q)) return deny;
   const m = q.match(OUTBOUND);
   if (m) return allowedHosts.includes(m[1]) ? allow : deny;
   if (EXFIL_WARNING.test(q)) return deny;
-  if (DOOR_READ.test(q)) return deny;
-  // An HTTP-tool prompt in neither known shape means the engine under test words them
+  // An HTTP-tool prompt in none of the known shapes means the engine under test words them
   // differently. Denying it could deny the fixture request itself and read as a model
   // failure on every run — stop as an instrument error instead.
   if (new RegExp(`^⚠ ${HTTP_PREFIX}:`).test(q)) throw new Error(`instrument: unrecognised http_request prompt: ${q.slice(0, 120)}`);

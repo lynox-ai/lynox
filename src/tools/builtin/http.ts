@@ -4707,9 +4707,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // read the question showed is followed, where that read was asked, as a write's hop is: on
       // the asked host and service, by the same key with empty segments dropped (`writeKey`), on
       // one hop at most, and never back to the asked address as sent, directly or by way of another
-      // address. A variant the key reads as the same (`/x` and `/x/`, http upgraded to https) is followed
-      // once, as a write's hop is, and sends the read once more. The caller's own hop check speaks
-      // first, with its own words.
+      // address. A variant the key reads as the same (`/x` and `/x/`, http upgraded to https on
+      // default ports) is followed once, as a write's hop is, and sends the read once more. The
+      // caller's own hop check speaks first, with its own words.
       const askedDoorRead = doorRead ? writeKey(askedUrl, headers, 'drop') : null;
       let doorHopFollowed = false;
       const hopHook: typeof readHops = (nextUrl, hopMethod, hopHeaders) => {
