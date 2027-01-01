@@ -157,9 +157,10 @@ describe('purgeIdleRuns: what goes', () => {
     const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
     const list = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
     if (!list.ok) throw new Error(list.reason);
-    // No bulk contract carries targets today; one that did, plus a field the contract does not know yet.
+    // A parameter constraint, targets (no bulk contract carries them today) and a field the contract does not know yet.
     const carried = {
       ...readContract,
+      paramConstraints: { sku: { enum: ['sku-anna'] } },
       targets: { documents: ['doc-id-anna'], calendars: ['anna@calendar.example'], sheets: { 'doc-id-anna': 7 } },
       laterField: 'later-value-anna',
     };
@@ -170,7 +171,7 @@ describe('purgeIdleRuns: what goes', () => {
       version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET'],
       hostPatterns: [HOST], pathPatterns: [], paramConstraints: {},
     });
-    for (const named of ['doc-id-anna', 'anna@calendar.example', 'later-value-anna']) expect(everyCell()).not.toContain(named);
+    for (const named of ['sku-anna', 'doc-id-anna', 'anna@calendar.example', 'later-value-anna']) expect(everyCell()).not.toContain(named);
   });
 
   it('empties a halted approved run like a finished one, and refuses to resume it', () => {
