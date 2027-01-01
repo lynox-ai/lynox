@@ -42,6 +42,7 @@ let component: Record<string, unknown> | undefined;
 let listed: Record<string, unknown>[];
 let known: Record<string, unknown>[];
 let pages: Map<number, Record<string, unknown>[]> | undefined;
+let held: Promise<void> | undefined;
 
 const run = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
 	id, session_id: 'th-plan', task_text: `task ${id}`, response_text: `answer of ${id}`, status: 'completed', cost_usd: 0.01,
@@ -67,6 +68,7 @@ beforeEach(() => {
 		if (u.includes('/threads?')) return json({ threads: [] });
 		const m = /\/history\/runs\/([^/?]+)(\/tool-calls)?$/.exec(u);
 		if (!m) return json({});
+		if (held && !m[2]) await held;
 		const r = known.find((x) => x['id'] === decodeURIComponent(m[1]!));
 		if (!r) return json({ error: 'Run not found' }, 404);
 		return json(m[2] ? { toolCalls: [] } : r);
@@ -79,6 +81,7 @@ afterEach(() => {
 	target.remove();
 	vi.unstubAllGlobals();
 	pages = undefined;
+	held = undefined;
 	nav.goto.mockClear();
 });
 
@@ -154,5 +157,23 @@ describe('a link to one run in the run history', () => {
 		expect(ids.filter((id) => id === 'run-r-old')).toHaveLength(1);
 		expect(ids).toContain('run-p-50');
 		expect(ids).not.toContain('run-p-51');
+	});
+
+	it('lists a linked run once when the next page brings it while it is still being read on its own', async () => {
+		const first = Array.from({ length: 50 }, (_, i) => run(`p-${i}`));
+		pages = new Map([[0, first], [50, [run('r-old', { session_id: 'th-old', status: 'failed', response_text: 'Rate limit reached.' })]]]);
+		let release = (): void => {};
+		held = new Promise((r) => { release = r; });
+		await render('&run=r-old');
+		expect(urls(), 'positive control: the run is being read on its own').toContain('/api/history/runs/r-old');
+		const more = [...target.querySelectorAll('button')].find((b) => /Mehr laden|Load more/.test(b.textContent ?? ''));
+		more!.click();
+		await settle();
+		expect(document.getElementById('group-th-old'), 'the page listed it first').not.toBeNull();
+		release();
+		await settle();
+		const ids = [...target.querySelectorAll<HTMLElement>('[id^="run-"]')].map((e) => e.id);
+		expect(ids.filter((id) => id === 'run-r-old')).toHaveLength(1);
+		expect(entryOf('r-old')!.textContent).toContain('Rate limit reached.');
 	});
 });

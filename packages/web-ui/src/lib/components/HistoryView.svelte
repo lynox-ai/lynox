@@ -426,7 +426,8 @@
 				run = undefined;
 			}
 			if (run === undefined) return;
-			runs = [run, ...runs];
+			// A page may have brought it while it was read on its own.
+			if (!runs.some((r) => r.id === id)) runs = [run, ...runs];
 		}
 		const key = groupedRuns ? groupKeyOf(run) : undefined;
 		if (key !== undefined && !expandedThreads.has(key)) expandedThreads = new Set([...expandedThreads, key]);
