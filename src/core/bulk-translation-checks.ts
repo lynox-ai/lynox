@@ -710,7 +710,7 @@ const PRICE_EDGES: readonly ((tag: string, empty: boolean) => boolean)[] = [
   (tag) => tag === 'br' || TEXT_BLOCKS.has(tag),
   // A row and a broken line in one: `49.</td><td>–`, `49.<br>–`.
   (tag) => BLOCK_ELEMENTS.has(tag),
-  // What shows something without text parts too: `C<b>HF</b><img>Lieferung`.
+  // An element without child nodes parts too, and a cell: `C<b>HF</b><img>Lieferung`.
   (tag, empty) => empty || TEXT_BLOCKS.has(tag),
   // Every element parts: `<span>49 CHF</span>Lieferung`.
   () => true,
@@ -719,9 +719,10 @@ const PRICE_EDGES: readonly ((tag: string, empty: boolean) => boolean)[] = [
 ];
 
 /**
- * Whether a description names a price, in an `alt` or `title` attribute or in its text, a template's
- * content left out: seen on any one reading of {@link PRICE_EDGES}. One parse, and none past the
- * reading bounds: such a description is not read here and fails the markup check.
+ * Whether a description names a price, in an `alt` or `title` attribute or in its text, a template
+ * left out, its own attributes with its content: seen on any one reading of {@link PRICE_EDGES}.
+ * One parse, and none past the reading bounds: such a description is not read here and fails the
+ * markup check.
  */
 export function bodyNamesPrice(value: string): boolean {
   const tree = readWithinBounds(value);
