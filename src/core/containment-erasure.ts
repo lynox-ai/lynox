@@ -671,12 +671,11 @@ export class ContainmentErasure {
   }
 
   /**
-   * {@link ContainmentErasureDeps.onFailed} for a run that just ended failed; a throw there stays
-   * there. Not for one failed at the `files` step: the sweep starts it again by itself once the
-   * profile directory is empty ({@link resumeHeldAtFiles}), so a retry by the owner changes nothing.
+   * {@link ContainmentErasureDeps.onFailed} for a run that just ended failed, at any step; a throw
+   * there stays there. One failed at the `files` step is told too: the sweep starts it again only
+   * once the profile directory is empty, and an entry left there needs the owner.
    */
-  private toldFailed(id: string, step: string): void {
-    if (step === FILES_STEP) return;
+  private toldFailed(id: string): void {
     try { this.deps.onFailed?.(id); } catch { /* the owner's notice must not end the run's bookkeeping */ }
   }
 
@@ -805,13 +804,13 @@ export class ContainmentErasure {
     if (end.kind === 'failed') {
       const moved = db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id).changes;
       process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step}; the mark stays until the owner retries it\n`);
-      if (moved > 0) this.toldFailed(id, end.step);
+      if (moved > 0) this.toldFailed(id);
     } else {
       const r = db.prepare("UPDATE containment_erasures SET attempts = attempts + 1 WHERE id = ? AND state = 'running' RETURNING attempts").get(id) as { attempts: number } | undefined;
       if (r !== undefined && r.attempts >= E6_MAX_ATTEMPTS) {
         const moved = db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id).changes;
         process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step} after ${String(r.attempts)} attempts; the mark stays until the owner retries it\n`);
-        if (moved > 0) this.toldFailed(id, end.step);
+        if (moved > 0) this.toldFailed(id);
       }
     }
     // The contents go from `own_done` on (engine.db's at `engine_done`, history.db's at

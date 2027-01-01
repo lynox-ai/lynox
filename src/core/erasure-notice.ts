@@ -6,7 +6,8 @@
  * - when an erasure ends failed and keeps its mark ({@link erasureFailedNotice}); an erasure whose
  *   settings could not be read never gets here, it is a record, not a run that ends. One erasure
  *   pushes at most once a day ({@link ERASURE_FAILED_NOTICE_GAP_MS}); a push that found no channel
- *   is tried again a minute later, up to ten times, while the erasure is still failed;
+ *   is tried again a minute later, up to ten times, while the erasure is still failed, and no other
+ *   push for that erasure goes out meanwhile;
  * - on an instance the hosting provisioned, from five days before the last local backup goes at its
  *   age limit while such an erasure holds the fresh one back ({@link lastBackupNotice}). The hourly
  *   backup check asks; this sends once per day the backup goes, and asks again before it sends that
@@ -97,6 +98,8 @@ export function createErasureNotifier(deps: ErasureNotifierDeps): ErasureNotifie
   });
   // When each erasure's failed push last went out, so one erasure pushes once per gap.
   const failedAt = new Map<string, number>();
+  // The erasures whose push waits for a channel: one chain each, and no other push meanwhile.
+  const pending = new Set<string>();
   const notify = (msg: OwnerNotice, reached?: (report: NotifyReport) => void): void => {
     try {
       void deps.router.notify(msg).then((report) => { reached?.(report); }, () => {
@@ -112,13 +115,19 @@ export function createErasureNotifier(deps: ErasureNotifierDeps): ErasureNotifie
       notify(erasureFailedNotice(language()), (report) => {
         // No channel yet: the boot resumes an erasure before it registers the push channel.
         if (summarizeDelivery(report) !== 'no_channel') return;
-        failedAt.delete(id);
-        if (left > 0) schedule(() => sendFailed(id, left - 1), ERASURE_FAILED_NOTICE_RETRY_MS);
+        if (left > 0) {
+          pending.add(id);
+          schedule(() => { pending.delete(id); sendFailed(id, left - 1); }, ERASURE_FAILED_NOTICE_RETRY_MS);
+        } else {
+          // Never reached anyone: a later failure may push again.
+          failedAt.delete(id);
+        }
       });
     } catch { /* a push must not end the caller's work */ }
   };
   return {
     failed(id: string): void {
+      if (pending.has(id)) return;
       const last = failedAt.get(id);
       if (last !== undefined && ticks() - last < ERASURE_FAILED_NOTICE_GAP_MS) return;
       sendFailed(id, ERASURE_FAILED_NOTICE_RETRIES);

@@ -87,7 +87,22 @@ describe('the push when an erasure ends failed', () => {
     await settle();
     expect(sent).toHaveLength(2);
     expect(held).toEqual([]);
-    // Never a channel: tried again ten times, then dropped.
+    // A failure while a push waits for a channel sends nothing of its own: one chain, one push.
+    channel.on = false;
+    n.failed('e-4');
+    await settle();
+    n.failed('e-4');
+    await settle();
+    expect(sent).toHaveLength(3);
+    channel.on = true;
+    held.shift()!.run();
+    await settle();
+    n.failed('e-4');
+    await settle();
+    expect(sent).toHaveLength(4);
+    expect(held).toEqual([]);
+    sent.splice(2, 2);
+    // Never a channel: tried again ten times, then dropped, and a later failure pushes again.
     channel.on = false;
     n.failed('e-2');
     await settle();

@@ -567,8 +567,8 @@ describe('a store connection\'s erasure and the profile files from before engine
     expect(openMarks()).toBe(1);
     for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
     expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'files' });
-    // The sweep starts it again by itself once the file can go: the owner is not told to.
-    expect(told).toEqual([]);
+    // Told too: the sweep starts it again only once the directory is empty, which may need the owner.
+    expect(told).toEqual([id]);
 
     fsFault.renameFrom = null;
     sweep(e);
