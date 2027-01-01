@@ -3998,7 +3998,8 @@
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
 						</svg>
-						<span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>{#if approvalInflight.elsewhere}<span class="text-text-subtle" data-answered-elsewhere>{t('chat.answered_elsewhere')}</span>{/if}
+						<!-- One text with its word: beside the spinner a second span would wrap as a column of its own. -->
+						<span><span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>{#if approvalInflight.elsewhere}<span class="text-text-subtle" data-answered-elsewhere>{t('chat.answered_elsewhere')}</span>{/if}</span>
 					</div>
 				</div>
 			</div>

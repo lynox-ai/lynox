@@ -129,6 +129,11 @@ describe('a question answered elsewhere first', () => {
 			expect(running()?.getAttribute('data-answered-running')).toBe('allowed');
 			expect(running()?.textContent).toBe(i18n.t('chat.permission_running'));
 			expect(elsewhere()).toBe(i18n.t('chat.answered_elsewhere'));
+			// The word runs on in the status's own text, not as an item of its own beside the spinner.
+			const text = running()?.parentElement;
+			expect(text?.querySelector('[data-answered-elsewhere]')).not.toBeNull();
+			expect(text?.querySelector('svg')).toBeNull();
+			expect(text?.textContent).toBe(i18n.t('chat.permission_running') + i18n.t('chat.answered_elsewhere'));
 			expect(target.textContent).not.toContain(i18n.t('chat.permission_denied_running'));
 			const icon = running()?.closest('[role="status"]')?.querySelector('svg');
 			expect(icon?.classList.contains('text-success')).toBe(true);
