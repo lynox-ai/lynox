@@ -403,11 +403,11 @@ function urlWithin(url: string, budget: number): string {
  * The note for an `http_request` the agent loop refused without a prompt, or '' when the
  * call is not an outbound write. The autonomous posture refuses every method but GET and
  * HEAD, so that is what "write" means here — read as the danger check reads it
- * (`permission-guard.ts`): the effective method, overrides included, and a provider's search sent
- * as a POST no write (`presetReadPost`), so a GET whose
+ * (`permission-guard.ts`): the effective method, overrides included, so a GET whose
  * `?_method=POST` it refused is named as the write it was refused for. A method or override
  * that is not a method counts as a write there; it is named without its value, which is
- * whatever the request put there.
+ * whatever the request put there. A provider's search sent as a POST is no write here either
+ * (`presetReadPost`).
  */
 export function headlessRefusalNote(toolName: string, input: unknown, afterUntrusted: boolean | 'unrecorded', contract?: CapabilityContract): string {
   if (toolName !== 'http_request' || input === null || typeof input !== 'object') return '';
