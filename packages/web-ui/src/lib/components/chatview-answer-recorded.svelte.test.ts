@@ -175,18 +175,18 @@ describe('a question answered elsewhere first', () => {
 		replyBody = { ok: true };
 		const bar = await renderGuard();
 		await click(bar, i18n.t('chat.allow'));
-		// The run goes on (another tab answered p1) and asks p2, which this page denies.
+		// The run goes on (another tab answered p1) and asks p2, which this page allows.
 		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
 		await settle();
 		svelte.flushSync();
 		const bar2 = target.querySelector<HTMLElement>('[data-prompt-kind="permission"]');
 		if (!bar2) throw new Error('the second prompt did not render');
-		await click(bar2, i18n.t('chat.deny'));
-		expect(running()?.getAttribute('data-answered-running'), 'positive control: p2 was denied here').toBe('denied');
-		// p1's reply arrives now and names another key: p2's line stays as answered here.
-		releaseHeld({ ok: true, idempotent: true, recorded: 'allow' });
+		await click(bar2, i18n.t('chat.allow'));
+		expect(running()?.getAttribute('data-answered-running'), 'positive control: p2 was allowed here').toBe('allowed');
+		// p1's reply arrives now and names a key other than p1's click and p2's state: p2's line stays as answered here.
+		releaseHeld({ ok: true, idempotent: true, recorded: 'deny' });
 		await settle();
-		expect(running()?.getAttribute('data-answered-running')).toBe('denied');
+		expect(running()?.getAttribute('data-answered-running')).toBe('allowed');
 		expect(elsewhere()).toBeNull();
 	});
 
