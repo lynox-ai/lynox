@@ -73,48 +73,78 @@ describe('the push when an erasure ends failed', () => {
     expect(sent).toEqual([]);
   });
 
-  it('is tried again a minute later when no channel was there yet, while the erasure is still failed, and at most ten times', async () => {
+  it('is tried again a minute later when no channel was there yet, and once it reaches one nothing more is held', async () => {
+    const { sent, n, held, channel } = notifier();
+    channel.on = false;
+    n.failed('e-1');
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(held.map((h) => h.delayMs)).toEqual([ERASURE_FAILED_NOTICE_RETRY_MS]);
+    channel.on = true;
+    held.shift()!.run();
+    await settle();
+    expect(sent).toHaveLength(2);
+    expect(held).toEqual([]);
+  });
+
+  it('keeps one chain per erasure while it waits for a channel, and the push that reached one starts the day', async () => {
+    const { sent, n, held, channel, clock } = notifier();
+    channel.on = false;
+    n.failed('e-1');
+    await settle();
+    // A failure while a push waits for a channel sends nothing of its own.
+    n.failed('e-1');
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(held).toHaveLength(1);
+    channel.on = true;
+    held.shift()!.run();
+    await settle();
+    expect(sent).toHaveLength(2);
+    // That push reached a channel: the same erasure is quiet for the day, and not after it.
+    clock.t += ERASURE_FAILED_NOTICE_GAP_MS - 1;
+    n.failed('e-1');
+    await settle();
+    expect(sent).toHaveLength(2);
+    clock.t += 1;
+    n.failed('e-1');
+    await settle();
+    expect(sent).toHaveLength(3);
+  });
+
+  it('is tried again at most ten times, and a push that never reached anyone holds nothing back', async () => {
+    const { sent, n, held, channel } = notifier();
+    channel.on = false;
+    n.failed('e-1');
+    await settle();
+    for (let i = 0; i < 20 && held.length > 0; i++) { held.shift()!.run(); await settle(); }
+    expect(held).toEqual([]);
+    expect(sent).toHaveLength(1 + ERASURE_FAILED_NOTICE_RETRIES);
+    // A channel now, and the erasure fails again within the day: the owner is told.
+    channel.on = true;
+    n.failed('e-1');
+    await settle();
+    expect(sent).toHaveLength(2 + ERASURE_FAILED_NOTICE_RETRIES);
+  });
+
+  it('says nothing for an erasure started again while its push waited, and tells of its next failure within the day', async () => {
     let failed = true;
     const { sent, n, held, channel } = notifier({ stillFailed: () => failed });
     channel.on = false;
     n.failed('e-1');
     await settle();
     expect(sent).toHaveLength(1);
-    expect(held.map((h) => h.delayMs)).toEqual([ERASURE_FAILED_NOTICE_RETRY_MS]);
-    // The channel is there now: the push tried again reaches it, and nothing more is held.
-    channel.on = true;
-    held.shift()!.run();
-    await settle();
-    expect(sent).toHaveLength(2);
-    expect(held).toEqual([]);
-    // A failure while a push waits for a channel sends nothing of its own: one chain, one push.
-    channel.on = false;
-    n.failed('e-4');
-    await settle();
-    n.failed('e-4');
-    await settle();
-    expect(sent).toHaveLength(3);
-    channel.on = true;
-    held.shift()!.run();
-    await settle();
-    n.failed('e-4');
-    await settle();
-    expect(sent).toHaveLength(4);
-    expect(held).toEqual([]);
-    sent.splice(2, 2);
-    // Never a channel: tried again ten times, then dropped, and a later failure pushes again.
-    channel.on = false;
-    n.failed('e-2');
-    await settle();
-    for (let i = 0; i < 20 && held.length > 0; i++) { await settle(); held.shift()!.run(); await settle(); }
-    expect(sent).toHaveLength(2 + 1 + ERASURE_FAILED_NOTICE_RETRIES);
-    // Started again meanwhile: the push held for it says nothing.
-    n.failed('e-3');
-    await settle();
     failed = false;
     held.shift()!.run();
     await settle();
-    expect(sent).toHaveLength(2 + 1 + ERASURE_FAILED_NOTICE_RETRIES + 1);
+    expect(sent).toHaveLength(1);
+    expect(held).toEqual([]);
+    // It fails again once a channel is there: no push reached anyone yet, so this one goes out.
+    failed = true;
+    channel.on = true;
+    n.failed('e-1');
+    await settle();
+    expect(sent).toHaveLength(2);
   });
 });
 

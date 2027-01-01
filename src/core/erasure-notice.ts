@@ -96,7 +96,8 @@ export function createErasureNotifier(deps: ErasureNotifierDeps): ErasureNotifie
     // run-group-starter: a push tried again belongs to no run.
     runOutsideGroup(() => setTimeout(run, delayMs)).unref();
   });
-  // When each erasure's failed push last went out, so one erasure pushes once per gap.
+  // When each erasure's failed push last reached a channel (or is on its way to one), so one
+  // erasure pushes once per gap. A push that found no channel does not count.
   const failedAt = new Map<string, number>();
   // The erasures whose push waits for a channel: one chain each, and no other push meanwhile.
   const pending = new Set<string>();
@@ -115,12 +116,11 @@ export function createErasureNotifier(deps: ErasureNotifierDeps): ErasureNotifie
       notify(erasureFailedNotice(language()), (report) => {
         // No channel yet: the boot resumes an erasure before it registers the push channel.
         if (summarizeDelivery(report) !== 'no_channel') return;
+        // Reached no one: it does not hold the next push back.
+        failedAt.delete(id);
         if (left > 0) {
-          pending.add(id);
           schedule(() => { pending.delete(id); sendFailed(id, left - 1); }, ERASURE_FAILED_NOTICE_RETRY_MS);
-        } else {
-          // Never reached anyone: a later failure may push again.
-          failedAt.delete(id);
+          pending.add(id);
         }
       });
     } catch { /* a push must not end the caller's work */ }
