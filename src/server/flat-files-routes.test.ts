@@ -408,6 +408,11 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const body = await res.json() as StoreErasureFilesStatus;
       expect(body.open_runs).toBe(1);
       expect(body.done).toEqual([{ id: 'ok', conn: storeErasureConnDigest('conn-ok', ADMIN), day: '2026-05-01' }]);
+      // It takes no place in the list either: with the maximum of readable rows, all of them are listed.
+      for (let i = 1; i < STORE_ERASURE_DONE_MAX; i++) doneRun(`r-${String(i)}`, `c-${String(i)}`, new Date(Date.UTC(2026, 3, 1) + i * 60_000).toISOString());
+      const full = await (await status()).json() as StoreErasureFilesStatus;
+      expect(full.done).toHaveLength(STORE_ERASURE_DONE_MAX);
+      expect(full.done!.map((d) => d.id)).toContain('ok');
     });
 
     it('the connection digest reproduces the contract\'s vector, and without an admin secret it is null', () => {
