@@ -155,7 +155,7 @@ describe('promptUser callers', () => {
     // gave both mail files the same proof and this test caught it, which is the
     // point: a reason copied from a neighbour is not a reason. Both previews, with and
     // without the bexio contact lines, come from the one `previewWith`.
-    'integrations/mail/tools/mail-reply.ts': { proof: /const said = MAIL_DIALOG\[[\s\S]*?const previewWith = \([^)]*\): PromptText => said\.reply\([\s\S]*?const preview = previewWith\(undefined\);/ },
+    'integrations/mail/tools/mail-reply.ts': { proof: /const said = MAIL_DIALOG\[[\s\S]*?const previewWith = \([^)]*\): PromptText => said\.reply\([\s\S]*?const preview = previewWith\(undefined\);[\s\S]*?preview: previewWith\(contacts\)/ },
     'integrations/google/google-sheets.ts': { proof: /confirmMsg:\s*PromptText/ },
     'integrations/google/google-calendar.ts': { proof: /confirmMsg:\s*PromptText/ },
     'integrations/google/google-drive.ts': { proof: /confirmMsg:\s*PromptText/ },
