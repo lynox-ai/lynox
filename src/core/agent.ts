@@ -6581,8 +6581,19 @@ export class Agent implements IAgent {
     // while the target is, read again from Google now, still the account's own and shared or
     // published with no one (`ToolEntry.targetPrivateNow`); anything else is not lifted. The
     // handler is told the target and checks the call's form itself (`liftedTarget`).
+    // A call its handler would refuse anyway (`ToolEntry.refusesUnasked`, asked here and refused
+    // below) is never lifted: reading the target from Google would send a request for a call that
+    // sends nothing.
+    let unasked: string | null = null;
+    if (tool.refusesUnasked !== undefined) {
+      try {
+        unasked = tool.refusesUnasked(tc.input, this.toolContext, { autonomy: this.autonomy });
+      } catch {
+        unasked = REFUSES_UNASKED_UNREADABLE;
+      }
+    }
     let liftedTarget: SendTarget | undefined;
-    if (!reviewedLater && tool?.contractTargetOf !== undefined) {
+    if (unasked === null && !reviewedLater && tool?.contractTargetOf !== undefined) {
       let named: SendTarget | null = null;
       try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
       if (named !== null && this.contractNamesTarget(named)) {
@@ -6614,18 +6625,10 @@ export class Agent implements IAgent {
     // refusal, which names the write; it is refused either way.
     const guardRefusesUnasked = effectiveSignal !== null && !filingCall && !this.promptUser;
     // A call its handler would refuse anyway is refused before either question: a yes could not
-    // change the outcome (`ToolEntry.refusesUnasked`). It only refuses; `null` changes nothing.
-    if (tool.refusesUnasked !== undefined) {
-      let unasked: string | null;
-      try {
-        unasked = tool.refusesUnasked(tc.input, this.toolContext, { autonomy: this.autonomy });
-      } catch {
-        unasked = REFUSES_UNASKED_UNREADABLE;
-      }
-      if (unasked !== null) {
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: unasked, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
-        return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(unasked), is_error: true };
-      }
+    // change the outcome (`ToolEntry.refusesUnasked`, asked above). It only refuses; `null` changes nothing.
+    if (unasked !== null) {
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: unasked, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(unasked), is_error: true };
     }
     const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall, 'send', liftedTarget);
     if ('refusal' in originCheck) return originCheck.refusal;
