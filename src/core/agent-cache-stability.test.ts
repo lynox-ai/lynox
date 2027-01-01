@@ -109,6 +109,8 @@ describe('prompt-cache stability', () => {
     it('is not in a spawned child, nor in an agent without api_setup or with it withheld', () => {
       expect(withFailed(() => ['shop-demo'], { spawnDepth: 1 })._buildEphemeralContextBlocks()).toEqual([]);
       expect(withFailed(() => ['shop-demo'], { tools: [] })._buildEphemeralContextBlocks()).toEqual([]);
+      const other = { ...API_SETUP, definition: { ...API_SETUP.definition, name: 'web_search' } };
+      expect(withFailed(() => ['shop-demo'], { tools: [other] })._buildEphemeralContextBlocks()).toEqual([]);
       expect(withFailed(() => ['shop-demo'], { excludeTools: ['api_setup'] })._buildEphemeralContextBlocks()).toEqual([]);
     });
 
