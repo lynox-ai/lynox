@@ -86,7 +86,16 @@ export interface Call {
  *  out — in brackets, cast, bound to a name, handed on or returned — since what holds it can reach
  *  the member by a key not written out. This is strict on purpose: a `this` in a nested function or
  *  a class field counts too, even where it is not the class's own. The member's declaration is
- *  neither call nor stray. */
+ *  neither call nor stray. Stray too, each by its name wherever it stands, so no wrapper or alias
+ *  hides it: every decorator, on the class or on any member, which can call the member with
+ *  arguments no counted call carries; every `eval` and every `Function` outside a type reference,
+ *  as a name or a string, whose code is a string the tree does not read; and every `prototype`,
+ *  as a name or a string, unless `X.prototype` is read by a key written out or compared, since
+ *  what holds a prototype reaches the member on any receiver; and every `__proto__`, a key
+ *  written out whose value is itself a prototype.
+ *  The limit: only `this` is read as the receiver. A receiver held by another name (a parameter,
+ *  a cast, a global) reaches the member, or `eval`, by a key not written out unseen, when that name
+ *  never came from an escaping `this` in this source (another module that holds the instance, say). */
 export function memberUses(sf: ts.SourceFile, name: string): { calls: Call[]; stray: string[] } {
   const calls: Call[] = [];
   const stray: string[] = [];
@@ -102,7 +111,25 @@ export function memberUses(sf: ts.SourceFile, name: string): { calls: Call[]; st
     }
     stray.push(`${lineOf(node)}: ${printed(parent, sf)}`);
   }
+  const named = (node: ts.Node, text: string): boolean => (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === text;
+  const writtenKey = (key: ts.Expression): boolean => ts.isStringLiteralLike(key) || ts.isNumericLiteral(key);
+  const comparing = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+  // `X.prototype` read by a key written out, or compared: every other mention hands the prototype on.
+  const prototypeRead = (node: ts.Node): boolean => {
+    const access = node.parent;
+    if (!ts.isPropertyAccessExpression(access) || access.name !== node) return false;
+    const holder = access.parent;
+    return (ts.isPropertyAccessExpression(holder) && holder.expression === access)
+      || (ts.isElementAccessExpression(holder) && holder.expression === access && writtenKey(holder.argumentExpression))
+      || (ts.isBinaryExpression(holder) && comparing.has(holder.operatorToken.kind));
+  };
+  const strayNode = (node: ts.Node): boolean => ts.isDecorator(node)
+    || named(node, 'eval')
+    || (named(node, 'Function') && !ts.isTypeReferenceNode(node.parent))
+    || (named(node, 'prototype') && !prototypeRead(node))
+    || named(node, '__proto__');
   const visit = (node: ts.Node): void => {
+    if (strayNode(node)) stray.push(`${lineOf(node)}: ${printed(node.parent, sf)}`);
     if (node.kind === ts.SyntaxKind.ThisKeyword) {
       const holder = node.parent;
       const read = (ts.isPropertyAccessExpression(holder) && holder.expression === node)
