@@ -4334,7 +4334,7 @@ describe('gate-record — `cap-exempt:` holds classes only, inside the block', (
     const over = record({ review: '10 opus rounds, 2 findings, all fixed' });
     expect(evaluate({ body: over, head: HEAD, files: CODE, capRound: { predates: true } }).ok).toBe(true);
     expect(evaluate({ body: over, head: HEAD, files: CODE, capRound: { predates: false } }).ok).toBe(false);
-    // Prose on the line is refused whatever the base: that check is older than this one.
+    // Prose on the line is refused whatever the base: the class check has no transition.
     expect(evaluate({ body: record({ 'cap-exempt': 'merge' }), head: HEAD, files: CODE, capRound: { predates: true } }).ok).toBe(false);
     const read = (text: string | null) => () => text;
     expect(capRoundPredates({ base: 'b', read: read('// old file') })).toBe(true);

@@ -1090,14 +1090,14 @@ export function openWorkWarnings({ title = '', body = '', commits = [] } = {}) {
  * ── cap-exempt: classes, never prose ─────────────────────────────────
  *
  * A round past the cap (2 code rounds + 1 security round) is allowed only for a named class, and
- * the record names it on a `cap-exempt:` line. Nothing read that line, so anything on it passed:
- * on 2026-12-29 four core bodies carried prose after the class, and one of them described the
- * effect of a closed defect in the public repo. The reason for an exemption belongs in the push
- * request or the handover, never in the body. So the line holds a comma list of known classes and
- * nothing else, and it stands inside the record block only (a fifth body had one outside, prose).
+ * the record names it on a `cap-exempt:` line. Nothing read that line, so anything on it passed,
+ * and bodies carried prose after the class. The reason for an exemption belongs in the push
+ * request or the handover, never in the body: a public body is permanent. So the line holds a
+ * comma list of known classes and nothing else, and it stands inside the record block only.
+ * The class check has no transition: an open PR with prose on the line goes red on its next run.
  * A missing line is allowed while `review:` counts at most CODE_ROUND_CAP rounds. Past that the
- * record must carry the line (capRoundErrors): on 2026-12-31 five bodies counted 3 or more code
- * rounds with no line and passed here, and only the merger's spot-check caught them. Which rounds
+ * record must carry the line (capRoundErrors): without it, a body with 3 or more code rounds and
+ * no line passed here, and only a spot-check by hand could catch it. Which rounds
  * a range really had stays lx delta-check's job; this reads the number the record itself states.
  */
 export const CODE_ROUND_CAP = 2;
@@ -1169,8 +1169,8 @@ export const CAP_ROUND_MARK = 'export function ' + 'capRoundErrors(';
 /**
  * Whether the merge base predates capRoundErrors, as for the other newly owed lines (ux, delta,
  * security model). An open PR whose rounds ran before the rule landed has no class that says
- * so, and a false class is the prose problem cap-exempt was closed against (ten open PRs counted
- * more than 2 rounds with no line when it landed). A merge onto a main that has
+ * so, and a false class is the prose problem cap-exempt was closed against. Only the round
+ * count has this transition, not the class check. A merge onto a main that has
  * the rule brings a branch under it. No base, or a read that throws, counts as not predating.
  */
 export function capRoundPredates({ base, read }) {
