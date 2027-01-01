@@ -587,7 +587,7 @@ describe('bulk_plan over data-store rows', () => {
     writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
     const planned = ledger.getStatus(runIdOf(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent())))!;
     const halted = formatStatus({ ...planned, phase: 'writing', haltReason: BULK_HALT_REASONS.writeFormUnconfirmed });
-    expect(halted).toContain('Halted: the run waits for the user to continue it on its run page, outside this chat.');
+    expect(halted).toContain('Halted: the user sees on its run page, outside this chat, why the run stopped and whether it can go on.');
     expect(halted).not.toContain(BULK_HALT_REASONS.writeFormUnconfirmed);
     expect(halted).not.toMatch(/checked|provider|confirm/i);
     // Control: another halt still reads its own reason.
