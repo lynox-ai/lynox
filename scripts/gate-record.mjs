@@ -259,10 +259,18 @@ export function extractRecord(body, mark = MARK) {
   const dupes = [];
   for (const line of found[0][1].split('\n')) {
     if (!line.trim()) continue;
-    const m = /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/.exec(line);
-    if (!m) { junk.push(line.trim()); continue; }
+    // ⛔ LINEAR, and that is the point of the shape. The old `^\s*([a-z-]+)\s*:\s*(.*?)\s*$` let the
+    // lazy value and the trailing `\s*` fight over every run of whitespace: `security: x` + 64000
+    // spaces + `y` took 5.6 s, inside the body limit. Trimming first and taking the rest greedily
+    // gives the same answer in one pass, with ONE deliberate difference: a CR or line separator
+    // in the whitespace after the colon (`a:\rx`, `a: \rx`) used to be stepped over by `:\s*` and is now junk, like one
+    // anywhere else in the value. That is the stricter side; the output is escaped by
+    // `commandText` and `logLines` either way.
+    const t = line.trim();
+    const m = /^([a-z-]+)\s*:(.*)$/.exec(t);
+    if (!m) { junk.push(t); continue; }
     if (Object.prototype.hasOwnProperty.call(fields, m[1])) dupes.push(m[1]);
-    fields[m[1]] = m[2];
+    fields[m[1]] = m[2].trim();
   }
   if (dupes.length > 0) {
     return { error: `record repeats \`${dupes[0]}:\` — two values for one field, and the later one wins silently` };
@@ -1079,6 +1087,104 @@ export function openWorkWarnings({ title = '', body = '', commits = [] } = {}) {
 }
 
 /**
+ * ── cap-exempt: classes, never prose ─────────────────────────────────
+ *
+ * A round past the cap (2 code rounds + 1 security round) is allowed only for a named class, and
+ * the record names it on a `cap-exempt:` line. Nothing read that line, so anything on it passed:
+ * on 2026-12-29 four core bodies carried prose after the class, and one of them described the
+ * effect of a closed defect in the public repo. The reason for an exemption belongs in the push
+ * request or the handover, never in the body. So the line holds a comma list of known classes and
+ * nothing else, and it stands inside the record block only (a fifth body had one outside, prose).
+ * A missing line is allowed while `review:` counts at most CODE_ROUND_CAP rounds. Past that the
+ * record must carry the line (capRoundErrors): on 2026-12-31 five bodies counted 3 or more code
+ * rounds with no line and passed here, and only the merger's spot-check caught them. Which rounds
+ * a range really had stays lx delta-check's job; this reads the number the record itself states.
+ */
+export const CODE_ROUND_CAP = 2;
+export const CAP_EXEMPT_CLASSES = ['must', 'regression', 'verify-done', 'test-only', 'leak-rewrite',
+  'merge-conflict', 'tool-required'];
+const CAP_EXEMPT_LIST = CAP_EXEMPT_CLASSES.join(', ');
+// The key anywhere outside the block, followed by its colon: a heading, a table cell, a task box, an
+// HTML tag or a comment in mid-line renders it as readably as a line of its own, and a reader takes
+// `cap_exempt:` or `cap exempt:` for the same line. Case-insensitive. One quantifier stands before the
+// colon and none between the parts of the key, so the search is linear on any body (the extractRecord
+// note above measured the quadratic shape at 5.6 s). Invisible format characters are removed before
+// the search, so a zero-width character inside the key does not hide it.
+const CAP_EXEMPT_KEY = /cap[-_ ]?exempt[*_`\s]*:/i;
+
+/**
+ * What is wrong with `cap-exempt:` in this body, as messages. Pure. `value` is the record's field
+ * (`undefined` when the record has none); `body` is the whole PR body.
+ */
+export function capExemptErrors(body, value) {
+  const errors = [];
+  // Split the body the way `extractRecord` reads it: the comments it strips, then the one block it
+  // finds in what is left. Everything but that block (the comments included: the API shows them)
+  // is outside. With no block or two, all of it is outside, and extractRecord reports the count.
+  const hidden = [];
+  const keep = (m) => { hidden.push(m); return ''; };
+  const visible = String(body)
+    .replace(/^[ \t]*<!--[\s\S]*?-->/gm, keep)
+    .replace(/^[ \t]*<!--[\s\S]*$/m, keep);
+  const fence = new RegExp('^```' + MARK + '[ \\t]*\\r?\\n([\\s\\S]*?)^```', 'gm');
+  const found = [...visible.matchAll(fence)];
+  const outside = (found.length === 1
+    ? visible.slice(0, found[0].index) + '\n' + visible.slice(found[0].index + found[0][0].length)
+    : visible) + '\n' + hidden.join('\n');
+  if (CAP_EXEMPT_KEY.test(outside.replace(/\p{Cf}/gu, ''))) {
+    errors.push('a `cap-exempt:` line stands outside the gate-record block. It belongs inside the '
+      + `gate-record block, classes only (${CAP_EXEMPT_LIST}); the reason goes in the push request, `
+      + 'not in the body.');
+  }
+  if (value === undefined) return errors;
+  const items = value.split(',').map((s) => s.trim());
+  const bad = items.filter((s) => !CAP_EXEMPT_CLASSES.includes(s));
+  const twice = items.filter((s, i) => s && items.indexOf(s) !== i);
+  if (bad.length || twice.length) {
+    const what = bad.length ? (bad[0] ? `\`${bad[0].slice(0, 40)}\` is not a class` : 'an item is empty')
+      : `\`${twice[0]}\` is named twice`;
+    errors.push(`\`cap-exempt:\` takes classes only: ${what}. Write a comma list of ${CAP_EXEMPT_LIST}; `
+      + 'the reason goes in the push request, not in the body.');
+  }
+  return errors;
+}
+
+/**
+ * What is wrong with the round count in `review:` against `cap-exempt:`, as messages. Pure. Takes
+ * the record's fields (`undefined` when there is no readable record: its own error is reported
+ * elsewhere). Reads only the leading count, so a `review:` line in any other shape is left to the
+ * format check of the code-review gate; a leading zero counts as its number.
+ */
+export function capRoundErrors(fields) {
+  const m = /^\s*(\d+)\s/.exec(fields?.review ?? '');
+  if (!m || Number(m[1]) <= CODE_ROUND_CAP || fields?.['cap-exempt'] !== undefined) return [];
+  return [`\`review:\` counts ${Number(m[1])} rounds, past the cap of ${CODE_ROUND_CAP} code rounds, so the record `
+    + `needs a \`cap-exempt:\` line inside the gate-record block naming the class: a comma list of ${CAP_EXEMPT_LIST}. `
+    + 'The reason goes in the push request, not in the body. If the count includes delta or final rounds, '
+    + 'correct the count instead: those go in `delta:`, not in `review:`.'];
+}
+
+export const CAP_ROUND_MARK = 'export function ' + 'capRoundErrors(';
+
+/**
+ * Whether the merge base predates capRoundErrors, as for the other newly owed lines (ux, delta,
+ * security model). An open PR whose rounds ran before the rule landed has no class that says
+ * so, and a false class is the prose problem cap-exempt was closed against (ten open PRs counted
+ * more than 2 rounds with no line when it landed). A merge onto a main that has
+ * the rule brings a branch under it. No base, or a read that throws, counts as not predating.
+ */
+export function capRoundPredates({ base, read }) {
+  if (!base) return false;
+  try {
+    const self = read(base, UX_SELF_PATH);
+    return self === null || !self.includes(CAP_ROUND_MARK);
+  } catch {
+    return false;
+  }
+}
+
+
+/**
  * Commit messages from `git log --format='%h%x1f%B%x1e'`: one record per commit. A message
  * may itself contain the separator bytes, so a record counts only when what stands before
  * its `\x1f` is a hex SHA: the SHA is printed in the warning, and author text must not be.
@@ -1099,7 +1205,12 @@ export function parseCommits(text) {
 export function evaluate(input) {
   const verdict = evaluateRecord(input);
   const { body, title, commits = [], author, visibility = 'unknown' } = input;
-  // Same scope as the field rule: public or unknown, never a bot's body.
+  // Same scope as the field rule: public or unknown, never a bot's body. A bot's body can still
+  // fail the cap-exempt checks, which run before its exemption, and their message quotes an item
+  // of the line: masked here as for a human's errors.
+  if (author && /\[bot\]$/.test(author) && visibility !== 'private' && verdict.errors) {
+    return { ...verdict, errors: verdict.errors.map(withoutRegisterIds) };
+  }
   if (visibility === 'private' || (author && /\[bot\]$/.test(author))) return verdict;
   // The record's own warnings can quote a field value, so they are masked like the errors below.
   const warnings = [...(verdict.warnings ?? []).map(withoutRegisterIds), ...openWorkWarnings({ title, body, commits })];
@@ -1127,7 +1238,7 @@ export function evaluate(input) {
   // Messages of the record checks quote field values (`review:`, `delta:`, `gates:`, `head:`, a
   // stray line); one of them may carry an id. Masked here, once, for every error. The notes that
   // reach this point are fixed sentences (the docs-only ones); the bot note, which quotes the
-  // author's login, returned above. Nothing in them to mask.
+  // author's login, returned above (with its errors masked). Nothing in them to mask.
   const masked = {
     ...verdict,
     ...(verdict.errors ? { errors: verdict.errors.map(withoutRegisterIds) } : {}),
@@ -1149,11 +1260,20 @@ export function evaluate(input) {
   };
 }
 
-function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux = null, delta = null, securityModel = null, agentAwareness = null }) {
+function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux = null, delta = null, securityModel = null, agentAwareness = null, capRound = null }) {
   const errors = [];
   const notes = [];
   // `::notice::` lines: fixed sentences the merger must see on a passing record, never errors.
   const notices = [];
+
+  // Read on every body, before the bot exemption and the docs-only return below: a `cap-exempt:`
+  // line is as public in a bot's or a docs PR's body as in a code PR's. The record's own error,
+  // if it has one, comes first, so a malformed block is not reported as a cap-exempt problem.
+  // capRoundErrors(undefined) is already empty; the guard says so for the reader, belt and braces.
+  const capRec = extractRecord(body ?? '');
+  const capErrors = [...capExemptErrors(body ?? '', capRec?.fields?.['cap-exempt']),
+    ...(capRec?.error || capRound?.predates ? [] : capRoundErrors(capRec?.fields))];
+  if (capErrors.length) return { ok: false, errors: [...(capRec?.error ? [capRec.error] : []), ...capErrors], notes };
 
   if (author && /\[bot\]$/.test(author)) {
     return { ok: true, notes: [`author ${author} is a bot — dependency PRs merge through their own workflow`] };
@@ -2154,7 +2274,8 @@ function main() {
     check: (from, to, word, rewrite) => deltaRangeErrors({ from, to, word, rewrite, head: args.head || '', tip: args['base-tip'] || '', git: gitGraph() }),
   };
   const securityModel = { predates: securityModelPredates({ base: args.base || '', read: gitRead }) };
-  const verdict = evaluate({ body, title, commits, head: args.head ?? '', files, author: args.author ?? '', visibility, ux, delta, securityModel, agentAwareness });
+  const capRound = { predates: capRoundPredates({ base: args.base || '', read: gitRead }) };
+  const verdict = evaluate({ body, title, commits, head: args.head ?? '', files, author: args.author ?? '', visibility, ux, delta, securityModel, agentAwareness, capRound });
 
   // Every printed line passes one of these two, so text from the pull request cannot start a
   // workflow command of its own.
