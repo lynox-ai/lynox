@@ -189,6 +189,25 @@ describe('a copy this page saved', () => {
 		expect(reply?.followUps).toBeUndefined();
 	});
 
+	it('keeps the chips of the call after `done` over a reload: the copy it writes is marked', async () => {
+		const s = liveStream();
+		serve(() => s.response);
+		const sent = store.sendMessage('plan a bulk run');
+		s.push(sse('text', { text: TRAILER }));
+		s.push(sse('done', { result: 'ok' }));
+		await sent;
+		await settle();
+		s.push(sse('tool_call', { type: 'tool_call', name: 'suggest_follow_ups', input: CHIPS }));
+		s.close();
+		await settle();
+		expect(answer()!.followUps, 'positive control: the chips are shown').toEqual(CHIPS.suggestions);
+		await new Promise((r) => setTimeout(r, 600)); // the debounced save
+		vi.resetModules();
+		store = await import('./chat.svelte.js');
+		expect(answer()!.content, 'positive control: the saved copy is shown').toBe(REPLY);
+		expect(answer()!.followUps).toEqual(CHIPS.suggestions);
+	});
+
 	it('keeps the chips of a copy this client saved', async () => {
 		copy({ chipsFromCallOnly: true });
 		vi.resetModules();
