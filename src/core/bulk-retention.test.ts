@@ -153,6 +153,27 @@ describe('purgeIdleRuns: what goes', () => {
     expect(everyCell()).not.toContain('anna.example');
   });
 
+  it('keeps of an emptied run\'s contract only its version, origin, tools, methods and hosts, so named files and calendars go', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
+    const list = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!list.ok) throw new Error(list.reason);
+    // A parameter constraint, targets (no bulk contract carries them today) and a field the contract does not know yet.
+    const carried = {
+      ...readContract,
+      paramConstraints: { sku: { enum: ['sku-anna'] } },
+      targets: { documents: ['doc-id-anna'], calendars: ['anna@calendar.example'], sheets: { 'doc-id-anna': 7 } },
+      laterField: 'later-value-anna',
+    };
+    db().prepare('UPDATE bulk_runs SET contract_json = ? WHERE id = ?').run(JSON.stringify(carried), list.status.id);
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    const contract = JSON.parse(rawRun(list.status.id)['contract_json'] as string) as Record<string, unknown>;
+    expect(contract).toEqual({
+      version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET'],
+      hostPatterns: [HOST], pathPatterns: [], paramConstraints: {},
+    });
+    for (const named of ['sku-anna', 'doc-id-anna', 'anna@calendar.example', 'later-value-anna']) expect(everyCell()).not.toContain(named);
+  });
+
   it('empties a halted approved run like a finished one, and refuses to resume it', () => {
     const id = ledger.recordDryRun({
       createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',

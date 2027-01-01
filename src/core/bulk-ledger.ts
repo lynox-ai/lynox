@@ -1705,14 +1705,17 @@ function refusesShortcode(value: string, was: string | null): boolean {
   }
 }
 
-/** A stored contract as an emptied run keeps it: its methods, hosts and tools, without the paths
- *  and parameter constraints, which can name a customer's records. Null where it does not parse. */
+/** A stored contract as an emptied run keeps it: its version, origin, tools, methods and hosts, with
+ *  no paths and no parameter constraints. Any other field is left out, whatever it is: a path, a
+ *  constraint or a named file or calendar can name a customer's records, and a field added to the
+ *  contract later is not kept until it is listed here. Null where it does not parse. */
 function contractWithoutPaths(json: string | null): string | null {
   if (json === null) return null;
   try {
     const parsed = JSON.parse(json) as unknown;
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return JSON.stringify({ ...(parsed as Record<string, unknown>), pathPatterns: [], paramConstraints: {} });
+    const { version, origin, grantedTools, httpMethods, hostPatterns } = parsed as Record<string, unknown>;
+    return JSON.stringify({ version, origin, grantedTools, httpMethods, hostPatterns, pathPatterns: [], paramConstraints: {} });
   } catch {
     return null;
   }
