@@ -29,7 +29,7 @@ import {
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
-import { carriesLinkDomain, checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
+import { carriesLinkDomain, checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy, type TranslatedMarkupRefusal } from './bulk-html.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { isTranslationKey, translatedBodyRefusal, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
@@ -826,7 +826,8 @@ function translationTextRefusalOf(
       if (typeof source !== 'string') return 'translation_no_source';
       // A translated description keeps its source's markup and adds none; read against the source,
       // never against the field's before-image (an earlier translation, or none). Then its text.
-      if (!checkTranslatedMarkup(source, value).ok) return 'translation_body_markup';
+      const markup = checkTranslatedMarkup(source, value);
+      if (!markup.ok) return TRANSLATION_BODY_REASON[markup.reason];
       const body = translatedBodyRefusal(source, value);
       if (body !== null) return TRANSLATION_REASON[body];
       continue;
@@ -837,6 +838,31 @@ function translationTextRefusalOf(
   }
   return null;
 }
+
+/**
+ * The reason a target is left out for, per refusal of `checkTranslatedMarkup`: each names its class
+ * to the owner. `translation_body_markup` says the markup differs from the source's, so it carries
+ * only the refusals that hang on a difference; what no translation may write, what the source holds,
+ * a tag the parser drops, a translation it cannot read whole, a placeholder, a bracket, a hidden
+ * character and a word marked by its spelling each have their own sentence.
+ */
+const TRANSLATION_BODY_REASON: Readonly<Record<TranslatedMarkupRefusal, BulkInvalidReason>> = Object.freeze({
+  markup_beyond_source: 'translation_body_markup',
+  block_structure: 'translation_body_markup', inline_moved: 'translation_body_markup',
+  // A word in a translated `alt` or `title` the source does not hold, marked by how it is spelled
+  // (`wordsOf`, also across a tab or line break): the check does not tell a host from an
+  // abbreviation, so its sentence names the marks only.
+  attribute_text_mark: 'translation_body_attribute_word',
+  element_not_allowed: 'translation_body_not_allowed', attribute_not_allowed: 'translation_body_not_allowed',
+  url_scheme: 'translation_body_not_allowed', attribute_not_plain: 'translation_body_not_allowed',
+  // A tag the parser drops (a stray end tag, a document tag), read in the target alone.
+  markup_dropped: 'translation_body_dropped_tag', not_canonical: 'translation_body_unreadable',
+  source_unreadable: 'translation_body_source', source_not_allowed: 'translation_body_source',
+  template_syntax: 'translation_body_placeholder',
+  bracket: 'translation_body_bracket',
+  // The sentence for a hidden character a translation adds names invisible characters already.
+  hidden_char: 'translation_foreign_char',
+});
 
 /** The reason a target is left out for, per refusal of `translationRefusal`. */
 const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>> = Object.freeze({

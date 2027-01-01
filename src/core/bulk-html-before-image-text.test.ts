@@ -74,7 +74,7 @@ describe('a text that holds a select, as the source of a translation or the byte
   const back = (sent: string, got: string) => markupAddedByHost({ sent, back: got, storeHost: HOST, startDomains: [] });
 
   it('leaves a translation nothing to keep to', () => {
-    expect(checkTranslatedMarkup(`${LINKED}${SELECT}`, '<p>Hallo <a href="https://other.example/x">x</a></p>')).toMatchObject({ ok: false, reason: 'element_not_allowed' });
+    expect(checkTranslatedMarkup(`${LINKED}${SELECT}`, '<p>Hallo <a href="https://other.example/x">x</a></p>')).toMatchObject({ ok: false, reason: 'source_not_allowed' });
   });
 
   it('holds for nothing the host reads back', () => {
