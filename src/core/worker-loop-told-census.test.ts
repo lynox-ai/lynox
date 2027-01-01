@@ -144,10 +144,12 @@ describe('what a run\'s end tells a person with access who may not read its chat
       ['C[\'prototype\'][name].call(other, task, task.title, false);', 1],
       ['Reflect.get(C.prototype, name);', 1],
       ['const p = C.prototype; p[name];', 1],
+      ['let p; p = C.prototype; p[name];', 1],
       ['prototype.a.b;', 1],
       // A key written out whose value is a prototype hands it on too.
       ['D.prototype.__proto__[name].call(other, task, task.title, false);', 1],
       ['this.__proto__[name](task, task.title, false);', 1],
+      ['this[\'__proto__\'][name](task, task.title, false);', 1],
     ] as const) expect(strays(body), body).toHaveLength(n);
     // In a static method, `this` is the class: its prototype by a key not written out is stray too.
     expect(strays('', 'class C { static m(o: C) { this.prototype[name].call(o, task, task.title, false); } }')).toHaveLength(1);
