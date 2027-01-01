@@ -3602,6 +3602,10 @@
 							     reason, never on its text; the agent's sentence names the new chat. -->
 							<div class="pt-1">{@render planNewChatButton()}</div>
 						{/if}
+						{#if msg.floorNote}
+							<!-- This run moved the chat to Balanced: the line a reload shows as a row of its own. -->
+							<div data-floor-note>{@render noteRow({ code: 'contained_tier_floor' })}</div>
+						{/if}
 						{#if msg.plannedBulkRunId}
 							<!-- bulk_plan recorded a run: open its page. The id is the ledger's, from the
 							     stream, never the model's text (U-361). -->

@@ -103,6 +103,11 @@ export interface ChatMessage {
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
+	/** Set on the answer of the run that moved this contained chat to its floor tier (`done.floorNote`);
+	 *  the line under it says so. A mark on the answer, not a row of its own, as `containedNotice`:
+	 *  the answer stays the last message, which its follow-ups hang on. Client-only: after a reload
+	 *  the server's stored note shows instead. */
+	floorNote?: boolean;
 	/** Whether a document in this message may show in a frame, as the answer of the engine that
 	 *  delivered the message said (`frames` of the messages read or the run's `done`): `ok` yes,
 	 *  `contained` and `code` no. `reload`: its stream ended without that answer. Absent: no such
@@ -3907,10 +3912,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			if (frames !== undefined) msg.frames = frames;
 			// The run moved this contained chat to its floor tier and wrote the line that says so: shown
 			// under the answer now, as a reload shows it, instead of only after a reload.
-			if (data['floorNote'] === true) {
-				const at = messages.indexOf(msg);
-				if (at >= 0) appendNoteOnce(messages, at, { code: 'contained_tier_floor' }, (n) => ({ role: 'assistant' as const, content: '', note: n }));
-			}
+			if (data['floorNote'] === true) msg.floorNote = true;
 			// Silent-turn guard (2026-05-29): a run that the engine
 			// fail-closes BEFORE the LLM (stale managed-credit status, budget
 			// reached, content-policy block) never streams a text/tool block —

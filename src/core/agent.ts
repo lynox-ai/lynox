@@ -2348,6 +2348,12 @@ export class Agent implements IAgent {
    * EU one) rather than moving to the tier's. Unprofiled: the fast-tier snapshot,
    * exactly as before.
    */
+  /** The tier a helper call is debited under: the floor tier once a contained chat moved there
+   *  (its helper calls go to the floor model, `_helperModel`), the fast tier otherwise. */
+  private _helperTier(): 'fast' | 'balanced' {
+    return this._containedFloorRaised ? 'balanced' : 'fast';
+  }
+
   private _helperModel(): { client: Anthropic; modelId: string; betas: string[] | undefined } {
     if (this.modelPinnedByProfile) {
       return { client: this.client, modelId: this.model, betas: undefined };
@@ -2522,7 +2528,7 @@ export class Agent implements IAgent {
         // `recordTurn` would book these tokens at the run's own `pricePerM` — on
         // an Opus run charging Haiku tokens that trips the ceiling ~20x early.
         this.costGuard?.recordExternalCost(usd);
-        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, 'fast');
+        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, this._helperTier());
         this._helperCostUsd += usd;
       }
 
@@ -2719,7 +2725,7 @@ export class Agent implements IAgent {
           cache_read_input_tokens: u.cache_read_input_tokens ?? undefined,
         });
         this.costGuard?.recordExternalCost(usd);
-        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, 'fast');
+        debitInRunHelperCost(this.toolContext.meteredHost, this.sessionCounters, usd, this._helperTier());
         this._helperCostUsd += usd;
       }
 

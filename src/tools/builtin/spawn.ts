@@ -2038,6 +2038,7 @@ async function executeThinker(
     if (runHistory && childRunId) {
       try {
         const snap = childAgent.getCostSnapshot();
+        const ran = childRan(childAgent, model, modelTier);
         runHistory.updateRun(childRunId, {
           responseText: notedResult,
           tokensIn: snap?.inputTokens ?? 0,
@@ -2052,6 +2053,8 @@ async function executeThinker(
           // sink they landed in the PARENT's count, so the total was right even
           // though the attribution was not.
           toolCallCount: childAgent.getRecordedToolCallCount(),
+          modelId: ran.modelId,
+          modelTier: ran.tier,
           status: 'completed',
           stopReason: ledgerStopReason(stop),
         });
@@ -2075,7 +2078,7 @@ async function executeThinker(
     const meteredHost = parentAgent.toolContext.meteredHost;
     if (meteredHost) {
       const childCostUsd = childOwnCostUSD(childAgent.getCostSnapshot());
-      reportMeteredCost(meteredHost, randomUUID(), childCostUsd, modelTier);
+      reportMeteredCost(meteredHost, randomUUID(), childCostUsd, childRan(childAgent, model, modelTier).tier);
     }
 
     return { result: notedResult, childRunId: childAgent.currentRunId, model, stop };
@@ -2100,6 +2103,7 @@ async function executeThinker(
     if (runHistory && childRunId) {
       try {
         const snap = childAgent?.getCostSnapshot() ?? null;
+        const ran = childRan(childAgent, model, modelTier);
         runHistory.updateRun(childRunId, {
           tokensIn: snap?.inputTokens ?? 0,
           tokensOut: snap?.outputTokens ?? 0,
@@ -2110,6 +2114,8 @@ async function executeThinker(
           // and then died must not read as "0 tools", which is exactly the
           // misreading that started this whole investigation (a customer instance, 2026-08-10).
           toolCallCount: childAgent?.getRecordedToolCallCount() ?? 0,
+          modelId: ran.modelId,
+          modelTier: ran.tier,
           status: timedOut ? 'failed' : (childAborted ? 'aborted' : 'failed'),
           stopReason: timedOut ? 'spawn_timeout' : (guard ?? (childAborted ? 'aborted' : (err instanceof Error ? err.message.slice(0, 200) : 'error'))),
           // Record the FULL structured error so a failed sub-agent is diagnosable
@@ -2132,7 +2138,7 @@ async function executeThinker(
       const meteredHost = parentAgent.toolContext.meteredHost;
       if (meteredHost) {
         const childCostUsd = childOwnCostUSD(childAgent.getCostSnapshot());
-        reportMeteredCost(meteredHost, randomUUID(), childCostUsd, modelTier);
+        reportMeteredCost(meteredHost, randomUUID(), childCostUsd, childRan(childAgent, model, modelTier).tier);
       }
     }
     // The time limit, not the parent's stop: say so, or the parent reads an interruption
@@ -3094,3 +3100,14 @@ export const spawnAgentTool: ToolEntry<SpawnAgentInput> = {
     },
   },
 };
+
+/**
+ * The model and tier that served a child: once its contained-chat floor moved it
+ * (`Agent._applyContainedFloor`), the floor model on Balanced, else its own. The child's run record
+ * and its debit name this, as the parent's do (`Session._ranModel`).
+ */
+function childRan(child: Agent | undefined, model: string, tier: ModelTier): { modelId: string; tier: ModelTier } {
+  return child?.containedFloorRaised === true && typeof child.model === 'string'
+    ? { modelId: child.model, tier: 'balanced' }
+    : { modelId: model, tier };
+}

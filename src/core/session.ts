@@ -3176,15 +3176,15 @@ export class Session {
     return this._lastRunUsage;
   }
 
-  /** Whether the last run the person started ended with a sentence of lynox's own — a request
-   *  the content check refused, or one the budget or a run hook blocked — rather than with a model reply, and
-   *  which. Set only by the engine at those returns; the HTTP API echoes it in the `done` event
-   *  so the chat does not mark that sentence as written by the AI model. */
   /** Whether the last run wrote the contained-chat floor line (see `_lastRunFloorNote`). */
   getLastRunFloorNote(): boolean {
     return this._lastRunFloorNote;
   }
 
+  /** Whether the last run the person started ended with a sentence of lynox's own — a request
+   *  the content check refused, or one the budget or a run hook blocked — rather than with a model reply, and
+   *  which. Set only by the engine at those returns; the HTTP API echoes it in the `done` event
+   *  so the chat does not mark that sentence as written by the AI model. */
   getLastRunNotice(): EngineNoticeCode | undefined {
     return this._lastRunNotice;
   }

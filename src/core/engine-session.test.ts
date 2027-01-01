@@ -5507,4 +5507,20 @@ describe('the contained-chat floor reaches the agent on every way the session la
     await session.run('weiter');
     expect(session.getLastRunFloorNote()).toBe(false);
   });
+
+  it('an internal run that writes the floor line does not report it as the caller\'s run', async () => {
+    const { engine, session } = await createEngineAndSession({ model: 'fast' });
+    const store = engine.getThreadStore()!;
+    const written: { content_json: string }[] = [];
+    vi.spyOn(store, 'appendDisplayNotes').mockImplementation((_id, notes) => {
+      for (const n of notes) written.push({ content_json: JSON.stringify(n.content) });
+    });
+    vi.spyOn(store, 'getDisplayNoteRows').mockImplementation(() => written as never);
+    const raise = raiseIn(session);
+    mockSend.mockImplementationOnce(async () => { raise(); return 'summary'; });
+    await session.run('Summarize the conversation above for the next part of the thread, in its language.', { internal: true });
+    // Positive control: the internal run did write the line, so the flag staying false is the guard.
+    expect(written.filter((r) => r.content_json.includes('"contained_tier_floor"'))).toHaveLength(1);
+    expect(session.getLastRunFloorNote()).toBe(false);
+  });
 });

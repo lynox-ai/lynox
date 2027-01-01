@@ -41,7 +41,7 @@ function serve(done: Record<string, unknown>): void {
 	}));
 }
 
-const floorNotes = () => store.getMessages().filter((m) => m.note?.code === 'contained_tier_floor');
+const floorNotes = () => store.getMessages().filter((m) => m.floorNote === true);
 
 beforeEach(async () => {
 	localStorage.clear();
@@ -54,16 +54,18 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
 
 describe('the line that a chat was raised to Balanced, live', () => {
-	it('stands right under the answer of the run that wrote it', async () => {
+	it('stands on the answer of the run that wrote it, which stays the last message', async () => {
 		serve({ result: 'Die Titel stehen oben.', floorNote: true });
 		await store.sendMessage('Zeig mir die Titel.');
 		await settle();
 		await wait(600);
 		const rows = store.getMessages();
-		const at = rows.findIndex((m) => m.note?.code === 'contained_tier_floor');
 		expect(floorNotes()).toHaveLength(1);
-		expect(rows[at - 1]?.role).toBe('assistant');
-		expect(rows[at - 1]?.content + JSON.stringify(rows[at - 1]?.blocks ?? [])).toContain('Die Titel stehen oben.');
+		// On the answer, and the answer stays the last message: its follow-ups hang on the last one.
+		const last = rows[rows.length - 1]!;
+		expect(last.floorNote).toBe(true);
+		expect(last.role).toBe('assistant');
+		expect(last.content + JSON.stringify(last.blocks ?? [])).toContain('Die Titel stehen oben.');
 	});
 
 	it('is not added by a run that did not write it', async () => {
