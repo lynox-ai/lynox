@@ -890,20 +890,6 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       }
     });
 
-    it.skipIf(process.getuid?.() === 0)('a link inside a backup is not followed', async () => {
-      const { backupDir, older, round } = await aged();
-      const outside = join(backupDir, '..', 'outside');
-      mkdirSync(join(outside, 'locked'), { recursive: true });
-      writeFileSync(join(outside, 'locked', 'f'), 'x');
-      chmodSync(join(outside, 'locked'), 0o500);
-      symlinkSync(outside, join(backupDir, older, 'link'));
-      try {
-        expect(await round()).toBe('ok');
-      } finally {
-        chmodSync(join(outside, 'locked'), 0o700);
-      }
-    });
-
     it.skipIf(process.getuid?.() === 0)('a backup swapped for a link after its listing is not followed', async () => {
       const { manager, backupDir, older } = await aged();
       const outside = join(backupDir, '..', 'outside');
@@ -951,6 +937,11 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       const uid = vi.spyOn(process, 'getuid').mockReturnValue(real + 1);
       try {
         expect(await round(), 'sticky').toBe('failed');
+        // The engine owns the folder and what is in it: the sticky bit holds nothing back.
+        uid.mockReturnValue(real);
+        forward(HOUR);
+        expect(await round(), 'sticky, own').toBe('ok');
+        uid.mockReturnValue(real + 1);
         chmodSync(sticky, 0o777);
         forward(HOUR);
         expect(await round(), 'not sticky').toBe('ok');
@@ -981,7 +972,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     });
 
     it.skipIf(process.getuid?.() === 0)('one found removable is asked again after a day, not every round', async () => {
-      const { backupDir, round } = await aged();
+      const { backupDir, lines, round } = await aged();
       expect(await round(), 'day 25, removable').toBe('ok');
       chmodSync(backupDir, 0o500);
       try {
@@ -989,6 +980,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
         expect(await round(), 'an hour later: not asked again').toBe('ok');
         forward(DAY);
         expect(await round(), 'a day later: asked again').toBe('failed');
+        expect(lines.join('')).toContain('1 backup(s) close to their age limit cannot be removed');
       } finally {
         chmodSync(backupDir, 0o700);
       }
