@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answeredLine, answeredLineText, askedSentence } from './answered-line.js';
+import { answeredLine, askedSentence } from './answered-line.js';
 import type { BarSegment } from './prompt-bar.js';
 
 const f = (text: string): BarSegment => ({ kind: 'frame', text });
@@ -197,17 +197,5 @@ describe('the engine\'s own line of an answered mail', () => {
 	it('is followed by a sentence the engine marked', () => {
 		const marked = [...mail, { kind: 'frame' as const, text: '\n\nDie Antwort geht nicht an die Person, die geschrieben hat.', shortLine: true as const }];
 		expect(read(marked, own)).toBe('E-Mail an [a@x.ch], [b@x.ch], Cc [c@x.ch] senden · Betreff [Offerte] · Die Antwort geht nicht an die Person, die geschrieben hat.');
-	});
-});
-
-describe('the line as plain text, for a tooltip', () => {
-	it('keeps a value\'s quotes, drops the escapes its box hides, and shows a break as the sign', () => {
-		const line = answeredLine('', [f('Gast „'), v('a\\"b@x.test'), f('“ entfernen?')]);
-		expect(line.some((s) => s.kind === 'value' && s.quoted === true), 'positive control: the value is quoted').toBe(true);
-		expect(answeredLineText(line)).toBe('Gast „a"b@x.test“ entfernen');
-		const broken = answeredLine('', [f('Befehl „'), v('a\nb'), f('“ ausführen?')]);
-		expect(answeredLineText(broken)).toContain('a \u21B5 b');
-		const sign = answeredLine('', [f('Befehl „'), v('a\u21B5b'), f('“ ausführen?')]);
-		expect(answeredLineText(sign)).toContain('a\u27E8U+21B5\u27E9b');
 	});
 });

@@ -442,7 +442,8 @@ describe('the engine\'s own confirmation', () => {
 		const running = target.querySelector('[data-answered-running-line]');
 		expect(running?.textContent).toBe('E-Mail an a@x.test senden · Betreff Offerte');
 		expect([...(running?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['a@x.test', 'Offerte']);
-		expect(running?.getAttribute('title')).toBe('E-Mail an a@x.test senden · Betreff Offerte');
+		// No tooltip: plain text has no box to keep a value apart; the whole question is in the answered line.
+		expect(running?.hasAttribute('title')).toBe(false);
 	});
 
 	it('the bar of a question without the engine\'s own line shows it without the marks of its markdown', async () => {
@@ -454,7 +455,6 @@ describe('the engine\'s own confirmation', () => {
 		const running = target.querySelector('[data-answered-running-line]');
 		expect(running?.textContent, 'positive control: the bar names the file').toContain('/tmp/a.txt');
 		expect(running?.textContent).not.toContain('**');
-		expect(running?.getAttribute('title')).not.toContain('**');
 	});
 
 	it('an answered mail whose own line names an address its question does not keeps the usual form', async () => {
