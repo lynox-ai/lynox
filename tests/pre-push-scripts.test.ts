@@ -29,7 +29,10 @@ const NAME = ['zzqx', 'fictional', 'corp'].join('-');
 /** An invented register id, assembled so this file carries none (the commit scan reads it). */
 const ID = ['DE', 'F-', 'example-invented-row'].join('');
 /** The three hooks that scan a range, and the file that tells each of them what the range is. */
-const RANGE_HOOKS = ['public-repo-guard-meta.sh', 'public-repo-guard-files.sh', 'public-repo-guard-commits.sh', 'corpus-structure-guard-commits.sh'] as const;
+const RANGE_HOOKS = ['public-repo-guard-meta.sh', 'public-repo-guard-files.sh', 'public-repo-guard-commits.sh', 'corpus-structure-guard-commits.sh', 'run-group-starter-guard-commits.sh'] as const;
+/** A starter in the engine's source with no word on the run group, assembled at run time. */
+const STARTER = ['  const timer = set', 'Interval(() => { void tick(); }, 60_000);'].join('');
+const MARK = ['// run-group', '-starter: cleared when the run ends'].join('');
 const RANGES = 'pushed-ranges.sh';
 const FETCH = 'git fetch origin main:refs/remotes/origin/main';
 /** These tests start git, lefthook and bash, and each builds its own clone; the default 5 s is too
@@ -66,6 +69,7 @@ function setup() {
   cpSync(join(REPO, 'scripts/lib'), join(seed, 'scripts/lib'), { recursive: true });
   cpSync(join(REPO, 'scripts/added-lines-guard.mjs'), join(seed, 'scripts/added-lines-guard.mjs'));
   cpSync(join(REPO, 'scripts/corpus-structure-guard.mjs'), join(seed, 'scripts/corpus-structure-guard.mjs'));
+  cpSync(join(REPO, 'scripts/run-group-starter-guard.mjs'), join(seed, 'scripts/run-group-starter-guard.mjs'));
   copyFileSync(join(REPO, '.lefthook/pre-push', RANGES), join(seed, '.lefthook/pre-push', RANGES));
   const real = parse(readFileSync(join(REPO, 'lefthook.yml'), 'utf8')) as { 'pre-push': { scripts: Record<string, unknown> } };
   const mine: Record<string, unknown> = {};
@@ -187,6 +191,15 @@ describe('every range hook scans the pushed ref, not the checked-out HEAD', () =
         c.git('commit', '-q', '-m', 'Add data');
       },
       says: /data\.json \(commit [0-9a-f]{10}\) carries an array named/,
+    },
+    'run-group-starter-guard-commits.sh': {
+      make: (c) => {
+        mkdirSync(join(c.work, 'src/core'), { recursive: true });
+        writeFileSync(join(c.work, 'src/core/ticker.ts'), `${STARTER}\n`);
+        c.git('add', 'src/core/ticker.ts');
+        c.git('commit', '-q', '-m', 'Add ticker');
+      },
+      says: /src\/core\/ticker\.ts:1: /,
     },
   };
 
@@ -341,6 +354,51 @@ describe('every range hook passes each refusal of pushed-ranges.sh on, by itself
       expect(r.err).toContain(`${label(hook)}: no ref is pushed`);
     }, T);
   }
+});
+
+/**
+ * The run-group starter guard has a CI twin, so its hook is a preflight: on the range a push adds it
+ * must refuse an unmarked starter, let a marked one through, and not turn a range that changes nothing
+ * in sum (which the guard itself calls "could not check") into a refused push. It reads only what the
+ * push adds, CI the whole pull request, so it does not claim to refuse everything CI refuses. Each
+ * hook case above already shows it reads the pushed ref; these pin the three outcomes on a plain push.
+ */
+describe('the run-group starter hook reads the pushed range before it is published', () => {
+  const hook = 'run-group-starter-guard-commits.sh';
+
+  it('an unmarked starter in the engine source → refused, naming the line', () => {
+    const c = setup();
+    mkdirSync(join(c.work, 'src/core'), { recursive: true });
+    writeFileSync(join(c.work, 'src/core/ticker.ts'), `${STARTER}\n`);
+    c.git('add', 'src/core/ticker.ts');
+    c.git('commit', '-q', '-m', 'Add ticker');
+    const r = c.push();
+    expect(r.landed, r.out).toBe(false);
+    expect(r.out).toMatch(/run-group-starter-guard: 1 added starter\(s\) without a word on the run group/);
+    expect(r.out).toMatch(/src\/core\/ticker\.ts:1: /);
+  }, T);
+
+  it('POSITIVE CONTROL: the same starter with the marker above it lands', () => {
+    const c = setup();
+    mkdirSync(join(c.work, 'src/core'), { recursive: true });
+    writeFileSync(join(c.work, 'src/core/ticker.ts'), `${MARK}\n${STARTER}\n`);
+    c.git('add', 'src/core/ticker.ts');
+    c.git('commit', '-q', '-m', 'Add ticker');
+    const r = c.push();
+    expect(r.landed, r.out).toBe(true);
+    expect(r.out).toMatch(/run-group-starter-guard: clean — 2 added line\(s\) in scope/);
+  }, T);
+
+  it('a range that changes nothing in sum is passed by with a line, not refused', () => {
+    const c = setup();
+    c.git('commit', '-q', '--allow-empty', '-m', 'Note, neutral');
+    const tip = c.git('rev-parse', 'HEAD').stdout.trim();
+    const r = spawnSync('bash', [join('.lefthook/pre-push', hook)], {
+      cwd: c.work, encoding: 'utf8', env: c.env, input: `refs/heads/feat/x ${tip} refs/heads/feat/x ${'0'.repeat(40)}\n`,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toMatch(/run-group-starter-guard-commits: [0-9a-f]{10}\.\.[0-9a-f]{10} changes nothing in sum/);
+  }, T);
 });
 
 /**
