@@ -7,7 +7,7 @@
  * All operations are designed to be safe during concurrent lynox operation.
  */
 
-import { accessSync, closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
+import { accessSync, closeSync, type Dirent, type Stats, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
@@ -523,25 +523,52 @@ function unreadSince(dir: string, name: string): Date {
   return named < own.getTime() ? new Date(named) : own;
 }
 
+/** How long a backup found removable is not asked again: the walk reads its whole tree. */
+const REMOVABLE_RECHECK_MS = 24 * 60 * 60_000;
+
+/** The sticky bit of a file mode (`S_ISVTX`), which `fs.constants` does not carry. */
+const STICKY_BIT = 0o1000;
+
 /**
- * Whether this process may remove the folder `name` in `dir`: the folder it sits in and every folder
- * inside it can be written and searched, and each inside one can be read. Only what the file
- * permissions say: a flag or a mount that refuses the removal is not seen. A folder gone meanwhile
- * counts as removable; anything else that cannot be asked counts as not.
+ * Whether this process may remove the folder `name` in `dir`: the folder it sits in can be written
+ * and searched, every folder inside it can be read and searched, and each one that holds something
+ * can be written; in a sticky folder an entry goes only for the owner of it or of the folder. A link
+ * is not followed: it goes as a link. Names are walked as bytes, so a name that is not UTF-8 is asked
+ * like any other. Only what the file modes say: a flag or a mount that refuses the removal is not
+ * seen, nor a folder swapped for a link in the instant between its lstat and its listing. The folder itself gone
+ * meanwhile counts as removable; anything else that cannot be asked, inside it too, counts as not.
  */
 function removable(dir: string, name: string): boolean {
-  const walk = (path: string): void => {
-    accessSync(path, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK);
-    for (const entry of readdirSync(path, { withFileTypes: true })) {
-      if (entry.isDirectory()) walk(join(path, entry.name));
+  const uid = process.getuid?.();
+  const sep = Buffer.from('/');
+  const at = (parent: Buffer, child: Buffer): Buffer => Buffer.concat([parent, sep, child]);
+  const mayUnlink = (parent: Buffer, parentStat: Stats, child: Buffer): boolean =>
+    uid === undefined || uid === 0 || (parentStat.mode & STICKY_BIT) === 0 || parentStat.uid === uid || lstatSync(at(parent, child)).uid === uid;
+  const walk = (path: Buffer): boolean => {
+    const own = lstatSync(path);
+    if (!own.isDirectory()) return true;
+    accessSync(path, fsConstants.R_OK | fsConstants.X_OK);
+    const entries = readdirSync(path, { withFileTypes: true, encoding: 'buffer' });
+    if (entries.length === 0) return true;
+    accessSync(path, fsConstants.W_OK);
+    for (const entry of entries) {
+      if (!mayUnlink(path, own, entry.name)) return false;
+      if (entry.isDirectory() && !walk(at(path, entry.name))) return false;
     }
-  };
-  try {
-    accessSync(dir, fsConstants.W_OK | fsConstants.X_OK);
-    walk(join(dir, name));
     return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  };
+  const top = Buffer.from(dir);
+  const self = Buffer.from(name);
+  try {
+    try {
+      lstatSync(at(top, self));
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    accessSync(top, fsConstants.W_OK | fsConstants.X_OK);
+    return mayUnlink(top, statSync(top), self) && walk(at(top, self));
+  } catch {
+    return false;
   }
 }
 
@@ -970,6 +997,8 @@ export class BackupManager {
   private readonly retentionDays: number;
   private readonly maxAgeDays: number | undefined;
   private readonly formerBackupDirs: readonly string[];
+  /** Until when a backup folder found removable is not asked again ({@link removalHeld}). */
+  private readonly removableUntil = new Map<string, number>();
   private readonly encrypt: boolean;
   private readonly vaultKey: string | null;
   /** The bound on `manifest.json`, the same for writing it and for every read of it. */
@@ -2404,11 +2433,21 @@ export class BackupManager {
   removalHeld(at: Date): number {
     if (this.maxAgeDays === undefined) return 0;
     const warn = this.warnAt(at);
+    const now = Date.now();
+    for (const [path, until] of this.removableUntil) if (until <= now) this.removableUntil.delete(path);
+    // One found removable is asked again after a day, one found not every round: that one clears as soon as it is fixed.
+    const blocked = (dir: string, name: string): boolean => {
+      const path = join(dir, name);
+      if (this.removableUntil.has(path)) return false;
+      if (!removable(dir, name)) return true;
+      this.removableUntil.set(path, now + REMOVABLE_RECHECK_MS);
+      return false;
+    };
     let held = 0;
     const count = (dir: string, namedOnly: boolean): void => {
       const { backups, unread } = this.scanFolder(dir, namedOnly);
-      for (const b of backups) if (b.createdAt < warn && !removable(dir, b.name)) held++;
-      for (const name of unread) if (existsSync(join(dir, name)) && unreadSince(dir, name) < warn && !removable(dir, name)) held++;
+      for (const b of backups) if (b.createdAt < warn && blocked(dir, b.name)) held++;
+      for (const name of unread) if (existsSync(join(dir, name)) && unreadSince(dir, name) < warn && blocked(dir, name)) held++;
     };
     count(this.backupDir, false);
     for (const dir of this.formerBackupDirs) if (!sameBackupFolder(dir, this.backupDir)) count(dir, true);

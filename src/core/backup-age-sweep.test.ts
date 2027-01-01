@@ -867,10 +867,138 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(await sweepBackupAge(moved, lynoxDir, () => undefined)).toBe('ok');
   });
 
+  describe('what the day-25 check counts as removable', () => {
+    /** A backup 25 days old beside a newer one, so no fresh one is due; `round` sweeps with the setup's manager. */
+    async function aged(): Promise<{ manager: Manager; backupDir: string; older: string; lines: string[]; round: () => Promise<BackupAgeSweepOutcome> }> {
+      const { manager, backupDir, lines, sweep } = setup();
+      const older = await made(manager);
+      forward(10 * DAY);
+      await made(manager);
+      forward(15 * DAY);
+      return { manager, backupDir, older, lines, round: sweep };
+    }
+
+    it.skipIf(process.getuid?.() === 0)('an empty folder inside a backup that cannot be written is removable', async () => {
+      const { backupDir, older, round } = await aged();
+      const empty = join(backupDir, older, 'empty');
+      mkdirSync(empty);
+      chmodSync(empty, 0o500);
+      try {
+        expect(await round()).toBe('ok');
+      } finally {
+        chmodSync(empty, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a link inside a backup is not followed', async () => {
+      const { backupDir, older, round } = await aged();
+      const outside = join(backupDir, '..', 'outside');
+      mkdirSync(join(outside, 'locked'), { recursive: true });
+      writeFileSync(join(outside, 'locked', 'f'), 'x');
+      chmodSync(join(outside, 'locked'), 0o500);
+      symlinkSync(outside, join(backupDir, older, 'link'));
+      try {
+        expect(await round()).toBe('ok');
+      } finally {
+        chmodSync(join(outside, 'locked'), 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a backup swapped for a link after its listing is not followed', async () => {
+      const { manager, backupDir, older } = await aged();
+      const outside = join(backupDir, '..', 'outside');
+      mkdirSync(join(outside, 'locked'), { recursive: true });
+      writeFileSync(join(outside, 'locked', 'f'), 'x');
+      chmodSync(join(outside, 'locked'), 0o500);
+      const inner = manager as unknown as { scanFolder(dir: string, namedOnly: boolean): { backups: Array<{ name: string; createdAt: Date; version: unknown }>; unread: string[] } };
+      const real = inner.scanFolder.bind(manager);
+      // The listing saw a backup; by the walk a link to a tree it cannot empty stands in its place.
+      vi.spyOn(inner, 'scanFolder').mockImplementation((dir, namedOnly) => {
+        const listed = real(dir, namedOnly);
+        if (dir === backupDir) {
+          rmSync(join(backupDir, older), { recursive: true, force: true });
+          symlinkSync(join(outside, 'locked'), join(backupDir, older));
+        }
+        return listed;
+      });
+      try {
+        expect(manager.removalHeld(new Date())).toBe(0);
+      } finally {
+        chmodSync(join(outside, 'locked'), 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a folder whose name is not UTF-8 is walked too', async () => {
+      const { backupDir, older, lines, round } = await aged();
+      const odd = Buffer.concat([Buffer.from(join(backupDir, older) + '/a'), Buffer.from([0xff])]);
+      const locked = Buffer.concat([odd, Buffer.from('/locked')]);
+      mkdirSync(locked, { recursive: true });
+      writeFileSync(Buffer.concat([locked, Buffer.from('/f')]), 'x');
+      chmodSync(locked, 0o500);
+      try {
+        expect(await round()).toBe('failed');
+        expect(lines.join('')).toContain('1 backup(s) close to their age limit cannot be removed');
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('in a sticky folder an entry of another owner is not removable', async () => {
+      const { backupDir, older, round } = await aged();
+      const sticky = join(backupDir, older, 'memory');
+      chmodSync(sticky, 0o1777);
+      const real = process.getuid!();
+      const uid = vi.spyOn(process, 'getuid').mockReturnValue(real + 1);
+      try {
+        expect(await round(), 'sticky').toBe('failed');
+        chmodSync(sticky, 0o777);
+        forward(HOUR);
+        expect(await round(), 'not sticky').toBe('ok');
+      } finally {
+        uid.mockRestore();
+        chmodSync(sticky, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a folder that cannot be read as a backup is asked too', async () => {
+      const { manager, backupDir, lines, sweep } = setup();
+      const first = await made(manager);
+      writeFileSync(join(backupDir, first, 'manifest.json'), 'not json');
+      utimesSync(join(backupDir, first), new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+      forward(DAY);
+      expect(await sweep()).toBe('ok');
+      const inner = join(backupDir, first, 'memory');
+      chmodSync(inner, 0o500);
+      try {
+        forward(23 * DAY);
+        expect(await sweep(), 'day 24: not yet').toBe('ok');
+        forward(DAY);
+        expect(await sweep(), 'day 25').toBe('failed');
+        expect(lines.join('')).toContain('1 backup(s) close to their age limit cannot be removed');
+      } finally {
+        chmodSync(inner, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('one found removable is asked again after a day, not every round', async () => {
+      const { backupDir, round } = await aged();
+      expect(await round(), 'day 25, removable').toBe('ok');
+      chmodSync(backupDir, 0o500);
+      try {
+        forward(HOUR);
+        expect(await round(), 'an hour later: not asked again').toBe('ok');
+        forward(DAY);
+        expect(await round(), 'a day later: asked again').toBe('failed');
+      } finally {
+        chmodSync(backupDir, 0o700);
+      }
+    });
+  });
+
   it.skipIf(process.getuid?.() === 0).each([
     ['the folder in use', false],
     ['a former folder', true],
-  ])('%s that cannot be read is a failure from the first round, through day 25, and the word says stalled', async (_what, former) => {
+  ])('%s that cannot be read is a failure from the first round, through day 25, and the word says stalled (the round\'s own catch holds this, not the day-25 check)', async (_what, former) => {
     const { manager, backupDir, lynoxDir, lines } = setup();
     await made(manager);
     const inUse = join(lynoxDir, '..', 'moved');
