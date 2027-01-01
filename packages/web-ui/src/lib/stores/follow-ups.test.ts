@@ -149,9 +149,10 @@ describe('the deferred-follow-ups tray is gone', () => {
 	});
 });
 
-describe('stripFollowUpsFromHistory (thread-resume re-parse — the engine re-entry bug)', () => {
-	it('strips the raw bare-JSON trailer on resume and restores the pills (exact reported case)', () => {
-		// The server persisted the agent's RAW output; on resume it must not leak as text.
+describe('stripFollowUpsFromHistory (thread resume: the trailer is stripped, no pills come from it)', () => {
+	it('strips the raw bare-JSON trailer on resume and sets no pills from it (exact reported case)', () => {
+		// The server persisted the agent's RAW output; on resume it must not leak as text. The pills come
+		// only from a suggest_follow_ups call, never from a trailer: it could carry chips the engine dropped.
 		const msgs: FollowUpHistoryMessage[] = [
 			{ role: 'user', content: 'Nenne mir in einem kurzen Satz die Hauptstadt der Schweiz.' },
 			{
@@ -162,25 +163,20 @@ describe('stripFollowUpsFromHistory (thread-resume re-parse — the engine re-en
 		];
 		stripFollowUpsFromHistory(msgs);
 		expect(msgs[1]!.content).toBe('Bern ist die Hauptstadt der Schweiz.');
-		expect(msgs[1]!.followUps?.map((s) => s.label)).toEqual([
-			'Mehr über Bern erfahren',
-			'Schweizer Kantone auflisten',
-			'Schweiz auf Wikipedia',
-		]);
+		expect(msgs[1]).not.toHaveProperty('followUps');
 	});
 
-	it('cleans EVERY assistant turn but keeps pills only on the LAST (no stale pills on old turns)', () => {
+	it('cleans EVERY assistant turn, the last one too, and sets pills on none', () => {
 		const msgs: FollowUpHistoryMessage[] = [
 			{ role: 'user', content: 'q1' },
 			{ role: 'assistant', content: 'A1.\n[{"label":"old","task":"do old"}]' },
 			{ role: 'user', content: 'q2' },
-			{ role: 'assistant', content: 'A2.\n[{"label":"new","task":"do new"}]' },
+			{ role: 'assistant', content: 'A2.\n<follow_ups>[{"label":"new","task":"do new"}]</follow_ups>' },
 		];
 		stripFollowUpsFromHistory(msgs);
 		expect(msgs[1]!.content).toBe('A1.');
-		expect(msgs[1]!.followUps).toBeUndefined(); // older turn: cleaned, no pills
 		expect(msgs[3]!.content).toBe('A2.');
-		expect(msgs[3]!.followUps?.map((s) => s.label)).toEqual(['new']); // current turn: pills
+		for (const m of msgs) expect(m).not.toHaveProperty('followUps');
 	});
 
 	it('also strips the trailer from the last text block', () => {
@@ -198,13 +194,18 @@ describe('stripFollowUpsFromHistory (thread-resume re-parse — the engine re-en
 		expect(msgs[0]!.blocks![1]!.text).toBe('Done.');
 	});
 
-	it('leaves a message without a trailer untouched (no spurious followUps)', () => {
+	it('leaves a message without a trailer untouched', () => {
 		const msgs: FollowUpHistoryMessage[] = [
-			{ role: 'assistant', content: 'Just a normal reply, no suggestions.' },
+			{ role: 'assistant', content: 'Just a normal reply, no suggestions.', blocks: [{ type: 'text', text: 'Just a normal reply, no suggestions.' }] },
 		];
 		stripFollowUpsFromHistory(msgs);
-		expect(msgs[0]!.content).toBe('Just a normal reply, no suggestions.');
-		expect(msgs[0]!.followUps).toBeUndefined();
+		expect(msgs[0]).toEqual({ role: 'assistant', content: 'Just a normal reply, no suggestions.', blocks: [{ type: 'text', text: 'Just a normal reply, no suggestions.' }] });
+	});
+
+	it('leaves a user message that looks like a trailer as it is', () => {
+		const msgs: FollowUpHistoryMessage[] = [{ role: 'user', content: 'Q.\n[{"label":"x","task":"do x"}]' }];
+		stripFollowUpsFromHistory(msgs);
+		expect(msgs[0]!.content).toBe('Q.\n[{"label":"x","task":"do x"}]');
 	});
 });
 

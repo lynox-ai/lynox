@@ -1,8 +1,9 @@
 /**
  * Follow-up suggestion parsing — a PURE module (no runes), so it is unit-testable
- * like ./chat-usage.ts. The engine appends "what next" suggestions to the end of
- * an assistant reply; the UI renders them as clickable pills and strips them from
- * the displayed text.
+ * like ./chat-usage.ts. The pills come only from a `suggest_follow_ups` call
+ * ({@link followUpsFromToolCalls}), which the engine makes after the run. A reply
+ * that still ends in a `<follow_ups>` / bare-JSON trailer has it stripped from the
+ * displayed text ({@link stripFollowUpTrailer}) and gets no pills from it.
  */
 
 export interface FollowUpSuggestion {
@@ -219,41 +220,37 @@ export function taskPreview(fu: FollowUpSuggestion): string | null {
 	return tidy(task) === tidy(fu.label) ? null : task;
 }
 
-/** Minimal message shape the history strip operates on (a subset of ChatMessage). */
+/** Minimal message shape the trailer strip operates on (a subset of ChatMessage). */
 export interface FollowUpHistoryMessage {
 	role: 'user' | 'assistant';
 	content: string;
 	blocks?: Array<{ type: string; text?: string }>;
-	followUps?: FollowUpSuggestion[];
 }
 
 /**
- * Re-apply follow-up stripping to a REHYDRATED transcript (thread resume / local snapshot).
- * The live stream-completion handler strips follow-ups client-side, but the server persists the
- * agent's RAW output — the `<follow_ups>` / bare-JSON trailer is still in each assistant turn's
- * `content`. Rendering the server transcript verbatim leaks that raw JSON into the bubble and the
- * pills never reappear (the engine re-entry bug). This mutates in place: strips the trailer from
- * EVERY assistant turn, and keeps the parsed suggestions only on the LAST assistant message (pills
- * are the current "what next", matching the live handler — stale turns get their text cleaned but
- * no pills).
+ * Strip a `<follow_ups>` / bare-JSON trailer from one reply's text and its last text block, in
+ * place; a reply without one is left as it is. It sets no pills: the pills come only from a
+ * `suggest_follow_ups` call. No prompt asks for the trailer any more, and the engine filters the
+ * call's chips (while bulk runs are off, for one) but never reads a trailer, so pills taken from
+ * one would show what the engine dropped.
+ */
+export function stripFollowUpTrailer(m: FollowUpHistoryMessage): void {
+	if (!m.content || parseFollowUps(m.content).suggestions.length === 0) return;
+	m.content = parseFollowUps(m.content).cleanText;
+	const lastBlock = m.blocks?.at(-1);
+	if (lastBlock && lastBlock.type === 'text' && typeof lastBlock.text === 'string') {
+		lastBlock.text = parseFollowUps(lastBlock.text).cleanText;
+	}
+}
+
+/**
+ * Strip the trailer from every assistant turn of a REHYDRATED transcript (thread resume), in
+ * place. The server persists the agent's raw output, so a turn whose model wrote a trailer still
+ * carries it; rendered verbatim it leaks that JSON into the bubble. Sets no pills
+ * ({@link stripFollowUpTrailer}).
  */
 export function stripFollowUpsFromHistory(messages: FollowUpHistoryMessage[]): void {
-	let lastAssistantIdx = -1;
-	for (let i = 0; i < messages.length; i += 1) {
-		if (messages[i]!.role === 'assistant') lastAssistantIdx = i;
+	for (const m of messages) {
+		if (m.role === 'assistant') stripFollowUpTrailer(m);
 	}
-	messages.forEach((m, i) => {
-		if (m.role !== 'assistant' || !m.content) return;
-		const parsed = parseFollowUps(m.content);
-		if (parsed.suggestions.length === 0) return;
-		m.content = parsed.cleanText;
-		if (m.blocks?.length) {
-			const lastBlock = m.blocks[m.blocks.length - 1];
-			if (lastBlock && lastBlock.type === 'text' && typeof lastBlock.text === 'string') {
-				lastBlock.text = parseFollowUps(lastBlock.text).cleanText;
-			}
-		}
-		// Pills only on the last assistant message; earlier turns keep the cleaned text, no pills.
-		if (i === lastAssistantIdx) m.followUps = parsed.suggestions;
-	});
 }

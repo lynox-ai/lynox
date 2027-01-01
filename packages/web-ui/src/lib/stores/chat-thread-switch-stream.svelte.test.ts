@@ -246,7 +246,7 @@ describe('a run that streams on after another thread was opened', () => {
 		expect(store.getMessages()[streamed]?.followUps, 'no suggestions set on it').toBeUndefined();
 	});
 
-	it('in its own thread opened again without a re-attach, still turns the trailer into suggestions at its end', async () => {
+	it('in its own thread opened again without a re-attach, still strips the trailer at its end', async () => {
 		const saved = keepCopies();
 		void store.sendMessage('edit the notes');
 		await settle();
@@ -266,10 +266,10 @@ describe('a run that streams on after another thread was opened', () => {
 		endRun!();
 		await settle();
 		expect(store.getMessages().at(-1)?.content, 'the trailer is stripped').toBe('Here is the plan.');
-		expect(store.getMessages().at(-1)?.followUps?.map((f) => f.label), 'the suggestion is set').toEqual(['Book it']);
+		expect(store.getMessages().at(-1)?.followUps, 'no suggestion comes from the trailer').toBeUndefined();
 	});
 
-	it('ending after a newer run started in its own thread, still turns its own trailer into suggestions', async () => {
+	it('ending after a newer run started in its own thread, still strips its own trailer', async () => {
 		void store.sendMessage('plan the trip');
 		await settle();
 		runs[0]!.emit(sse('text', { text: TRAILER }));
@@ -282,10 +282,10 @@ describe('a run that streams on after another thread was opened', () => {
 		runs[0]!.end();
 		await settle();
 		expect(store.getMessages()[1]?.content, 'the trailer of the first run is stripped').toBe('Here is the plan.');
-		expect(store.getMessages()[1]?.followUps?.map((f) => f.label), 'its suggestion is set').toEqual(['Book it']);
+		expect(store.getMessages()[1]?.followUps, 'no suggestion comes from its trailer').toBeUndefined();
 	});
 
-	it('control: in its own thread, still open, its end turns the trailer into suggestions', async () => {
+	it('control: in its own thread, still open, its end strips the trailer', async () => {
 		void store.sendMessage('plan the trip');
 		await settle();
 		emit!(sse('text', { text: TRAILER }));
@@ -293,7 +293,7 @@ describe('a run that streams on after another thread was opened', () => {
 		endRun!();
 		await settle();
 		expect(store.getMessages().at(-1)?.content, 'the trailer is stripped').toBe('Here is the plan.');
-		expect(store.getMessages().at(-1)?.followUps?.map((f) => f.label), 'the suggestion is set').toEqual(['Book it']);
+		expect(store.getMessages().at(-1)?.followUps, 'no suggestion comes from the trailer').toBeUndefined();
 	});
 
 	it('control: in its own thread, still open, the text and the question show and the checkpoint moves', async () => {
