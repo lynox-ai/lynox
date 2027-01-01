@@ -11491,21 +11491,21 @@ describe('write approvals for the write the question showed (270)', () => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
-      it('asks for admin-ajax, admin-post, WooCommerce\'s legacy API and a payment provider\'s REST route; CONTROL: another plugin\'s REST read and a plain read are sent unasked', async () => {
+      it('asks for admin-ajax, admin-post, WooCommerce\'s legacy API and every plugin\'s REST route; CONTROL: WordPress\'s and WooCommerce\'s own routes are read unasked', async () => {
         const fetchMock = vi.fn().mockImplementation(async () => ok());
         vi.stubGlobal('fetch', fetchMock);
         const { agent, prompt } = agent270();
-        for (const url of ['https://shop.example/wp-admin/admin-ajax.php?action=acme_x', 'https://shop.example/wp-admin/admin-post.php?action=acme_x', 'https://shop.example/wc-api/acme_return/', 'https://shop.example/wp-json/stripe/v1/intent/1']) {
+        for (const url of ['https://shop.example/wp-admin/admin-ajax.php?action=acme_x', 'https://shop.example/wp-admin/admin-post.php?action=acme_x', 'https://shop.example/wc-api/acme_return/', 'https://shop.example/wp-json/stripe/v1/intent/1', 'https://shop.example/wp-json/acme-seo/v1/meta/1', 'https://shop.example/wp-json/wc/v3/acme-gateway/return']) {
           await visible({ url, method: 'GET' }, agent);
         }
-        expect(prompt).toHaveBeenCalledTimes(4);
+        expect(prompt).toHaveBeenCalledTimes(6);
         expect(question(prompt, 2)).toContain(' Reason: WooCommerce\'s legacy API may act on this request.');
-        expect(question(prompt, 3)).toContain(` Reason: ${PLUGIN_DOOR_SAYS.rest}.`);
+        for (const i of [3, 4, 5]) expect(question(prompt, i)).toContain(` Reason: ${PLUGIN_DOOR_SAYS.rest}.`);
         const { agent: plain, prompt: none } = agent270();
-        await visible({ url: 'https://shop.example/wp-json/acme-seo/v1/meta/1', method: 'GET' }, plain);
         await visible({ url: 'https://shop.example/wp-json/wc/v3/products/1', method: 'GET' }, plain);
+        await visible({ url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'GET' }, plain);
         expect(none).not.toHaveBeenCalled();
-        expect(fetchMock).toHaveBeenCalledTimes(6);
+        expect(fetchMock).toHaveBeenCalledTimes(8);
       });
 
       it('asks for a read whose query names a route under a key PHP renames to rest_route', async () => {

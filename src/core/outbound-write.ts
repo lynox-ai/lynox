@@ -2206,10 +2206,10 @@ export function pluginDoorOffer(url: string, method: string, body: BodyReadings 
  * ({@link PLUGIN_DOOR_SAYS}, {@link UNCLEAR_SAYS}); none where it cannot. admin-ajax, admin-post and
  * wc-ajax call the action a request names for a GET as for a POST, and a handler that acts on
  * query values (a payment return that settles an order) runs on a read. WooCommerce's legacy API
- * (`wc-api`) runs its handler for a GET too. A plugin's REST route runs a GET only where the route
- * registered one, so a route whose namespace is read exactly, and is no payment provider's, is not
- * counted; one whose namespace is not read exactly (a payment provider's among them,
- * {@link pluginDoorNameOf}) is, as it holds a write whatever the owner allowed. Read with no
+ * (`wc-api`) runs its handler for a GET too. A plugin's REST route (any route outside
+ * {@link CORE_REST_ROUTE}) runs a GET where the plugin registered one, a payment return among
+ * them, and no list of names tells which plugins do: every such route counts. WordPress's and
+ * WooCommerce's own routes, which models read shops through, do not. Read with no
  * door allowed (a route WordPress may serve other than the one read counts, as for a write): the
  * owner's yes that treats a door like other writes is a yes for writes, and a read
  * through the door is not the same promise.
@@ -2221,9 +2221,7 @@ export function doorReadReasons(url: string, headers?: Readonly<Record<string, s
   // A route WordPress may serve that is not the one read (a key PHP renames to `rest_route`, a
   // path it decodes otherwise), as for a write ({@link outboundEffectReasons}): a plugin's may be it.
   if (reading.unclearWhy === 'route' || mayReachTwoRoutes(reading)) says.add(UNCLEAR_SAYS.route);
-  for (const { door, name } of reading.doorKeys) {
-    if (door !== 'rest' || name === null) says.add(PLUGIN_DOOR_SAYS[door]);
-  }
+  for (const { door } of reading.doorKeys) says.add(PLUGIN_DOOR_SAYS[door]);
   return [...says];
 }
 
