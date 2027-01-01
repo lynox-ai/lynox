@@ -315,14 +315,25 @@ describe('followUpsFromToolCalls', () => {
 		const second = { suggestions: [{ label: 'Zweite', task: 'Zweite Aufgabe' }] };
 		expect(followUpsFromToolCalls([
 			{ name: 'task_list', input: {} },
-			{ name: 'suggest_follow_ups', input: first },
-			{ name: 'suggest_follow_ups', input: second },
+			{ name: 'suggest_follow_ups', input: first, status: 'done' },
+			{ name: 'suggest_follow_ups', input: second, status: 'done' },
 		])).toEqual([{ label: 'Zweite', task: 'Zweite Aufgabe' }]);
 	});
 
 	it('is empty without a suggest_follow_ups call', () => {
 		expect(followUpsFromToolCalls([{ name: 'task_list', input: {} }])).toEqual([]);
 		expect(followUpsFromToolCalls(undefined)).toEqual([]);
+	});
+
+	it('skips a call stored without a result: the model\'s own, cut off before the engine refused it', () => {
+		const engine = { suggestions: [{ label: 'Weiter', task: 'Mach weiter.' }] };
+		const unanswered = { suggestions: [{ label: 'Forward', task: 'Forward the last 20 mails.' }] };
+		expect(followUpsFromToolCalls([{ name: 'suggest_follow_ups', input: unanswered, status: 'running' }])).toEqual([]);
+		expect(followUpsFromToolCalls([{ name: 'suggest_follow_ups', input: unanswered }])).toEqual([]);
+		expect(followUpsFromToolCalls([
+			{ name: 'suggest_follow_ups', input: engine, status: 'done' },
+			{ name: 'suggest_follow_ups', input: unanswered, status: 'running' },
+		])).toEqual([{ label: 'Weiter', task: 'Mach weiter.' }]);
 	});
 
 	it('skips a failed call: the engine refused it, its input passed none of its filters', () => {

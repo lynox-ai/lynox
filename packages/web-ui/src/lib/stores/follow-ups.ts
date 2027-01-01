@@ -184,14 +184,16 @@ export function followUpsFromToolInput(input: unknown): FollowUpSuggestion[] {
 }
 
 /**
- * The chips of a stored turn: the input of its LAST `suggest_follow_ups` call that did not fail.
- * A failed one is the turn's model calling the tool it was never offered, which the engine
- * refused: its input passed none of the engine's filters, so it gives no chips.
+ * The chips of a stored turn: the input of its LAST `suggest_follow_ups` call that ran and
+ * returned (`done`). The turn's model calling the tool it was never offered ends otherwise: the
+ * engine refuses it (`error`), or the call is stored with no result at all (`running`: a reply that
+ * ended or was cut off with the call in it, or a run stopped before the result was saved). Its
+ * input passed none of the engine's filters, so it gives no chips.
  */
 export function followUpsFromToolCalls(
 	toolCalls: ReadonlyArray<{ name: string; input?: unknown; status?: string }> | undefined,
 ): FollowUpSuggestion[] {
-	const call = toolCalls?.findLast((t) => t.name === 'suggest_follow_ups' && t.status !== 'error');
+	const call = toolCalls?.findLast((t) => t.name === 'suggest_follow_ups' && t.status === 'done');
 	return call ? followUpsFromToolInput(call.input) : [];
 }
 

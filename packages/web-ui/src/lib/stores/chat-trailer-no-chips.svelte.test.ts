@@ -177,6 +177,18 @@ describe('a copy this page saved', () => {
 		expect(reply?.followUps).toBeUndefined();
 	});
 
+	it('drops the chips of a copy in the oldest, single-list form', async () => {
+		localStorage.setItem('lynox-chat', JSON.stringify({
+			sessionId: 't1',
+			messages: [{ role: 'user', content: 'plan a bulk run' }, { role: 'assistant', content: REPLY, followUps: [{ label: 'Turn bulk runs on', task: 'Turn on bulk runs.' }] }],
+		}));
+		vi.resetModules();
+		store = await import('./chat.svelte.js');
+		const reply = store.getMessages().find((m) => m.role === 'assistant');
+		expect(reply?.content, 'positive control: the copy is shown').toBe(REPLY);
+		expect(reply?.followUps).toBeUndefined();
+	});
+
 	it('keeps the chips of a copy this client saved', async () => {
 		copy({ chipsFromCallOnly: true });
 		vi.resetModules();
