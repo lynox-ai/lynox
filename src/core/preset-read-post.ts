@@ -46,6 +46,19 @@ export function headerShowing(name: string, value: string, slot: string | undefi
   return UNSHOWN_HEADER_VALUES.get(name)?.has(value.replace(/^[ \t]+|[ \t]+$/g, '').toLowerCase().replace(/[ \t]*;[ \t]*/g, '; ')) ? 'key' : 'show';
 }
 
+/**
+ * A request's headers as {@link presetReadPost} may read them outside the http tool: as written,
+ * and only when every value is text. The tool sends the values as they are, and a value that is not
+ * text makes the search no read there; turned into text here, the same request would read as a
+ * search. Without text values no headers, so the request lacks its content type and is no read.
+ */
+export function searchPostHeaders(headers: unknown): Readonly<Record<string, string>> | undefined {
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) return undefined;
+  const entries = Object.entries(headers as Record<string, unknown>);
+  if (!entries.every(([, value]) => typeof value === 'string')) return undefined;
+  return Object.fromEntries(entries) as Record<string, string>;
+}
+
 /** The headers a store read may set itself: its media type and what it accepts. */
 export const STORE_READ_HEADERS = new Set(['content-type', 'accept']);
 

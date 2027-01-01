@@ -6,6 +6,7 @@ import { decideRunGrant, startedVia, grantChecksum, prepareWorkflowGrant, accept
 import { collectWriteNotes } from '../tools/builtin/pipeline.js';
 import { UNREAD_OVERRIDE_NOTE, headerListForNote, headlessRefusalNote, refusedReviewedHeaders, writeForNote, writeForShortNote } from './write-notes.js';
 import { effectiveWriteMethod } from './outbound-write.js';
+import { presetReadPost } from './preset-read-post.js';
 import { liftsAfterUntrusted, grantIdOf } from '../types/capability-contract.js';
 import type { WorkflowGrantRow } from './workflow-store.js';
 import type { WorkflowGrantLookup } from './run-history.js';
@@ -285,6 +286,23 @@ describe('the agent loop\'s note reads a write as the danger check does', () => 
     const override = { ...search, headers: { ...search.headers, 'X-HTTP-Method-Override': 'PATCH' } };
     expect(isDangerous('http_request', override, 'autonomous')).not.toBeNull();
     expect(headlessRefusalNote('http_request', override, false)).not.toBe('');
+  });
+
+  // The tool reads a search's headers as written (`presetReadPost` on its input), and a value that
+  // is not text makes it no read there. The guard and the refusal note read it the same, so the
+  // request is a write to all three; with text values it is a read to all three.
+  it.each([
+    ['a content type in a list', { 'Content-Type': ['application/json'] }],
+    ['an accept in a list', { 'Content-Type': 'application/json', Accept: ['*/*'] }],
+  ])('a bexio search with %s is a write to the guard and the refusal note', (_label, headers) => {
+    const search = { url: 'https://api.bexio.com/2.0/contact/search', method: 'POST', headers, body: '[{"field":"name_1","value":"Muster","criteria":"like"}]' };
+    expect(presetReadPost(search as never)).toBe(false);
+    expect(isDangerous('http_request', search, 'autonomous')).toContain('POST');
+    expect(headlessRefusalNote('http_request', search, false)).toBe('\nNot granted for an unattended run: POST https://api.bexio.com/2.0/contact/search.');
+    const asText = { ...search, headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v)])) };
+    expect(presetReadPost(asText)).toBe(true);
+    expect(isDangerous('http_request', asText, 'autonomous')).toBeNull();
+    expect(headlessRefusalNote('http_request', asText, false)).toBe('');
   });
 
   // A request can name many methods; the run report keeps 300 characters of the line. The note
