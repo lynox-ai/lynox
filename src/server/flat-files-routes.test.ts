@@ -415,6 +415,15 @@ describe('the routes over the profile files from before engine.db (real engine)'
       expect(full.done!.map((d) => d.id)).toContain('ok');
     });
 
+    it('a finished run whose finish time only SQLite reads is left out too, and the answer still reads', async () => {
+      doneRun('ok', 'conn-ok', '2026-05-01T00:00:00.000Z');
+      doneRun('sql-only', 'conn-sql-only', 'now');
+      const res = await status();
+      expect(res.status).toBe(200);
+      const body = await res.json() as StoreErasureFilesStatus;
+      expect(body.done).toEqual([{ id: 'ok', conn: storeErasureConnDigest('conn-ok', ADMIN), day: '2026-05-01' }]);
+    });
+
     it('the connection digest reproduces the contract\'s vector, and without an admin secret it is null', () => {
       expect(storeErasureConnDigest(STORE_ERASURE_CONN_GOLDEN.connectionId, STORE_ERASURE_CONN_GOLDEN.secret)).toBe(STORE_ERASURE_CONN_GOLDEN.conn);
       expect(storeErasureConnDigest('x', 'secret-a')).not.toBe(storeErasureConnDigest('x', 'secret-b'));
