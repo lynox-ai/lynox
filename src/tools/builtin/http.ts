@@ -5138,6 +5138,16 @@ export type BexioContactLookup =
  * accounts) is `unavailable`, never `none`.
  */
 export async function lookupBexioContacts(addresses: readonly string[], replyAgent: import('../../types/index.js').IAgent): Promise<BexioContactLookup> {
+  // A lookup that throws anywhere (the profile store, the rate limit, the credential attach, the
+  // read row) answers as one that could not look up: the reply is then asked as a blocked question.
+  try {
+    return await lookupBexioContactsUnguarded(addresses, replyAgent);
+  } catch {
+    return { connected: true, matches: new Map(addresses.map((a) => [a, { kind: 'unavailable' } as const])) };
+  }
+}
+
+async function lookupBexioContactsUnguarded(addresses: readonly string[], replyAgent: import('../../types/index.js').IAgent): Promise<BexioContactLookup> {
   const apiStore = replyAgent.toolContext?.apiStore;
   const hosts = OAUTH_PRESETS.get('bexio')?.apiHosts ?? [];
   const profiles = apiStore === undefined || apiStore === null

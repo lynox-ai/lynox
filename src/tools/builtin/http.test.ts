@@ -12142,6 +12142,59 @@ describe('a mandate\'s reads inside one http_request', () => {
         }
       });
 
+      it('leaves the call unstamped with the bexio connection it looked up in', async () => {
+        await withBexio();
+        mockDnsPublic();
+        contacts(() => createMockResponse({ json: [] }));
+        const slot: CallSlot = {};
+        await runInCallSlot(slot, () => lookupBexioContacts(['max@kunde.example'], makeAgent()));
+        expect(slot.connection).toBeUndefined();
+        // The control: the same store stamps a call that reads bexio as itself.
+        const own: CallSlot = {};
+        await runInCallSlot(own, () => handler({ url: 'https://api.bexio.com/2.0/contact' }, makeAgent()).catch(() => undefined));
+        expect(own.connection?.id).toBe('bexio-api');
+      });
+
+      it('says every address could not be looked up, and sends nothing, when it cannot tell or may not ask', async () => {
+        const unavailable = { connected: true, matches: new Map([['max@kunde.example', { kind: 'unavailable' }]]) };
+        // Two bexio accounts: which one the reply is about cannot be told.
+        await withBexio();
+        testCtx.apiStore!.register({
+          id: 'bexio-two', name: 'bexio 2', base_url: 'https://api.bexio.com/', description: 'second bexio account',
+          auth: { type: 'oauth2', vault_keys: ['B2_ID'], oauth: { grant_type: 'refresh_token', client_id_key: 'B2_ID', client_secret_key: 'B2_SECRET', preset_id: 'bexio' } },
+        } as never);
+        mockDnsPublic();
+        let fetchMock = contacts(() => createMockResponse({ json: [] }));
+        expect((await import('./http.js')).connectedAccountProfiles('https://api.bexio.com/', testCtx.apiStore!).map((p) => p.id).sort()).toEqual(['bexio-api', 'bexio-two']);
+        expect(await lookupBexioContacts(['max@kunde.example'], makeAgent())).toEqual(unavailable);
+        expect(fetchMock).not.toHaveBeenCalled();
+        // The session's request budget is spent.
+        await withBexio();
+        fetchMock = contacts(() => createMockResponse({ json: [] }));
+        testCounters.httpRequests = MAX_REQUESTS_PER_SESSION;
+        expect(await lookupBexioContacts(['max@kunde.example'], makeAgent())).toEqual(unavailable);
+        expect(fetchMock).not.toHaveBeenCalled();
+        testCounters.httpRequests = 0;
+        // The host's rate limit holds.
+        await withBexio();
+        testCtx.apiStore!.checkRateLimit = () => 'Blocked: hourly limit for api.bexio.com reached';
+        fetchMock = contacts(() => createMockResponse({ json: [] }));
+        expect(await lookupBexioContacts(['max@kunde.example'], makeAgent())).toEqual(unavailable);
+        expect(fetchMock).not.toHaveBeenCalled();
+        // Something on the way throws.
+        await withBexio();
+        testCtx.apiStore!.checkRateLimit = () => { throw new Error('store closed'); };
+        fetchMock = contacts(() => createMockResponse({ json: [] }));
+        expect(await lookupBexioContacts(['max@kunde.example'], makeAgent())).toEqual(unavailable);
+        expect(fetchMock).not.toHaveBeenCalled();
+        // A redirect is not followed.
+        await withBexio();
+        mockDnsPublic();
+        fetchMock = contacts(() => createMockResponse({ status: 302, headers: { location: 'https://api.bexio.com/2.0/contact/search?x=1' } }));
+        expect(await lookupBexioContacts(['max@kunde.example'], makeAgent())).toEqual(unavailable);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
       it('searches nothing when a mandate\'s read row cannot be written', async () => {
         await withBexio();
         mockDnsPublic();

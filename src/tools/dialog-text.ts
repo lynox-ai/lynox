@@ -1110,20 +1110,20 @@ ${body}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
     bexioContact: (address, found, names) => found === 'contact'
       ? pv`
-**In bexio:** ${address} is the address of contact ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
+**In bexio:** ${address} is the address of ${names.length > 1 ? 'contacts' : 'contact'} ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
       : found === 'none'
         ? pv`
-**In bexio:** ${address} is the address of no contact`
+**In bexio:** ${address} is not the address of any contact`
         : pv`
 **In bexio:** ${address} could not be looked up`,
     senderCheck: (check) => check === 'confirmed'
       ? pv`
-**Sender of the mail:** confirmed (the receiving server checked its domain)`
+**Sender of the mail:** domain confirmed (the receiving server confirmed the sender's domain, not the whole address)`
       : check === 'unconfirmed'
         ? pv`
-**Sender of the mail:** not confirmed (the receiving server's check does not confirm its domain)`
+**Sender of the mail:** not confirmed (the receiving server does not confirm the sender's domain)`
         : pv`
-**Sender of the mail:** not checkable (no check of the receiving server was read)`,
+**Sender of the mail:** not checkable (there is no result of the receiving server's check for this mail)`,
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
     markedNote: pv`Marked characters cannot be seen, but they go out with the mail.`,
@@ -1161,7 +1161,7 @@ ${body}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
     bexioContact: (address, found, names) => found === 'contact'
       ? pv`
-**In bexio:** ${address} steht bei Kontakt ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
+**In bexio:** ${address} steht ${names.length > 1 ? 'bei den Kontakten' : 'bei Kontakt'} ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
       : found === 'none'
         ? pv`
 **In bexio:** ${address} steht bei keinem Kontakt`
@@ -1169,12 +1169,12 @@ ${body}`,
 **In bexio:** ${address} konnte nicht gesucht werden`,
     senderCheck: (check) => check === 'confirmed'
       ? pv`
-**Absender der Mail:** bestätigt (der empfangende Server hat seine Domain geprüft)`
+**Absender der Mail:** Domain bestätigt (der empfangende Server hat die Domain des Absenders bestätigt, nicht die ganze Adresse)`
       : check === 'unconfirmed'
         ? pv`
-**Absender der Mail:** nicht bestätigt (die Prüfung des empfangenden Servers bestätigt seine Domain nicht)`
+**Absender der Mail:** nicht bestätigt (der empfangende Server bestätigt die Domain des Absenders nicht)`
         : pv`
-**Absender der Mail:** nicht prüfbar (keine Prüfung des empfangenden Servers gelesen)`,
+**Absender der Mail:** nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)`,
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
     markedNote: pv`Markiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.`,

@@ -240,19 +240,43 @@ describe('what the card shows', () => {
 				{ address: 'max@kunde.example', found: 'contact' as const, names: ['Kunde AG', 'Max Muster'] },
 				{ address: 'anna@x.example', found: 'none' as const },
 				{ address: 'pay\u200Cpal@x.example', found: 'unavailable' as const },
+				{ address: 'anna@x.example', found: 'none' as const },
+				{ address: 'info@kunde.example', found: 'contact' as const, names: ['Kunde AG'] },
 			] };
 		lists.open = { entries: [card({ kind: 'mail_reply', mail })], pending: 1 };
 		await render();
 		const sender = q('[data-sender-check]');
-		expect(sender?.textContent).toBe('Absender der Mail: nicht prüfbar (keine Prüfung des empfangenden Servers gelesen)');
+		expect(sender?.textContent).toBe('Absender der Mail: nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)');
 		expect(sender?.className).toMatch(/warning/);
 		const lines = [...target.querySelectorAll('[data-bexio-contact]')];
 		expect(lines.map((l) => l.textContent)).toEqual([
-			'In bexio: max@kunde.example steht bei Kontakt „Kunde AG“, „Max Muster“',
+			'In bexio: max@kunde.example steht bei den Kontakten „Kunde AG“, „Max Muster“',
 			'In bexio: anna@x.example steht bei keinem Kontakt',
 			'In bexio: pay⟨U+200C⟩pal@x.example konnte nicht gesucht werden',
+			'In bexio: anna@x.example steht bei keinem Kontakt',
+			'In bexio: info@kunde.example steht bei Kontakt „Kunde AG“',
 		]);
-		expect(lines.map((l) => /warning/.test(l.className))).toEqual([false, true, true]);
+		expect(lines.map((l) => /warning/.test(l.className))).toEqual([false, true, true, true, false]);
+	});
+
+	it.each([
+		['unconfirmed', 'Absender der Mail: nicht bestätigt (der empfangende Server bestätigt die Domain des Absenders nicht)'],
+		['uncheckable', 'Absender der Mail: nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)'],
+		['confirmed', 'Absender der Mail: Domain bestätigt (der empfangende Server hat die Domain des Absenders bestätigt, nicht die ganze Adresse)'],
+	] as const)('shows a sender check %s as information when no bexio was connected, since it blocked nothing', async (senderCheck, text) => {
+		const mail = { ...(card().mail as Card), original: { from: 'max@kunde.example', subject: 'Rechnung', date: '', senderCheck } };
+		lists.open = { entries: [card({ kind: 'mail_reply', mail })], pending: 1 };
+		await render();
+		expect(q('[data-sender-check]')?.textContent).toBe(text);
+		expect(q('[data-sender-check]')?.className).not.toMatch(/warning/);
+	});
+
+	it('shows a confirmed sender as information with bexio connected too', async () => {
+		const mail = { ...(card().mail as Card), original: { from: 'max@kunde.example', subject: 'Rechnung', date: '', senderCheck: 'confirmed' as const },
+			bexioContacts: [{ address: 'max@kunde.example', found: 'contact' as const, names: ['Kunde AG'] }] };
+		lists.open = { entries: [card({ kind: 'mail_reply', mail })], pending: 1 };
+		await render();
+		expect(q('[data-sender-check]')?.className).not.toMatch(/warning/);
 	});
 
 	it('shows neither check on a reply filed before they were stored', async () => {

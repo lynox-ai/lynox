@@ -162,7 +162,7 @@ export function senderCheck(from: readonly { address: string }[], checks: MailAu
  */
 export function senderCheckLine(check: SenderCheck): string {
   switch (check) {
-    case 'confirmed': return 'Sender check: confirmed (the receiving server passed DMARC for the domain of the one From address; the domain, not the address).';
+    case 'confirmed': return 'Sender check: confirmed (the receiving server passed DMARC for the domain of the one From address). It confirms the domain, not the address.';
     case 'unconfirmed': return 'Sender check: not confirmed (the receiving server\'s result does not confirm the domain of the From address).';
     case 'uncheckable': return 'Sender check: not checkable (no result of the receiving server was read for this mail).';
   }

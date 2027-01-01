@@ -137,10 +137,11 @@
 				from: visibleText(mail.original.from, ADDRESS), subject: visibleText(mail.original.subject), date: mail.original.date === '' ? '' : visibleText(when(mail.original.date)),
 			})}</p>
 			{#if mail.original.senderCheck}
-				<p class="text-xs {mail.original.senderCheck === 'confirmed' ? 'text-text-subtle' : 'text-warning'}" data-sender-check={mail.original.senderCheck}>{t(`approvals.sender_check_${mail.original.senderCheck}`)}</p>
+				<!-- A sender that is not confirmed blocks only with bexio connected (its contact checks are stored then); otherwise the line is information. -->
+				<p class="text-xs {mail.original.senderCheck === 'confirmed' || mail.bexioContacts === undefined ? 'text-text-subtle' : 'text-warning'}" data-sender-check={mail.original.senderCheck}>{t(`approvals.sender_check_${mail.original.senderCheck}`)}</p>
 			{/if}
-			{#each mail.bexioContacts ?? [] as c (c.address)}
-				<p class="text-xs break-all {c.found === 'contact' ? 'text-text-subtle' : 'text-warning'}" data-bexio-contact={c.found}>{tf(`approvals.bexio_contact_${c.found}`, {
+			{#each mail.bexioContacts ?? [] as c, i (i)}
+				<p class="text-xs break-all {c.found === 'contact' ? 'text-text-subtle' : 'text-warning'}" data-bexio-contact={c.found}>{tf(c.found === 'contact' && (c.names ?? []).length > 1 ? 'approvals.bexio_contact_contacts' : `approvals.bexio_contact_${c.found}`, {
 					address: visibleText(c.address, ADDRESS), names: (c.names ?? []).map((n) => tf('approvals.bexio_contact_name', { name: visibleText(n) })).join(', '),
 				})}</p>
 			{/each}

@@ -11,6 +11,8 @@ import { createMailReplyTool, prepareReply, replyChecksNotPassed } from './mail-
 import { resetMailRateLimits } from './rate-limit.js';
 import { flattenPrompt } from '../../../core/prompt-value.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../../core/prompt-store.js';
+import { runInCallSlot } from '../../../core/call-connection.js';
+import type { ApprovalFiling } from '../../../core/approval-store.js';
 import type { MailReplyPayload } from '../../../core/approval-store.js';
 
 const lookup = vi.hoisted(() => ({ fn: vi.fn() }));
@@ -59,39 +61,73 @@ beforeEach(() => {
 describe('the card of a reply', () => {
   it('names the sender check, and with bexio connected each recipient\'s contact, in the question\'s language', async () => {
     provider.fetch.mockResolvedValue(original(1, CONFIRMED));
-    const contactsOf = vi.fn(async () => found('Kunde "AG"'));
-    const de = await prepareReply(registry, undefined, { uid: 1, body: 'Gern.' }, 'de', contactsOf);
+    const de = await prepareReply(registry, undefined, { uid: 1, body: 'Gern.' }, 'de');
     if (!de.ok) throw new Error(de.message);
-    expect(contactsOf).toHaveBeenCalledWith(['max@kunde.example']);
-    const shown = flattenPrompt(de.preview);
-    expect(shown).toContain('**Absender der Mail:** bestätigt');
-    expect(shown).toContain('**In bexio:** max@kunde.example steht bei Kontakt „Kunde \\"AG\\"“');
-    expect(de.filing.original.senderCheck).toBe('confirmed');
-    expect(de.filing.bexioContacts).toEqual([{ address: 'max@kunde.example', found: 'contact', names: ['Kunde "AG"'] }]);
+    expect(de.contactAddresses).toEqual(['max@kunde.example']);
+    expect(flattenPrompt(de.preview)).toContain('**Absender der Mail:** Domain bestätigt (der empfangende Server hat die Domain des Absenders bestätigt, nicht die ganze Adresse)');
+    expect(flattenPrompt(de.preview)).not.toContain('In bexio');
+    const one = de.withContacts(found('Kunde "AG"'));
+    expect(flattenPrompt(one.preview)).toContain('**In bexio:** max@kunde.example steht bei Kontakt „Kunde \\"AG\\"“');
+    expect(one.filing.original.senderCheck).toBe('confirmed');
+    expect(one.filing.bexioContacts).toEqual([{ address: 'max@kunde.example', found: 'contact', names: ['Kunde "AG"'] }]);
+    expect(flattenPrompt(de.withContacts(found('Kunde AG', 'Max Muster')).preview)).toContain('**In bexio:** max@kunde.example steht bei den Kontakten „Kunde AG“, „Max Muster“');
 
     provider.fetch.mockResolvedValue(original(2));
-    const en = await prepareReply(registry, undefined, { uid: 2, body: 'Sure.' }, 'en', async () => none);
+    const en = await prepareReply(registry, undefined, { uid: 2, body: 'Sure.' }, 'en');
     if (!en.ok) throw new Error(en.message);
-    expect(flattenPrompt(en.preview)).toContain('**Sender of the mail:** not checkable');
-    expect(flattenPrompt(en.preview)).toContain('**In bexio:** max@kunde.example is the address of no contact');
-    expect(en.filing.bexioContacts).toEqual([{ address: 'max@kunde.example', found: 'none' }]);
+    expect(flattenPrompt(en.preview)).toContain('**Sender of the mail:** not checkable (there is no result of the receiving server\'s check for this mail)');
+    const noContact = en.withContacts(none);
+    expect(flattenPrompt(noContact.preview)).toContain('**In bexio:** max@kunde.example is not the address of any contact');
+    expect(noContact.filing.bexioContacts).toEqual([{ address: 'max@kunde.example', found: 'none' }]);
+    expect(flattenPrompt(en.withContacts(found('A', 'B')).preview)).toContain('**In bexio:** max@kunde.example is the address of contacts “A”, “B”');
+    expect(flattenPrompt(en.withContacts({ connected: true, matches: new Map() }).preview)).toContain('**In bexio:** max@kunde.example could not be looked up');
   });
 
   it('shows no bexio line and stores no contact check with no bexio connected', async () => {
     provider.fetch.mockResolvedValue(original(3, { authentication: { dmarcPassFrom: 'other.example' } }));
-    const prepared = await prepareReply(registry, undefined, { uid: 3, body: 'Sure.' }, 'en', async () => ({ connected: false }));
+    const prepared = await prepareReply(registry, undefined, { uid: 3, body: 'Sure.' }, 'en');
     if (!prepared.ok) throw new Error(prepared.message);
-    expect(flattenPrompt(prepared.preview)).toContain('**Sender of the mail:** not confirmed');
-    expect(flattenPrompt(prepared.preview)).not.toContain('In bexio');
-    expect(prepared.filing.bexioContacts).toBeUndefined();
+    const unchanged = prepared.withContacts({ connected: false });
+    expect(flattenPrompt(unchanged.preview)).toContain('**Sender of the mail:** not confirmed (the receiving server does not confirm the sender\'s domain)');
+    expect(flattenPrompt(unchanged.preview)).not.toContain('In bexio');
+    expect(unchanged.filing.bexioContacts).toBeUndefined();
   });
 
-  it('looks nothing up for a reply a check before it refuses', async () => {
-    provider.fetch.mockResolvedValue(original(4, { isAutoReply: true }));
-    const contactsOf = vi.fn(async () => none);
-    const prepared = await prepareReply(registry, undefined, { uid: 4, body: 'Sure.' }, 'en', contactsOf);
-    expect(prepared.ok).toBe(false);
-    expect(contactsOf).not.toHaveBeenCalled();
+  it('asks about each recipient once, when to and cc name the same address', async () => {
+    provider.fetch.mockResolvedValue(original(5));
+    const prepared = await prepareReply(registry, undefined, { uid: 5, body: 'Sure.', cc: 'MAX@kunde.example, anna@x.example' }, 'en');
+    if (!prepared.ok) throw new Error(prepared.message);
+    expect(prepared.contactAddresses).toEqual(['max@kunde.example', 'anna@x.example']);
+  });
+});
+
+describe('when a reply looks its recipients up', () => {
+  function asking(answer = 'cancel', principal: object = { kind: 'owner' }): IAgent {
+    return { principal, ownerKnown: { known: () => 'known' }, promptUser: vi.fn(async () => answer) } as unknown as IAgent;
+  }
+  it('looks nothing up for a reply refused before the question', async () => {
+    provider.fetch.mockResolvedValue(original(20, { isAutoReply: true }));
+    await createMailReplyTool(registry).handler({ uid: 20, body: 'Gern.' }, asking());
+    expect(lookup.fn, 'auto-reply').not.toHaveBeenCalled();
+    provider.fetch.mockResolvedValue(original(21, { from: [{ address: 'max@' }] }));
+    const r21 = await createMailReplyTool(registry).handler({ uid: 21, body: 'Gern.' }, asking());
+    expect(r21).toMatch(/^Not sent: lynox could not read/);
+    expect(lookup.fn, r21).not.toHaveBeenCalled();
+    provider.fetch.mockResolvedValue(original(22));
+    const mandate = { principal: { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' }, ownerKnown: { known: () => 'foreign' }, promptUser: vi.fn(async () => 'send') } as unknown as IAgent;
+    const refused = await createMailReplyTool(registry).handler({ uid: 22, body: 'Gern.' }, mandate);
+    expect(refused).toMatch(/not|refus/i);
+    expect(lookup.fn).not.toHaveBeenCalled();
+  });
+
+  it('files a reply with the contacts it found', async () => {
+    provider.fetch.mockResolvedValue(original(23));
+    lookup.fn.mockResolvedValue(none);
+    const filed: ApprovalFiling[] = [];
+    const agent = { principal: { kind: 'owner' }, fileApproval: vi.fn((f: ApprovalFiling) => { filed.push(f); return { ok: true, id: 'e-1', message: 'Queued.' }; }) } as unknown as IAgent;
+    await runInCallSlot({ filing: true }, () => createMailReplyTool(registry).handler({ uid: 23, body: 'Gern.' }, agent));
+    const f = filed[0];
+    expect(f?.kind === 'mail_reply' ? f.payload.bexioContacts : 'not a reply').toEqual([{ address: 'max@kunde.example', found: 'none' }]);
   });
 });
 
@@ -156,7 +192,7 @@ describe('the question of a reply', () => {
     lookup.fn.mockResolvedValue(none);
     const { agent: a } = agent(UNATTENDED_BLOCK_ANSWER);
     const out = await createMailReplyTool(registry).handler({ uid: 13, body: 'Gern.' }, a);
-    expect(out).toBe('mail_reply was not sent: the sender of the mail is not checkable; a recipient is the address of no bexio contact, and with bexio connected such a reply goes out only after a person approves it. Nobody is here to approve it in this run. Nothing was sent.');
+    expect(out).toBe('mail_reply was not sent: the sender of the mail is not checkable and a recipient is the address of no bexio contact, and with bexio connected such a reply goes out only after a person approves it. Nobody is here to approve it in this run. Nothing was sent.');
     expect(provider.send).not.toHaveBeenCalled();
   });
 
