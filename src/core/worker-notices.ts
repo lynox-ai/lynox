@@ -1016,6 +1016,30 @@ export function eventRunsAgainAfterChange(stored: string | null): boolean {
 }
 
 /**
+ * Which limit an event's stored reason says held it back, for the line under it on the trigger's
+ * page: `run` when only the limit per run can let it through (that limit never lets it through
+ * again by itself, only a change to it does), `period` for a spending limit that can (a daily or
+ * monthly cap, or a limit stop whose kind was not recorded), null for any other reason. An event
+ * that no budget was free for is not named here: that is not a limit of the owner's.
+ */
+export function eventRetryLimit(stored: string | null, limitKind: 'run' | 'daily' | 'monthly' | null): 'period' | 'run' | null {
+  if (stored === null) return null;
+  if (stored === EVENT_RUN_LIMIT_NOT_STARTED) return 'run';
+  if (stored === EVENT_CAP_NOT_STARTED) return 'period';
+  if (eventLimitStoppedStep(stored) === undefined) return null;
+  return limitKind === 'run' ? 'run' : 'period';
+}
+
+/**
+ * Whether a start by hand of an event runs steps again that had already finished: a run a limit
+ * stopped after a named step. A start by hand begins at step 1 (`InboundEventStore.requeueFailed`
+ * keeps no point to resume from), so those steps run again.
+ */
+export function eventRerunRepeatsSteps(stored: string | null): boolean {
+  return stored !== null && typeof eventLimitStoppedStep(stored) === 'number';
+}
+
+/**
  * An ended event's stored reason as the trigger's page shows it, by the rule the push follows:
  * lynox's own sentences in the owner's language, a mapping refusal by its sentence only, and any
  * other text, which can hold a run's error with a third party's words, not at all. A failed run

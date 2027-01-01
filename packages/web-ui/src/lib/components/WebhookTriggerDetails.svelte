@@ -3,7 +3,7 @@
 	import { t } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { alarmLines, eventCounts, heldLines, notKeptLine, webhookRefusalText, type WebhookEvent, type WebhookNotKept, type WebhookView } from '../utils/webhook-trigger.js';
+	import { alarmLines, eventCounts, heldLines, notKeptLine, retryNote, webhookRefusalText, type WebhookEvent, type WebhookNotKept, type WebhookView } from '../utils/webhook-trigger.js';
 
 	// What a webhook trigger's row says under its title, for the owner: its state with the way on,
 	// the failure alarm in its bound wording, and its failed and dropped events, opened on demand, under
@@ -121,7 +121,7 @@
 						{#if ev.state === 'failed' && heldLines(ev).length > 0}
 							<span class="basis-full" data-webhook-event-held={ev.held_by}>{heldLines(ev).join(' ')}</span>
 						{:else if ev.state === 'failed' && ev.runs_again === true}
-							<span class="basis-full" data-webhook-event-retry-note>{t(ev.after_change === true ? 'triggers.webhook.events.retry_note_after_change' : 'triggers.webhook.events.retry_note')}</span>
+							<span class="basis-full" data-webhook-event-retry-note>{retryNote(ev)}</span>
 							<button onclick={() => void retry(ev)} disabled={busy} class="rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text disabled:opacity-40" data-webhook-event-retry>{t('triggers.webhook.events.retry')}</button>
 						{/if}
 					</li>

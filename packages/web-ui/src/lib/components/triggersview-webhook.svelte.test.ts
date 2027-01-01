@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
-import { alarmLines, heldLines, heldUntilText, notKeptLine, webhookRefusalText } from '../utils/webhook-trigger.js';
+import { alarmLines, heldLines, heldUntilText, notKeptLine, retryNote, webhookRefusalText, type WebhookEvent } from '../utils/webhook-trigger.js';
 import { getToasts } from '../stores/toast.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
@@ -386,6 +386,40 @@ describe('a webhook trigger\'s row', () => {
 		setLocale('en');
 		expect(t('triggers.webhook.events.retry_note')).toBe('lynox does not run it again by itself. You can start it here by hand.');
 		expect(t('triggers.webhook.events.retry_note_after_change')).toBe('lynox does not run it again by itself. Once you have changed that, you can start it here by hand.');
+	});
+
+	it('under a limit\'s reason the line says when the limit lets it through, and after a named step that finished steps run again', async () => {
+		rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 4 }) }];
+		events = [
+			{ id: 'e-p', state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Angehalten nach Schritt 2.', runs_again: true, after_change: false, retry_limit: 'period', repeats_steps: true },
+			{ id: 'e-r', state: 'failed', received_at: '2026-12-28T07:00:00.000Z', ended_at: '2026-12-28T07:01:00.000Z', reason: 'Angehalten nach Schritt 1.', runs_again: true, after_change: false, retry_limit: 'run', repeats_steps: true },
+			{ id: 'e-c', state: 'failed', received_at: '2026-12-27T09:00:00.000Z', ended_at: '2026-12-27T09:01:00.000Z', reason: 'Nicht gestartet.', runs_again: true, after_change: false, retry_limit: 'period' },
+			{ id: 'e-n', state: 'failed', received_at: '2026-12-27T08:00:00.000Z', ended_at: '2026-12-27T08:01:00.000Z', reason: 'Nicht gestartet.', runs_again: true, after_change: false, retry_limit: 'run' },
+		];
+		await render();
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		expect(all('[data-webhook-event]').map((i) => i.querySelector('[data-webhook-event-retry-note]')?.textContent ?? null)).toEqual([
+			'Von selbst führt lynox es nicht noch einmal aus. Sobald das Limit es wieder zulässt, kannst du es hier von Hand starten. Dann laufen auch die schon fertigen Schritte noch einmal.',
+			'Von selbst führt lynox es nicht noch einmal aus. Sobald die Grenze pro Lauf es zulässt, kannst du es hier von Hand starten. Dann laufen auch die schon fertigen Schritte noch einmal.',
+			'Von selbst führt lynox es nicht noch einmal aus. Sobald das Limit es wieder zulässt, kannst du es hier von Hand starten.',
+			'Von selbst führt lynox es nicht noch einmal aus. Sobald die Grenze pro Lauf es zulässt, kannst du es hier von Hand starten.',
+		]);
+	});
+
+	it('the line under a limit\'s reason, in both languages, per limit, with and without the finished steps', () => {
+		const ev = (over: Partial<WebhookEvent>): WebhookEvent => ({ id: 'e', state: 'failed', received_at: 'T', ended_at: 'T', reason: null, runs_again: true, after_change: false, ...over });
+		setLocale('de');
+		expect(retryNote(ev({ retry_limit: 'period' }))).toBe('Von selbst führt lynox es nicht noch einmal aus. Sobald das Limit es wieder zulässt, kannst du es hier von Hand starten.');
+		expect(retryNote(ev({ retry_limit: 'run' }))).toBe('Von selbst führt lynox es nicht noch einmal aus. Sobald die Grenze pro Lauf es zulässt, kannst du es hier von Hand starten.');
+		expect(retryNote(ev({ retry_limit: 'period', repeats_steps: true }))).toBe('Von selbst führt lynox es nicht noch einmal aus. Sobald das Limit es wieder zulässt, kannst du es hier von Hand starten. Dann laufen auch die schon fertigen Schritte noch einmal.');
+		expect(retryNote(ev({}))).toBe('Von selbst führt lynox es nicht noch einmal aus. Du kannst es hier von Hand starten.');
+		expect(retryNote(ev({ after_change: true }))).toBe('Von selbst führt lynox es nicht noch einmal aus. Sobald du das geändert hast, kannst du es hier von Hand starten.');
+		setLocale('en');
+		expect(retryNote(ev({ retry_limit: 'period' }))).toBe('lynox does not run it again by itself. Once the limit allows it again, you can start it here by hand.');
+		expect(retryNote(ev({ retry_limit: 'run' }))).toBe('lynox does not run it again by itself. Once the limit per run allows it, you can start it here by hand.');
+		expect(retryNote(ev({ retry_limit: 'run', repeats_steps: true }))).toBe('lynox does not run it again by itself. Once the limit per run allows it, you can start it here by hand. The steps that already finished then run again too.');
+		expect(retryNote(ev({}))).toBe('lynox does not run it again by itself. You can start it here by hand.');
 	});
 
 	it('the confirmation says what happens, then what to check first, in both languages', () => {
