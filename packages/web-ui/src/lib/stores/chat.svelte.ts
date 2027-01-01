@@ -4085,14 +4085,14 @@ export async function replyPermission(answer: string): Promise<void> {
 	const outcome = await postReplyWithRetry(`${getApiBase()}/sessions/${sid}/reply`, { answer, promptId });
 	// Answered before, from another tab or device: the view shows the key that was recorded.
 	if (typeof outcome === 'object' && 'recorded' in outcome) {
-		if (sessionId === sid && outcome.recorded !== answer) recordedAnswerShown?.(outcome.recorded);
+		if (sessionId === sid && outcome.recorded !== answer) recordedAnswerShown?.(promptId, outcome.recorded);
 		return;
 	}
 	await reportReply(sid, outcome, draftable);
 }
 
-/** Shows the key the engine recorded for the question just answered, when it is not the one clicked. */
-type RecordedAnswerShown = (recorded: string) => void;
+/** Shows the key the engine recorded for the question `promptId`, when it is not the one clicked. */
+type RecordedAnswerShown = (promptId: string, recorded: string) => void;
 let recordedAnswerShown: RecordedAnswerShown | null = null;
 
 /** The chat view shows a recorded answer in place of its click; the returned function takes that back. */

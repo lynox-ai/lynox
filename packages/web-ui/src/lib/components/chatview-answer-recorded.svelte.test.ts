@@ -52,6 +52,9 @@ let store: typeof import('../stores/chat.svelte.js');
 let run: ReturnType<typeof sseStream>;
 /** What the reply route answers to this page's click. */
 let replyBody: Record<string, unknown>;
+/** When set, the reply to that question waits until `releaseHeld` is called. */
+let holdFor: string | null;
+let releaseHeld: (body: Record<string, unknown>) => void;
 let i18n: typeof import('../i18n.svelte.js');
 
 beforeEach(async () => {
@@ -61,6 +64,7 @@ beforeEach(async () => {
 	store = await import('../stores/chat.svelte.js');
 	i18n = await import('../i18n.svelte.js');
 	replyBody = { ok: true };
+	holdFor = null;
 	target = document.createElement('div');
 	document.body.appendChild(target);
 });
@@ -75,13 +79,17 @@ afterEach(() => {
 });
 
 /** Starts a turn, has the engine ask its own yes/no, renders ChatView, returns the prompt bar. */
-async function renderGuard(): Promise<HTMLElement> {
+async function renderGuard(consent = 'guard', options = ['allow', 'deny']): Promise<HTMLElement> {
 	run = sseStream();
-	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
 		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 		if (url.endsWith('/sessions/t1/run')) return new Response(run.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
-		if (url.endsWith('/sessions/t1/reply')) return json(replyBody);
+		if (url.endsWith('/sessions/t1/reply')) {
+			const { promptId } = JSON.parse(String(init?.body ?? '{}')) as { promptId?: string };
+			if (holdFor !== null && promptId === holdFor) return new Promise<Response>((resolve) => { releaseHeld = (body) => resolve(json(body)); });
+			return json(replyBody);
+		}
 		if (url.endsWith('/threads/t1')) return json({ thread: null });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
@@ -90,7 +98,7 @@ async function renderGuard(): Promise<HTMLElement> {
 	}));
 	void store.sendMessage('clean up');
 	await settle();
-	run.send('prompt', { question: '⚠ Command: x', options: ['allow', 'deny'], promptId: 'p1', agent: 'lynox', consent: 'guard' });
+	run.send('prompt', { question: '⚠ Command: x', options, promptId: 'p1', agent: 'lynox', consent });
 	await settle();
 	const { default: ChatView } = await import('./ChatView.svelte');
 	component = svelte.mount(ChatView, { target });
@@ -160,6 +168,35 @@ describe('a question answered elsewhere first', () => {
 			store.newChat();
 		}
 		run = sseStream();
+	});
+
+	it('a late reply to an earlier question leaves the line of the one answered since alone', async () => {
+		holdFor = 'p1';
+		replyBody = { ok: true };
+		const bar = await renderGuard();
+		await click(bar, i18n.t('chat.allow'));
+		// The run goes on (another tab answered p1) and asks p2, which this page denies.
+		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const bar2 = target.querySelector<HTMLElement>('[data-prompt-kind="permission"]');
+		if (!bar2) throw new Error('the second prompt did not render');
+		await click(bar2, i18n.t('chat.deny'));
+		expect(running()?.getAttribute('data-answered-running'), 'positive control: p2 was denied here').toBe('denied');
+		// p1's reply arrives now and names another key: p2's line stays as answered here.
+		releaseHeld({ ok: true, idempotent: true, recorded: 'deny' });
+		await settle();
+		expect(running()?.getAttribute('data-answered-running')).toBe('denied');
+		expect(elsewhere()).toBeNull();
+	});
+
+	it('a recorded key without words (an adjust) takes the line down instead of showing the key', async () => {
+		replyBody = { ok: true, idempotent: true, recorded: 'adjust' };
+		const bar = await renderGuard('plan', ['proceed', 'adjust', 'cancel']);
+		await click(bar, i18n.t('chat.consent.proceed'));
+		expect(running()).toBeNull();
+		expect(elsewhere()).toBeNull();
+		expect(target.textContent).not.toContain('adjust');
 	});
 
 	it('skipped elsewhere: no running line is left that says the click', async () => {

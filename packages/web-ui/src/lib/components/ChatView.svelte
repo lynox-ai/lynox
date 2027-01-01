@@ -939,8 +939,9 @@
 	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
 	 *  the bar says what was decided, not which button said it. */
 	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; ownLine?: PromptSegment[]; lang?: Locale; markdown?: boolean; answer: string; decided?: AnsweredState; elsewhere?: boolean }[]>([]);
-	/** Which confirmation the last answer went to, to read a recorded key by (`registerRecordedAnswer`). */
+	/** The question the last answer went to and its kind, to read a recorded key by (`registerRecordedAnswer`). */
 	let answeredConsent: ConsentKind | undefined;
+	let answeredPromptId: string | undefined;
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -1546,6 +1547,7 @@
 		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
 		const state = answeredState(pendingPermission.consent, answer);
 		answeredConsent = pendingPermission.consent;
+		answeredPromptId = pendingPermission.promptId;
 		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), ...(pendingPermission.line ? { ownLine: pendingPermission.line } : {}), lang: cardLang, markdown: !(isGuardConsent(pendingPermission.consent) || pendingPermission.consent === 'deep'), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
@@ -2192,14 +2194,15 @@
 	$effect(() => registerKeyRefusalReset(() => { answeredPrompts = []; approvalInflight = null; pinToBottomFor(1500); }));
 	// Another tab or device answered first: the line says what the engine recorded, not the click,
 	// with a word that it was answered elsewhere.
-	$effect(() => registerRecordedAnswer((recorded) => {
+	// Only for the question whose line is shown: a late reply to an earlier one changes nothing. A
+	// recorded key without a state (an adjust) has no words here: the line is taken down, not
+	// labelled with the key.
+	$effect(() => registerRecordedAnswer((promptId, recorded) => {
+		if (promptId !== answeredPromptId) return;
 		const state = answeredState(answeredConsent, recorded);
-		answeredPrompts = answeredPrompts.map((ap) => {
-			const next = { ...ap, answer: recorded, elsewhere: true };
-			if (state === undefined) delete next.decided; else next.decided = state;
-			return next;
-		});
-		if (approvalInflight !== null) approvalInflight = state !== undefined && state !== 'skipped' ? { ...approvalInflight, state, elsewhere: true } : null;
+		if (state === undefined) { answeredPrompts = []; approvalInflight = null; return; }
+		answeredPrompts = answeredPrompts.map((ap) => ({ ...ap, answer: recorded, elsewhere: true, decided: state }));
+		if (approvalInflight !== null) approvalInflight = state !== 'skipped' ? { ...approvalInflight, state, elsewhere: true } : null;
 	}));
 	$effect(() => registerComposerDraft((text) => {
 		if (inputText.trim() !== '') return false;
