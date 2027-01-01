@@ -138,11 +138,11 @@ describe('approval_entries migration (v48)', () => {
     const migrated = new EngineDb(path, 'test-vault-key');
     const m = migrated.getDb();
     expect((m.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(117);
-    // v51, v57, v60, v80, v86, v89, v91, v94, v96 and v97 add empty columns to the rows, v61 the drain's columns and v116 the stopping limit to the events: the data itself is left alone.
+    // v51, v57, v60, v80, v86, v89, v91, v94, v96, v97 and v117 add empty columns to the rows, v61 the drain's columns and v116 the stopping limit to the events: the data itself is left alone.
     expect(m.prepare('SELECT * FROM triggers ORDER BY id').all()).toEqual((before.triggers as object[]).map((r) => ({
       ...r, stamp_connections: null, paused_at: null, paused_due_at: null, paused_for: null, pause_noticed_at: null,
       covered_created_by: null, covered_created_id: null, covered_created_at: null,
-      covered_edited_by: null, covered_edited_id: null, covered_edited_at: null, covered_at: null, paused_db_at: null, last_run_cause: null, last_escalation_case: null, last_escalation_thread_id: null, last_escalation_chat_kind: null, last_run_member_notes: null, text_by: null, text_by_mandate_id: null, confirmed_hosts: null, created_from_chat: null,
+      covered_edited_by: null, covered_edited_id: null, covered_edited_at: null, covered_at: null, paused_db_at: null, last_run_cause: null, last_escalation_case: null, last_escalation_thread_id: null, last_escalation_chat_kind: null, last_run_member_notes: null, text_by: null, text_by_mandate_id: null, confirmed_hosts: null, created_from_chat: null, last_agent_run_id: null,
     })));
     expect(m.prepare('SELECT * FROM inbound_events ORDER BY id').all())
       .toEqual(before.events.map((e) => ({ ...(e as object), attempt_id: null, reported_at: null, unknown_reported_at: null, limit_kind: null })));

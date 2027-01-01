@@ -35,6 +35,7 @@ const NOT_CONTAINER_KEYS: Readonly<Record<string, string>> = {
   'engine.db workflows.source_run_id': RUN,
   'engine.db workflows.created_from_chat': 'a flag, not an id',
   'engine.db triggers.last_run_id': RUN,
+  'engine.db triggers.last_agent_run_id': RUN,
   'engine.db triggers.created_from_chat': 'a flag, not an id',
   'engine.db triggers.last_escalation_chat_kind': 'a kind of chat, not an id',
   'engine.db inbound_events.run_id': 'the run a delivery started, named in the runs list of the archive',
