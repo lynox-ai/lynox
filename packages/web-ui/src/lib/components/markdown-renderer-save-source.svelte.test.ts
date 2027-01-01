@@ -34,6 +34,11 @@ const fence = (lang: string, body: string): string => '```' + lang + '\n' + body
 const markdownCard = fence('artifact', `${OPEN} type: markdown -->\n${OPEN} title: Bericht -->\n# Umsatz`);
 const diagram = fence('mermaid', 'graph TD; A-->B');
 const dataCard = fence('artifact', `${OPEN} type: csv -->\n${OPEN} title: Liste -->\nsku,title\nA1,Teekanne`);
+// A data card of nothing but invisible characters: it gets no copy button.
+const invisibleDataCard = fence('artifact', `${OPEN} type: csv -->\n${OPEN} title: Liste -->\n${String.fromCodePoint(0x200b)}${String.fromCodePoint(0x2060)}`);
+// A data card with an empty file: it gets no copy button either, but not for invisible characters.
+const emptyDataCard = fence('artifact', `${OPEN} type: csv -->\n${OPEN} title: Liste -->\n  `);
+const htmlCard = fence('html', '<!DOCTYPE html><html><head><title>Regel</title></head><body><p>Teekanne</p></body></html>');
 
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
@@ -125,15 +130,19 @@ const HELD_DE = 'Das stammt aus einem Bericht oder Lauf, der über eine Shop-Ver
 const HELD_EN = 'This comes from a report or run that may have read through a store connection, so lynox does not save it again as a document of its own here. It stays visible here.';
 const COPY_DE = 'Die Daten kannst du auf der Karte kopieren.';
 const COPY_EN = 'You can copy the data from the card.';
+const INVISIBLE_DE = 'Die Daten auf der Karte bestehen nur aus unsichtbaren Zeichen.';
+const INVISIBLE_EN = 'The data on the card consists only of invisible characters.';
+const STAMP_DE = 'Dieser Chat hat über eine Shop-Verbindung gelesen. Darum öffnet lynox Daten daraus nicht als eigenes Dokument.';
+const STAMP_EN = 'This chat read through a store connection, so lynox does not open data from it as a document of its own.';
+
+async function inLocale(locale: 'de' | 'en', run: () => Promise<void>): Promise<void> {
+	const { setLocale, getLocale } = await import('../i18n.svelte.js');
+	const before = getLocale();
+	setLocale(locale);
+	try { await run(); } finally { setLocale(before); }
+}
 
 describe('a save from text that may hold store data, with no chat to stamp it as', () => {
-	async function inLocale(locale: 'de' | 'en', run: () => Promise<void>): Promise<void> {
-		const { setLocale, getLocale } = await import('../i18n.svelte.js');
-		const before = getLocale();
-		setLocale(locale);
-		try { await run(); } finally { setLocale(before); }
-	}
-
 	it.each([
 		['a stamped report', { stamped: true }],
 		['a run\'s answer in the history', { framesHeld: 'history' }],
@@ -173,6 +182,39 @@ describe('a save from text that may hold store data, with no chat to stamp it as
 		expect(saves).toEqual([]);
 	});
 
+	it('of a data card without a copy button says the card holds only invisible characters, and names no copy (de, en)', async () => {
+		for (const [locale, text] of [['de', `${HELD_DE} ${INVISIBLE_DE}`], ['en', `${HELD_EN} ${INVISIBLE_EN}`]] as const) {
+			await inLocale(locale, async () => {
+				toasts.length = 0;
+				await render(invisibleDataCard, { stamped: true });
+				expect(target.querySelector('.artifact-container button[data-action="copy"]'), 'the card has no copy button').toBeNull();
+				await click('.artifact-container button[data-action="expand"]');
+				if (component) unmount(component);
+				component = undefined;
+				target.replaceChildren();
+				expect(toasts).toEqual([text]);
+			});
+		}
+		expect(saves).toEqual([]);
+	});
+
+	it('of an empty data card adds neither a copy nor invisible characters (de, en)', async () => {
+		for (const [locale, text] of [['de', HELD_DE], ['en', HELD_EN]] as const) {
+			await inLocale(locale, async () => {
+				toasts.length = 0;
+				await render(emptyDataCard, { stamped: true });
+				expect(target.querySelector('.artifact-container[data-raw] button[data-action="expand"]'), 'positive control: the data card is there').not.toBeNull();
+				expect(target.querySelector('.artifact-container button[data-action="copy"]'), 'the card has no copy button').toBeNull();
+				await click('.artifact-container button[data-action="expand"]');
+				if (component) unmount(component);
+				component = undefined;
+				target.replaceChildren();
+				expect(toasts).toEqual([text]);
+			});
+		}
+		expect(saves).toEqual([]);
+	});
+
 	it('is sent with the chat where the history names it (control)', async () => {
 		await render(diagram, { framesHeld: 'history', sourceThreadId: 't-run' });
 		await click('.mermaid-save');
@@ -180,5 +222,55 @@ describe('a save from text that may hold store data, with no chat to stamp it as
 		expect(saves[0]).toMatchObject({ type: 'mermaid', source_thread_id: 't-run' });
 		expect(toasts).not.toContain(HELD_DE);
 		expect(toasts).not.toContain(HELD_EN);
+	});
+});
+
+describe('a card refused from a chat that read a store, where the card stays the only copy', () => {
+	beforeEach(() => {
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			if (init?.method === 'POST' && String(url).endsWith('/artifacts')) {
+				saves.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+				return new Response(JSON.stringify({ code: 'artifact_stamp_type' }), { status: 409 });
+			}
+			return new Response('[]', { status: 200 });
+		}));
+	});
+
+	it.each([
+		['a data card with its copy button adds that the card copies its data', dataCard, ` ${COPY_DE}`, ` ${COPY_EN}`],
+		['a data card without a copy button says it holds only invisible characters', invisibleDataCard, ` ${INVISIBLE_DE}`, ` ${INVISIBLE_EN}`],
+		['an HTML card, which has no copy button by design, adds nothing', htmlCard, '', ''],
+	])('%s (de, en)', async (_name, card, addDe, addEn) => {
+		for (const [locale, text] of [['de', `${STAMP_DE}${addDe}`], ['en', `${STAMP_EN}${addEn}`]] as const) {
+			await inLocale(locale, async () => {
+				toasts.length = 0;
+				await render(card, { sourceThreadId: 't-shop' });
+				await click('.artifact-container button[data-action="expand"]');
+				if (component) unmount(component);
+				component = undefined;
+				target.replaceChildren();
+				expect(toasts).toEqual([text]);
+			});
+		}
+		expect(saves).toHaveLength(2);
+	});
+});
+
+describe('a data card refused for another reason', () => {
+	it('adds no copy note to that refusal (control)', async () => {
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			if (init?.method === 'POST' && String(url).endsWith('/artifacts')) {
+				saves.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+				return new Response(JSON.stringify({ code: 'artifact_placeholder' }), { status: 422 });
+			}
+			return new Response('[]', { status: 200 });
+		}));
+		await inLocale('de', async () => {
+			await render(dataCard, { sourceThreadId: 't-shop' });
+			expect(target.querySelector('.artifact-container button[data-action="copy"]'), 'positive control: the card has its copy button').not.toBeNull();
+			await click('.artifact-container button[data-action="expand"]');
+		});
+		expect(saves).toHaveLength(1);
+		expect(toasts).toEqual(['Das ist nur ein Platzhalter des Assistenten, kein Dokument. Es wurde nichts gespeichert.']);
 	});
 });

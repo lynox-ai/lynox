@@ -60,16 +60,25 @@
 	/** Whether a save from this view is held: text that may hold data read through a store
 	 *  connection (a stamped report, a contained chat, a held answer such as a run's in the history)
 	 *  with no chat to stamp the save as that chat's. The engine cannot tell where such a save comes
-	 *  from and would keep it clean, so nothing is saved and the toast says why; for a data card
-	 *  (`container` with a file) it adds that the card copies its data. */
+	 *  from and would keep it clean, so nothing is saved and the toast says why, with the card's
+	 *  copy note. */
 	function saveHeld(container?: HTMLElement): boolean {
 		if (sourceThreadId) return false;
 		if (stamped || containedChat || framesHeld !== false) {
-			const dataCard = container?.dataset['raw'] !== undefined;
-			addToast(t('artifacts.save_held_unstamped') + (dataCard ? ` ${t('artifacts.save_held_copy_data')}` : ''), 'error');
+			addToast(t('artifacts.save_held_unstamped') + copyNote(container), 'error');
 			return true;
 		}
 		return false;
+	}
+
+	/** What a toast about a card that is not saved adds on copying it. A data card (`container` with
+	 *  a file) with its copy button says the card copies its data. A data card leaves its button
+	 *  out when its file is empty or holds nothing but invisible characters; only the second says
+	 *  so, an empty one adds nothing. Any other card has no copy button by design and adds nothing. */
+	function copyNote(container?: HTMLElement): string {
+		if (container?.dataset['raw'] === undefined) return '';
+		if (container.querySelector(`[data-action="copy"][${OWN_ATTR}]`) !== null) return ` ${t('artifacts.save_held_copy_data')}`;
+		return /^[ \t\r\n]*$/.test(decodeB64(container.dataset['raw'])) ? '' : ` ${t('artifacts.card_data_invisible_only')}`;
 	}
 
 	let highlightedHtml = $state('');
@@ -241,7 +250,8 @@
 		const idAttr = artifactId ? ` data-artifact-id="${escapeHtml(artifactId)}"` : '';
 		// The button copies the whole file; when the preview shows less, the button says how much.
 		const more = lines.length > DATA_PREVIEW_LINES;
-		// A file of nothing but invisible characters gets no button: there would be nothing to copy.
+		// An empty file, or one of nothing but invisible characters, gets no button: there would be
+		// nothing to copy.
 		const actions = artifactActionBtns(displayTitle, withoutHidden(body).text.trim() !== '' ? { lines: more ? lines.length : null } : null);
 		const moreLine = more
 			? `<p class="artifact-data-more">${escapeHtml(tf('artifacts.lines_shown', { shown: String(DATA_PREVIEW_LINES), n: String(lines.length) }))}</p>`
@@ -487,7 +497,11 @@
 		if (!content) { addToast('Open failed', 'error'); return; }
 		const result = await trySaveArtifact({ title, content, type, ...sourceOf() });
 		// The placeholder refusal is said as such; every other failure keeps the general text.
-		if (!result.artifact) { addToast(saveFailureText(result, 'Open failed'), 'error'); return; }
+		if (!result.artifact) {
+			// A data card refused from a chat that read a store keeps its data only on the card.
+			addToast(saveFailureText(result, 'Open failed') + (result.refusal === 'stamp_type' ? copyNote(container) : ''), 'error');
+			return;
+		}
 		await goto(`/app/artifacts?id=${encodeURIComponent(result.artifact.id)}`);
 	}
 

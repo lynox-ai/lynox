@@ -78,15 +78,15 @@ describe('saveFailureText', () => {
 		expect(saveFailureText({ refusal: null }, 'fallback')).toBe('fallback');
 	});
 
-	it('says why a data card from a store chat does not open, and where the data can be copied, in German and English', async () => {
+	it('says why a data card from a store chat does not open, in German and English', async () => {
 		const { saveFailureText } = await import('./artifacts.svelte.js');
 		const { setLocale, getLocale } = await import('../i18n.svelte.js');
 		const before = getLocale();
 		try {
 			setLocale('de');
-			expect(saveFailureText({ refusal: 'stamp_type' }, 'fallback')).toBe('Dieser Chat hat über eine Shop-Verbindung gelesen. Darum öffnet lynox Daten daraus nicht als eigenes Dokument. Du kannst sie auf der Karte kopieren.');
+			expect(saveFailureText({ refusal: 'stamp_type' }, 'fallback')).toBe('Dieser Chat hat über eine Shop-Verbindung gelesen. Darum öffnet lynox Daten daraus nicht als eigenes Dokument.');
 			setLocale('en');
-			expect(saveFailureText({ refusal: 'stamp_type' }, 'fallback')).toBe('This chat read through a store connection, so lynox does not open data from it as a document of its own. You can copy them from the card.');
+			expect(saveFailureText({ refusal: 'stamp_type' }, 'fallback')).toBe('This chat read through a store connection, so lynox does not open data from it as a document of its own.');
 		} finally {
 			setLocale(before);
 		}
