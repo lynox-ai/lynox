@@ -267,7 +267,7 @@ export type BulkInvalidReason =
   | 'translation_new_number'
   /** the text to translate or its translation names a price (`namesPrice`): left out, before a model is called where the text to translate does */
   | 'translation_price'
-  /** a translation holds a letter of another script, or a control or format character */
+  /** a character the translation checks refuse; the checks themselves are `translationRefusal` and `translatedBodyRefusal` (bulk-translation-checks.ts) and `checkTranslatedMarkup` (bulk-html.ts) */
   | 'translation_foreign_char'
   /** a translated title or SEO text holds `<` */
   | 'translation_markup'
