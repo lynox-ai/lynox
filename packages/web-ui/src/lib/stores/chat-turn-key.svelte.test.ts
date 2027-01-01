@@ -1219,7 +1219,7 @@ describe('a stop while the message waits, outside an open wait', () => {
 });
 
 describe('where a streaming run writes', () => {
-	it('a message removed before the run\'s bubble leaves the next event in that bubble and reads its suggestions there', async () => {
+	it('a message removed before the run\'s bubble leaves the next event in that bubble and strips its trailer there', async () => {
 		const enc = new TextEncoder();
 		let ctrl!: ReadableStreamDefaultController<Uint8Array>;
 		const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
@@ -1246,8 +1246,8 @@ describe('where a streaming run writes', () => {
 		ctrl.close();
 		await settle();
 		const bubble = store.getMessages()[1]!;
-		expect(bubble.followUps, 'its suggestions are read from its own bubble').toEqual([{ label: 'Next', task: 'Do next' }]);
-		expect(bubble.content, 'and taken out of its text').toBe('one two');
+		expect(bubble.content, 'the trailer is taken out of its own bubble').toBe('one two');
+		expect(bubble.followUps, 'and sets no suggestions').toBeUndefined();
 	});
 });
 

@@ -20,7 +20,7 @@ import {
 	type SubAgentActivity,
 	type ContentBlock,
 } from './chat-attribution.js';
-import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
+import { followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpTrailer, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
 import { carryPlannedBulkRuns, plannedBulkRunId } from './planned-bulk-run.js';
 import { markCall, trimToMark, type CallMark } from './stream-attempt.js';
 import { turnEndSettlesTools, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
@@ -51,10 +51,10 @@ export { usageFromDoneEvent } from './chat-usage.js';
 export type { UsageInfo } from './chat-usage.js';
 
 // ---------------------------------------------------------------------------
-// Follow-up parsing (<follow_ups>…</follow_ups> block extraction)
+// Follow-up suggestions
 // ---------------------------------------------------------------------------
 
-// Follow-up suggestion parsing lives in ./follow-ups.ts (pure module, unit-tested).
+// Reading follow-up suggestions lives in ./follow-ups.ts (pure module, unit-tested).
 
 /** Resolved once per module load — the user's tz doesn't change mid-tab. Server falls back to UTC if `''`. */
 const USER_TIMEZONE: string = (() => {
@@ -175,7 +175,7 @@ export interface ChatMessage {
 	heldTask?: string;
 	/** The run options a held message is sent with (effort, thinking, typed, context). */
 	heldOptions?: RunOptions;
-	/** Agent-generated follow-up suggestions (parsed from <follow_ups> block) */
+	/** Follow-up suggestions, from a `suggest_follow_ups` call (`followUpsFromToolCalls`) */
 	followUps?: FollowUpSuggestion[];
 	/** DK-UX: durable-knowledge writes made during this turn, surfaced as inline chips
 	 *  (trusted → "gemerkt · rückgängig", untrusted → keep/discard review). CLIENT-ONLY:
@@ -387,6 +387,17 @@ interface PersistedChat {
 	/** A chat opened with "Plan in a new chat" → the chat that only reads it came from, kept once
 	 *  the server took the new chat's first run: the way back. On this device only. */
 	origins?: Record<string, string>;
+	/** Written by every client that takes a message's chips only from a `suggest_follow_ups` call
+	 *  the engine made. A saved root without it is older, and the chips it kept may come from a
+	 *  reply's text trailer, past the engine's filters: they are dropped on read
+	 *  ({@link withoutTrailerChips}), and the thread's server copy brings the real ones back. */
+	chipsFromCallOnly?: true;
+}
+
+/** A saved thread without chips, for a root written before {@link PersistedChat.chipsFromCallOnly}. */
+function withoutTrailerChips(list: unknown): ChatMessage[] {
+	if (!Array.isArray(list)) return [];
+	return list.map((m) => (m !== null && typeof m === 'object' && 'followUps' in m ? (({ followUps: _old, ...rest }) => rest)(m as ChatMessage) : m) as ChatMessage);
 }
 
 /** The `origins` of a saved root, each a pair of ids; anything else in it is dropped. */
@@ -411,13 +422,16 @@ function readPersistedRoot(): PersistedChat {
 			const sid = typeof raw.sessionId === 'string' ? raw.sessionId : null;
 			return {
 				sessionId: sid,
-				threads: sid ? { [sid]: raw.messages } : {},
+				threads: sid ? { [sid]: withoutTrailerChips(raw.messages) } : {},
 			};
 		}
 		const origins = readOrigins(raw.origins);
+		const savedThreads = raw.threads ?? {};
+		const threads = raw.chipsFromCallOnly === true ? savedThreads
+			: Object.fromEntries(Object.entries(savedThreads).map(([id, list]) => [id, withoutTrailerChips(list)]));
 		return {
 			sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : null,
-			threads: raw.threads ?? {},
+			threads,
 			...(raw.queues ? { queues: raw.queues } : {}),
 			...(origins ? { origins } : {}),
 		};
@@ -449,7 +463,7 @@ function writePersistedRoot(root: PersistedChat): void {
 	try {
 		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
 		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, frames: _frames, ...rest }) => rest)(m) : m)) : list]));
-		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
+		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads, chipsFromCallOnly: true }));
 	}
 	catch { /* quota exceeded */ }
 }
@@ -3223,11 +3237,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		retryStatus = null;
 	}
 
-	// Parse follow-up suggestions from assistant response. FALLBACK only: if the
-	// agent used the suggest_follow_ups tool, the tool_call handler already set
-	// followUps live — the text parse must not run (there is no trailer to strip,
-	// and it must not override the structured pills). Text-form output (legacy or
-	// weak models) still lands here.
+	// Strip a follow-up trailer a model wrote into its reply (`stripFollowUpTrailer`). It sets no
+	// pills: they come only from a suggest_follow_ups call, which arrives after `done`.
 	// Skipped after a reconcile: `messages` was just replaced from the server, so
 	// `assistantIdx` no longer addresses this turn's bubble — and the reconciled
 	// messages already carry whatever the server persisted.
@@ -3238,21 +3249,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	const ownBubble = messages[assistantIdx] === turn.assistantMsg || (streamEpoch === epoch && sessionId === sid);
 	const bubbleAt = reconciledAfterDrop || !ownBubble ? -1 : ownBubbleIdx();
 	const lastMsg = bubbleAt < 0 ? undefined : messages[bubbleAt];
-	if (lastMsg && lastMsg.role === 'assistant' && lastMsg.content && !lastMsg.followUps) {
-		const parsed = parseFollowUps(lastMsg.content);
-		if (parsed.suggestions.length > 0) {
-			lastMsg.followUps = parsed.suggestions;
-			lastMsg.content = parsed.cleanText;
-			// Also strip from last text block
-			if (lastMsg.blocks?.length) {
-				const lastBlock = lastMsg.blocks[lastMsg.blocks.length - 1];
-				if (lastBlock && lastBlock.type === 'text') {
-					const blockParsed = parseFollowUps(lastBlock.text);
-					lastBlock.text = blockParsed.cleanText;
-				}
-			}
-		}
-	}
+	if (lastMsg && lastMsg.role === 'assistant') stripFollowUpTrailer(lastMsg);
 
 	persistChat();
 
@@ -3483,21 +3480,14 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 		case 'tool_call': {
 			const toolName = String(data['name'] ?? '');
 			const toolInput = data['input'];
-			// suggest_follow_ups is a terminal, INVISIBLE tool: its input IS the
-			// follow-up pills. Populate them directly and render nothing — no tool
-			// card, no context flash, not pushed to toolCalls/blocks. The turn ends
-			// server-side (endsTurn), so no further model output follows.
-			if (toolName === 'suggest_follow_ups') {
-				// A CHILD's suggestions are not the main agent's. This short-circuit sat above
-				// `recordToolCall`, which is the one function that routes by attribution — so
-				// it was the single path that falsified the guarantee stated three lines below
-				// it, and a spawned sub-agent's chips replaced the ones the user was looking at.
-				// Dropped rather than rendered elsewhere: a child's follow-ups have no surface.
-				if (isChildEvent(data['subAgentId'], data['subAgent'])) break;
-				const fu = followUpsFromToolInput(toolInput);
-				if (fu.length > 0) msg.followUps = fu;
-				break;
-			}
+			// suggest_follow_ups is an INVISIBLE tool: render nothing — no tool card, no context
+			// flash, not pushed to toolCalls/blocks — and set no chips from it here. The chips come
+			// only from the call the engine makes after the run, which arrives after `done` and is
+			// read there (`drainLateFollowUps`); the engine filters that call. One during the run is
+			// the turn's model calling a tool it was never offered: the engine refuses it, but the
+			// event goes out first, with the model's input, past every filter. A child's call is
+			// dropped the same way.
+			if (toolName === 'suggest_follow_ups') break;
 			// One function owns the routing so a child's call CANNOT land in the main
 			// agent's list — see recordToolCall. It reports where the event went; the
 			// streaming indicator follows, and a dropped event moves nothing.
@@ -5831,11 +5821,11 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 
 /**
  * Prepare a server transcript for display before it replaces the local copy.
- * The server persists the agent's RAW output, so the last assistant turn still
- * carries the `<follow_ups>` / bare-JSON trailer in its content — rendering it
- * verbatim leaks that JSON into the bubble and the pills never reappear. Strip
- * it, then re-derive the pills from a `suggest_follow_ups` tool call on the last
- * assistant turn (structured pills win over the text fallback). Shared by BOTH
+ * The server persists the agent's RAW output, so a turn whose model wrote a
+ * `<follow_ups>` / bare-JSON trailer still carries it in its content — rendering
+ * it verbatim leaks that JSON into the bubble. Strip it (no pills from it), then
+ * take the pills from a `suggest_follow_ups` tool call on the last assistant
+ * turn, the only place they come from. Shared by BOTH
  * adopt paths (resumeThread + reconcileThread) — reconcile used to skip it, so a
  * settled shorter (#4-merged) transcript adopted on mount leaked the trailer.
  */

@@ -52,8 +52,12 @@ function serve(events: Array<[string, Record<string, unknown>]>): void {
 			const enc = new TextEncoder();
 			const body = new ReadableStream<Uint8Array>({
 				start(c) {
-					for (const [name, data] of events) c.enqueue(enc.encode(`event: ${name}\ndata: ${JSON.stringify({ agent: 'lynox', ...data })}\n\n`));
+					// The chips come as the server sends them: the engine's call after `done`.
+					const chips = ([name, data]: [string, Record<string, unknown>]): boolean => name === 'tool_call' && data['name'] === 'suggest_follow_ups';
+					const send = ([name, data]: [string, Record<string, unknown>]): void => c.enqueue(enc.encode(`event: ${name}\ndata: ${JSON.stringify({ agent: 'lynox', ...data })}\n\n`));
+					events.filter((e) => !chips(e)).forEach(send);
 					c.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ agent: 'lynox' })}\n\n`));
+					events.filter(chips).forEach(send);
 					c.close();
 				},
 			});

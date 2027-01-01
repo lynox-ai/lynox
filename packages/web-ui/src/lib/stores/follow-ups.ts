@@ -1,8 +1,9 @@
 /**
  * Follow-up suggestion parsing — a PURE module (no runes), so it is unit-testable
- * like ./chat-usage.ts. The engine appends "what next" suggestions to the end of
- * an assistant reply; the UI renders them as clickable pills and strips them from
- * the displayed text.
+ * like ./chat-usage.ts. The pills come only from a `suggest_follow_ups` call
+ * ({@link followUpsFromToolCalls}), which the engine makes after the run. A reply
+ * that still ends in a `<follow_ups>` / bare-JSON trailer has it stripped from the
+ * displayed text ({@link stripFollowUpTrailer}) and gets no pills from it.
  */
 
 export interface FollowUpSuggestion {
@@ -71,6 +72,14 @@ function stripInvisible(s: string): string {
 	return s.replace(/[\p{Cf}\p{Cc}]/gu, '').trim();
 }
 
+/** An item of a bare trailer: a string `label` and `task`, and no other key. */
+function isTrailerItem(item: unknown): boolean {
+	if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
+	const keys = Object.keys(item);
+	return keys.length === 2 && typeof (item as Record<string, unknown>)['label'] === 'string'
+		&& typeof (item as Record<string, unknown>)['task'] === 'string';
+}
+
 export function parseFollowUps(text: string): { suggestions: FollowUpSuggestion[]; cleanText: string } {
 	// Locate the follow-up block: preferred wrapped <follow_ups>…</follow_ups>, else a bare array
 	// anchored at the end, else the LAST label+task array anywhere (so trailing prose after the
@@ -120,6 +129,10 @@ export function parseFollowUps(text: string): { suggestions: FollowUpSuggestion[
 	// Not a follow-up block → leave the text completely untouched (never strip mid-text JSON).
 	if (!Array.isArray(parsed)) return { suggestions: [], cleanText: text };
 
+	// A bare array is taken for a trailer only in the trailer's own shape: every item an object with
+	// a string `label` and `task` and no other key. Nothing asks for the trailer any more, so an
+	// array with any other key, or an item of another shape, is reply content and stays in the text.
+	if (!wrapped && !parsed.every(isTrailerItem)) return { suggestions: [], cleanText: text };
 	const suggestions = normalizeSuggestions(parsed);
 	if (suggestions.length === 0) return { suggestions: [], cleanText: text };
 
@@ -171,14 +184,16 @@ export function followUpsFromToolInput(input: unknown): FollowUpSuggestion[] {
 }
 
 /**
- * The chips of a stored turn: the input of its LAST `suggest_follow_ups` call. A turn can hold
- * two (the model is asked once more for a reply it left out and may suggest again), and the live
- * view shows the later set, since each call replaces the chips; a reload must show the same.
+ * The chips of a stored turn: the input of its LAST `suggest_follow_ups` call that ran and
+ * returned (`done`). The turn's model calling the tool it was never offered ends otherwise: the
+ * engine refuses it (`error`), or the call is stored with no result at all (`running`: a reply that
+ * ended or was cut off with the call in it, or a run stopped before the result was saved). Its
+ * input passed none of the engine's filters, so it gives no chips.
  */
 export function followUpsFromToolCalls(
-	toolCalls: ReadonlyArray<{ name: string; input?: unknown }> | undefined,
+	toolCalls: ReadonlyArray<{ name: string; input?: unknown; status?: string }> | undefined,
 ): FollowUpSuggestion[] {
-	const call = toolCalls?.findLast((t) => t.name === 'suggest_follow_ups');
+	const call = toolCalls?.findLast((t) => t.name === 'suggest_follow_ups' && t.status === 'done');
 	return call ? followUpsFromToolInput(call.input) : [];
 }
 
@@ -219,41 +234,39 @@ export function taskPreview(fu: FollowUpSuggestion): string | null {
 	return tidy(task) === tidy(fu.label) ? null : task;
 }
 
-/** Minimal message shape the history strip operates on (a subset of ChatMessage). */
+/** Minimal message shape the trailer strip operates on (a subset of ChatMessage). */
 export interface FollowUpHistoryMessage {
 	role: 'user' | 'assistant';
 	content: string;
 	blocks?: Array<{ type: string; text?: string }>;
-	followUps?: FollowUpSuggestion[];
 }
 
 /**
- * Re-apply follow-up stripping to a REHYDRATED transcript (thread resume / local snapshot).
- * The live stream-completion handler strips follow-ups client-side, but the server persists the
- * agent's RAW output — the `<follow_ups>` / bare-JSON trailer is still in each assistant turn's
- * `content`. Rendering the server transcript verbatim leaks that raw JSON into the bubble and the
- * pills never reappear (the engine re-entry bug). This mutates in place: strips the trailer from
- * EVERY assistant turn, and keeps the parsed suggestions only on the LAST assistant message (pills
- * are the current "what next", matching the live handler — stale turns get their text cleaned but
- * no pills).
+ * Strip a `<follow_ups>` / bare-JSON trailer from one reply's text and its last text block, in
+ * place; a reply without one is left as it is. It sets no pills: the pills come only from a
+ * `suggest_follow_ups` call. No prompt asks for the trailer any more, and the engine filters the
+ * call's chips (while bulk runs are off, for one) but never reads a trailer, so pills taken from
+ * one would show what the engine dropped.
+ */
+export function stripFollowUpTrailer(m: FollowUpHistoryMessage): void {
+	if (!m.content) return;
+	const parsed = parseFollowUps(m.content);
+	if (parsed.suggestions.length === 0) return;
+	m.content = parsed.cleanText;
+	const lastBlock = m.blocks?.at(-1);
+	if (lastBlock && lastBlock.type === 'text' && typeof lastBlock.text === 'string') {
+		lastBlock.text = parseFollowUps(lastBlock.text).cleanText;
+	}
+}
+
+/**
+ * Strip the trailer from every assistant turn of a REHYDRATED transcript (thread resume), in
+ * place. The server persists the agent's raw output, so a turn whose model wrote a trailer still
+ * carries it; rendered verbatim it leaks that JSON into the bubble. Sets no pills
+ * ({@link stripFollowUpTrailer}).
  */
 export function stripFollowUpsFromHistory(messages: FollowUpHistoryMessage[]): void {
-	let lastAssistantIdx = -1;
-	for (let i = 0; i < messages.length; i += 1) {
-		if (messages[i]!.role === 'assistant') lastAssistantIdx = i;
+	for (const m of messages) {
+		if (m.role === 'assistant') stripFollowUpTrailer(m);
 	}
-	messages.forEach((m, i) => {
-		if (m.role !== 'assistant' || !m.content) return;
-		const parsed = parseFollowUps(m.content);
-		if (parsed.suggestions.length === 0) return;
-		m.content = parsed.cleanText;
-		if (m.blocks?.length) {
-			const lastBlock = m.blocks[m.blocks.length - 1];
-			if (lastBlock && lastBlock.type === 'text' && typeof lastBlock.text === 'string') {
-				lastBlock.text = parseFollowUps(lastBlock.text).cleanText;
-			}
-		}
-		// Pills only on the last assistant message; earlier turns keep the cleaned text, no pills.
-		if (i === lastAssistantIdx) m.followUps = parsed.suggestions;
-	});
 }
