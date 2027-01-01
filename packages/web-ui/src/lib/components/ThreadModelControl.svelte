@@ -23,7 +23,7 @@
   import { onMount } from 'svelte';
   import { availableComposerTiers, normalizeTier, type ModelTier } from '../utils/llm-main-model.js';
   import { loadTierConfig, type MainChatTiers } from '../utils/tier-config.js';
-  import { getSessionId, getDisplayTier, getIsStreaming, repickSessionModel } from '../stores/chat.svelte.js';
+  import { getSessionId, getDisplayTier, getIsStreaming, repickSessionModel, runTierFor } from '../stores/chat.svelte.js';
   import { getDemoMode } from '../config.svelte.js';
   import { addToast } from '../stores/toast.svelte.js';
   import { t } from '../i18n.svelte.js';
@@ -119,6 +119,10 @@
     notice = null;
     hint = null;
     if (val === currentTier) return;
+    // A contained chat on its floor tier does not go on on Fast: choosing Fast changes nothing, so
+    // nothing is sent and the control keeps showing the tier the chat runs on. The bound value does
+    // not change here, so the <select> would otherwise keep showing the option just picked.
+    if (runTierFor(val) === currentTier) { revert(el); say(t('chat.thread_model.floor_stays'), 'hint'); return; }
     if (getIsStreaming()) { say(t('chat.thread_model.busy'), 'notice'); revert(el); return; }
     pending = true;
     const result = await repickSessionModel(val);

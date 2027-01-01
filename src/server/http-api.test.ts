@@ -346,6 +346,7 @@ const mockSessionInstance = {
   getChangesetManager: vi.fn().mockReturnValue(null),
   getLastRunUsage: vi.fn().mockReturnValue(null),
   getLastRunNotice: vi.fn().mockReturnValue(undefined),
+  getLastRunFloorNote: vi.fn().mockReturnValue(false),
   getLastRunBudget: vi.fn().mockReturnValue(undefined),
   getAgent: vi.fn().mockReturnValue(null),
   followUpsAfterRun: vi.fn().mockResolvedValue(null),
@@ -4053,6 +4054,14 @@ describe('LynoxHTTPApi', () => {
       expect(done['result']).toBe('Paris.');
       expect('notice' in done).toBe(false);
       expect('budget' in done).toBe(false);
+      expect('floorNote' in done).toBe(false);
+    });
+
+    it('done says when the run wrote the line that the chat was raised to Balanced, so the live view shows it', async () => {
+      mockSessionRun.mockResolvedValueOnce('Die Titel stehen oben.');
+      mockSessionInstance.getLastRunFloorNote.mockReturnValueOnce(true);
+      const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'x' }) });
+      expect(doneFrame(await res.text())).toMatchObject({ result: 'Die Titel stehen oben.', floorNote: true });
     });
 
     it('a run that ended needing input carries no notice: its question may be the model\'s own words', async () => {

@@ -3905,6 +3905,12 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// Read by the engine after the run's text: whether its documents may show in a frame.
 			const frames = readFrames(data['frames']);
 			if (frames !== undefined) msg.frames = frames;
+			// The run moved this contained chat to its floor tier and wrote the line that says so: shown
+			// under the answer now, as a reload shows it, instead of only after a reload.
+			if (data['floorNote'] === true) {
+				const at = messages.indexOf(msg);
+				if (at >= 0) appendNoteOnce(messages, at, { code: 'contained_tier_floor' }, (n) => ({ role: 'assistant' as const, content: '', note: n }));
+			}
 			// Silent-turn guard (2026-05-29): a run that the engine
 			// fail-closes BEFORE the LLM (stale managed-credit status, budget
 			// reached, content-policy block) never streams a text/tool block —
@@ -5116,7 +5122,11 @@ export function getSessionTier() {
 /** The tier the chat runs on, for its model row: {@link getSessionTier}, except that a contained
  *  chat on Fast shows the tier the engine raises it to (`contained-tier-floor.ts`). */
 export function getDisplayTier() {
-	return threadContained && sessionTier === 'fast' && threadFloorTier !== null ? threadFloorTier : sessionTier;
+	return sessionTier === null ? null : runTierFor(sessionTier);
+}
+/** The tier this chat runs on when `tier` is chosen: a contained chat on Fast runs on its floor tier. */
+export function runTierFor(tier: string): string {
+	return threadContained && tier === 'fast' && threadFloorTier !== null ? threadFloorTier : tier;
 }
 export function getContextWindow() {
 	return contextWindow;

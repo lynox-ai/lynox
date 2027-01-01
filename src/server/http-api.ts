@@ -7757,7 +7757,7 @@ export class LynoxHTTPApi {
           // `notice`: the result is lynox's own sentence, not the model's (set by the engine only).
           // Read after the run, whose text is all sent by now (`_framesOf`).
           const frames = this._framesOf(engine, sessionId);
-          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget(), frames })}\n\n`);
+          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget(), frames, ...(session.getLastRunFloorNote?.() === true ? { floorNote: true } : {}) })}\n\n`);
           // The chips follow below, once this run's slot is free (`_sendLateFollowUps`).
           if (lateFollowUps) followUpsOwed = true;
           else res.end();

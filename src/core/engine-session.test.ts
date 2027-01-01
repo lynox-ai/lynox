@@ -5442,4 +5442,69 @@ describe('the contained-chat floor reaches the agent on every way the session la
     const next = after.mock.calls.find((c) => typeof c[1] === 'number' && (c[1] as number) > 0);
     expect(next![1] as number).toBeCloseTo(calculateCost('claude-sonnet-4-6', part), 6);
   });
+
+  // The run's footer (usage echoed on `done` and stored with the message), its run record and the
+  // lifecycle hooks name the model that served it. Before, they named the tier's fast model while
+  // the cost and `turn_end` named the floor model.
+  const raiseIn = (session: Session) => {
+    const agent = (session as unknown as { agent: { containedFloorRaised?: boolean; model?: string } }).agent;
+    return () => { agent.containedFloorRaised = true; agent.model = 'claude-sonnet-4-6'; };
+  };
+  const updates = (engine: Engine) => vi.mocked(engine.getRunHistory()!.updateRun).mock.calls.map((c) => c[1] as { status?: string; modelId?: string; modelTier?: string });
+
+  it('names the floor model on Balanced as what ran: footer usage, run record and hook', async () => {
+    const { engine, session } = await createEngineAndSession({ model: 'fast' });
+    const after = vi.fn();
+    engine.registerHooks({ onAfterRun: after });
+    const raise = raiseIn(session);
+    mockSend.mockImplementationOnce(async () => { raise(); return 'done'; });
+    await session.run('lies den Shop');
+    expect(session.getLastRunUsage()!.model).toBe('claude-sonnet-4-6');
+    const end = updates(engine).find((u) => u.status === 'completed');
+    expect(end).toMatchObject({ modelId: 'claude-sonnet-4-6', modelTier: 'balanced' });
+    expect((after.mock.calls.at(-1)![2] as { modelTier: string }).modelTier).toBe('balanced');
+  });
+
+  it('a run that did not move names its own fast model', async () => {
+    const { engine, session } = await createEngineAndSession({ model: 'fast' });
+    const after = vi.fn();
+    engine.registerHooks({ onAfterRun: after });
+    mockSend.mockResolvedValueOnce('done');
+    await session.run('hallo');
+    expect(session.getLastRunUsage()!.model).toBe('claude-haiku-4-5-20251001');
+    expect(updates(engine).find((u) => u.status === 'completed')).toMatchObject({ modelId: 'claude-haiku-4-5-20251001', modelTier: 'fast' });
+    expect((after.mock.calls.at(-1)![2] as { modelTier: string }).modelTier).toBe('fast');
+  });
+
+  it('a failed run after the move is recorded on the floor model too', async () => {
+    const { engine, session } = await createEngineAndSession({ model: 'fast' });
+    const after = vi.fn();
+    engine.registerHooks({ onAfterRun: after });
+    const raise = raiseIn(session);
+    const boom = new Error('boom');
+    mockSend.mockImplementationOnce(async () => { raise(); throw boom; });
+    await expect(session.run('lies den Shop')).rejects.toBe(boom);
+    expect(updates(engine).find((u) => u.status === 'failed')).toMatchObject({ modelId: 'claude-sonnet-4-6', modelTier: 'balanced' });
+    expect((after.mock.calls.at(-1)![2] as { modelTier: string }).modelTier).toBe('balanced');
+  });
+
+  it('tells the live view in the run that wrote the floor line, and only in that run', async () => {
+    const { engine, session } = await createEngineAndSession({ model: 'fast' });
+    const store = engine.getThreadStore()!;
+    const written: { content_json: string }[] = [];
+    vi.spyOn(store, 'appendDisplayNotes').mockImplementation((_id, notes) => {
+      for (const n of notes) written.push({ content_json: JSON.stringify(n.content) });
+    });
+    vi.spyOn(store, 'getDisplayNoteRows').mockImplementation(() => written as never);
+    const raise = raiseIn(session);
+    mockSend.mockResolvedValueOnce('erst');
+    await session.run('hallo');
+    expect(session.getLastRunFloorNote()).toBe(false);
+    mockSend.mockImplementationOnce(async () => { raise(); return 'dann'; });
+    await session.run('lies den Shop');
+    expect(session.getLastRunFloorNote()).toBe(true);
+    mockSend.mockResolvedValueOnce('weiter');
+    await session.run('weiter');
+    expect(session.getLastRunFloorNote()).toBe(false);
+  });
 });
