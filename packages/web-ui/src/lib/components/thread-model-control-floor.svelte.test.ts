@@ -23,7 +23,7 @@ let t: (key: string) => string;
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 /** `raised`: whether the open chat is contained with a floor tier of Balanced. */
-const h = vi.hoisted(() => ({ raised: true, repick: null as unknown as ReturnType<typeof import('vitest').vi.fn> }));
+const h = vi.hoisted(() => ({ raised: true, repick: null as unknown as (tier: string) => Promise<{ ok: boolean }> }));
 
 vi.mock('../stores/chat.svelte.js', () => ({
 	getSessionId: () => 't1',
@@ -41,7 +41,7 @@ const settle = async (): Promise<void> => { for (let i = 0; i < 20; i++) { await
 
 beforeEach(async () => {
 	h.raised = true;
-	h.repick = vi.fn(async () => ({ ok: true }));
+	h.repick = vi.fn(async (_tier: string) => ({ ok: true }));
 	({ t } = await import('../i18n.svelte.js'));
 	target = document.createElement('div');
 	document.body.appendChild(target);
@@ -69,6 +69,19 @@ async function choose(select: HTMLSelectElement, tier: string): Promise<void> {
 	await settle();
 	svelte.flushSync();
 }
+
+describe('the wording of the chat model control and the note in a raised chat', () => {
+	it('says the chat stays on Balanced, why, and where Fast works', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('de');
+		expect(t('chat.thread_model.floor_stays')).toBe('Dieser Chat bleibt auf Ausgewogen. Er hat Shop-Daten gelesen, und für Arbeit im Shop ist Schnell nicht zuverlässig genug. Schnell geht in einem neuen Chat.');
+		expect(t('chat.note.contained_tier_floor')).toBe('In diesem Chat arbeitet lynox mit Ausgewogen. Für Arbeit im Shop ist Schnell nicht zuverlässig genug. Ausgewogen kostet mehr als Schnell.');
+		setLocale('en');
+		expect(t('chat.thread_model.floor_stays')).toBe('This chat stays on Balanced. It has read store data, and Fast is not reliable enough for work in the store. Fast works in a new chat.');
+		expect(t('chat.note.contained_tier_floor')).toBe('In this chat lynox works on Balanced. Fast is not reliable enough for work in your shop. Balanced costs more than Fast.');
+		setLocale('de');
+	});
+});
 
 describe('the chat model control in a chat raised to Balanced', () => {
 	it('keeps showing Balanced when Fast is chosen, sends no change and says the chat stays there', async () => {

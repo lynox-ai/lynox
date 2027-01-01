@@ -2369,7 +2369,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.note.budget.next_owner': { de: 'Ändern kann es die Person, der der Arbeitsbereich gehört.', en: 'Only the owner of the workspace can change it.' },
 	'chat.note.content_refused': { de: 'Diese Nachricht ging nicht an das KI-Modell.', en: 'This message was not sent to the AI model.' },
 	'chat.note.contained_tier_floor.title': { de: 'Stufe auf Ausgewogen angehoben', en: 'Tier raised to Balanced' },
-	'chat.note.contained_tier_floor': { de: 'In diesem Chat arbeitet lynox mit Ausgewogen, auch wenn Schnell gewählt ist. Für Arbeit im Shop ist Schnell nicht zuverlässig genug. Ausgewogen kostet mehr als Schnell.', en: 'In this chat lynox works on Balanced, even with Fast selected. Fast is not reliable enough for work in your shop. Balanced costs more than Fast.' },
+	'chat.note.contained_tier_floor': { de: 'In diesem Chat arbeitet lynox mit Ausgewogen. Für Arbeit im Shop ist Schnell nicht zuverlässig genug. Ausgewogen kostet mehr als Schnell.', en: 'In this chat lynox works on Balanced. Fast is not reliable enough for work in your shop. Balanced costs more than Fast.' },
 	'chat.note.context_compacted.title': { de: 'Unterhaltung zusammengefasst', en: 'Conversation summarized' },
 	'chat.note.context_compacted': { de: 'Der Verlauf wurde hier gekürzt, um Kontext freizugeben. Frühere Nachrichten bleiben in deiner Historie, aber der Agent arbeitet ab hier mit einer Zusammenfassung. Fehlt etwas Wichtiges, erinnere ihn kurz daran.', en: 'The history was summarized here to free up context. Earlier messages stay in your history, but the agent now works from a summary. If something important is missing, just remind it.' },
 	'chat.run_blocked': { de: 'Anfrage blockiert', en: 'Request blocked' },
@@ -2407,7 +2407,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// Downgrade-overflow refusal (U1). {tier} is interpolated with the target tier label.
 	'chat.thread_model.overflow': { de: 'Dieser Chat ist zu lang für {tier} — er passt nicht mehr in dessen Kontextfenster. Kürze zuerst den Verlauf oder bleib beim aktuellen Modell.', en: 'This chat is too long for {tier} — it no longer fits that model’s context window. Shorten the history first, or stay on the current model.' },
 	// One-time cache-rewrite hint after a mid-thread switch (P2 §5.1b, Fork-3). Cost-framed, so suppressed on demo/CP-paid tenants at the call site.
-	'chat.thread_model.floor_stays': { de: 'Dieser Chat bleibt auf Ausgewogen. Er hat Shop-Daten gelesen, und dafür ist Schnell nicht zuverlässig genug.', en: 'This chat stays on Balanced. It has read store data, and Fast is not reliable enough for that.' },
+	'chat.thread_model.floor_stays': { de: 'Dieser Chat bleibt auf Ausgewogen. Er hat Shop-Daten gelesen, und für Arbeit im Shop ist Schnell nicht zuverlässig genug. Schnell geht in einem neuen Chat.', en: 'This chat stays on Balanced. It has read store data, and Fast is not reliable enough for work in the store. Fast works in a new chat.' },
 	'chat.thread_model.cache_hint': { de: 'Modellwechsel: die nächste Antwort verarbeitet den bisherigen Verlauf einmalig neu — der Cache ist modellspezifisch, das kostet einmalig etwas mehr.', en: 'Model switched: the next reply re-processes the conversation once — the cache is model-specific, so that one turn costs a little more.' },
 	'chat.batch_custom_answer': { de: 'Oder eigene Antwort tippen …', en: 'Or type your own answer …' },
 	'chat.thinking': { de: 'lynox denkt...', en: 'lynox is thinking...' },
