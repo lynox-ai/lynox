@@ -153,8 +153,9 @@ describe('promptUser callers', () => {
     // Not `buildSendPreview` — this one asks with its own question from the mail dialog table
     // (`said = MAIL_DIALOG[…]`, then `said.reply(…)`, frame and values). The first draft
     // gave both mail files the same proof and this test caught it, which is the
-    // point: a reason copied from a neighbour is not a reason.
-    'integrations/mail/tools/mail-reply.ts': { proof: /const said = MAIL_DIALOG\[[\s\S]*?const preview = said\.reply\(/ },
+    // point: a reason copied from a neighbour is not a reason. Both previews, with and
+    // without the bexio contact lines, come from the one `previewWith`.
+    'integrations/mail/tools/mail-reply.ts': { proof: /const said = MAIL_DIALOG\[[\s\S]*?const previewWith = \([^)]*\): PromptText => said\.reply\([\s\S]*?const preview = previewWith\(undefined\);/ },
     'integrations/google/google-sheets.ts': { proof: /confirmMsg:\s*PromptText/ },
     'integrations/google/google-calendar.ts': { proof: /confirmMsg:\s*PromptText/ },
     'integrations/google/google-drive.ts': { proof: /confirmMsg:\s*PromptText/ },
