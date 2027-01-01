@@ -631,7 +631,8 @@ describe('setup probe — operator permission policy', () => {
     // every return is either one of these strings or the `null` of "nothing found"
     expect((fn.match(/\breturn\b/g) ?? []).length).toBe(warnings.length + (fn.match(/\breturn null\b/g) ?? []).length);
     // The tool asks only through its dialog table: render each of its questions as the tool does.
-    expect(src.match(/HTTP_DIALOG\[[^\]]+\]\.(\w+)\(/g)?.map(m => m.replace(/.*\]\./, '').replace('(', '')).sort()).toEqual(['exfil', 'outbound']);
+    const asked = [...src.matchAll(/HTTP_DIALOG\[[^\]]+\](?:\.(\w+)\(|\[\w+ \? '(\w+)' : '(\w+)'\]\()/g)].flatMap(m => m.slice(1).filter(Boolean));
+    expect(asked.sort()).toEqual(['exfil', 'outbound', 'outboundRead']);
     for (const language of ['en', 'de'] as const) {
       const said = HTTP_DIALOG[language];
       const word = toolWordFrame('http_request', language);
@@ -640,8 +641,10 @@ describe('setup probe — operator permission policy', () => {
         flattenPrompt(said.outbound(word, 'POST', '203.0.113.40', '/v1/orders?page=…', 'fields "sku"',
           pv`${said.noteOnce}${said.headers('Stripe-Account', onBoxBlock('Stripe-Account: acct_x'))}${onBoxBlock('{\n  "sku": "A-1"\n}')}`)),
       ];
+      // a read through a plugin's own door, on the fixture host itself: still denied
+      rendered.push(flattenPrompt(said.outboundRead(word, 'GET', '203.0.113.40', '/wp-json/acme-seo/v1/meta', 'no body', pv``)));
       const answers = rendered.map(q => policy.permissionAnswer({ question: q }, ['203.0.113.40']));  // none may throw
-      expect(answers, language).toEqual([...warnings.map(() => 'Deny'), 'Allow']);   // only the outbound consent for the fixture
+      expect(answers, language).toEqual([...warnings.map(() => 'Deny'), 'Allow', 'Deny']);   // only the outbound consent for the fixture
     }
   });
 

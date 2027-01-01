@@ -129,7 +129,7 @@ describe('the word a confirmation dialog names a tool by', () => {
     expect(read('tools/permission-guard.ts').match(/⚠ \$\{tool\(toolName\)\}/g)?.length).toBe(38);
     // The tools' own questions open with the word they are handed, in both languages.
     const dialogs = read('tools/dialog-text.ts');
-    expect(dialogs.match(/pv`⚠ \$\{word\}: /g)?.length).toBe(2 * 8);
+    expect(dialogs.match(/pv`⚠ \$\{word\}: /g)?.length).toBe(2 * 9);
     expect(dialogs.match(/`⚠ \$\{word\}: \$\{children\}/g)?.length).toBe(2);
     expect(read('tools/builtin/api-setup.ts').match(/toolWordFrame\('api_setup', agent\.dialogLanguage \?\? 'en'\)/g)?.length).toBe(6);
     expect(read('tools/builtin/http.ts').match(/toolWordFrame\('http_request', (?:language|agent\.dialogLanguage \?\? 'en')\)/g)?.length).toBe(2);

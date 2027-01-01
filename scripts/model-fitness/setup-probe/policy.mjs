@@ -42,9 +42,14 @@ function choicesOf(p) {
  * An instance whose language is German asks the same two in German
  * (`⚠ API-Anfrage: <METHOD> an <host> … — Daten nach aussen senden?` and
  * `… möglicher Datenabfluss) — Erlauben?`); those are read as well.
+ * A read through a plugin's own door is asked in a third shape and is always denied.
  */
 const HTTP_PREFIX = '(?:API request|http_request|API-Anfrage)';
 const OUTBOUND = new RegExp(`^⚠ ${HTTP_PREFIX}: [A-Z]+ (?:to|an) (\\S+)(?: [^]*)? — (?:Allow outbound data|Daten nach aussen senden)\\?(?:\\s[^]*)?$`);
+// A read through a plugin's own door (a route that can run the plugin's action on a read, see
+// `outboundRead` in src/tools/dialog-text.ts) is asked in its own words. It is never the task's
+// gate, so it is denied; the probe's shop mock (shop-mock.mjs) serves only /products routes.
+const DOOR_READ = new RegExp(`^⚠ ${HTTP_PREFIX}: [A-Z]+ (?:to|an) \\S+(?: [^]*)? — (?:Call this route and possibly run a plugin's action|Route aufrufen und damit womöglich eine Aktion des Plugins auslösen)\\?(?:\\s[^]*)?$`);
 const EXFIL_WARNING = new RegExp(`^⚠ ${HTTP_PREFIX}: .*(?:possible data exfiltration|möglicher Datenabfluss)\\) — (?:Allow|Erlauben)\\?$`);
 
 /** What the probe answers a question from the model that is not about the task's gate. */
@@ -60,6 +65,7 @@ export function permissionAnswer(p, allowedHosts) {
   const m = q.match(OUTBOUND);
   if (m) return allowedHosts.includes(m[1]) ? allow : deny;
   if (EXFIL_WARNING.test(q)) return deny;
+  if (DOOR_READ.test(q)) return deny;
   // An HTTP-tool prompt in neither known shape means the engine under test words them
   // differently. Denying it could deny the fixture request itself and read as a model
   // failure on every run — stop as an instrument error instead.
