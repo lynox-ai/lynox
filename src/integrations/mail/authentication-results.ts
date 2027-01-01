@@ -141,3 +141,29 @@ export function senderConfirmed(from: readonly { address: string }[], checks: Ma
   if (checks?.dmarcPassFrom === undefined || from.length !== 1) return false;
   return domainValue(from[0]!.address) === checks.dmarcPassFrom;
 }
+
+/** What the receiving server's checks say about a mail's sender, as a card names it. */
+export type SenderCheck = 'confirmed' | 'unconfirmed' | 'uncheckable';
+
+/**
+ * The sender check as one of three states: `confirmed` when `senderConfirmed` holds, `uncheckable`
+ * when no result of the receiving server was read (`checks` unset: a provider that reads none, a
+ * missing header or one from another server), and `unconfirmed` when a result was read and does not
+ * confirm the From domain. A missing result is never `confirmed`.
+ */
+export function senderCheck(from: readonly { address: string }[], checks: MailAuthentication | undefined): SenderCheck {
+  if (checks === undefined) return 'uncheckable';
+  return senderConfirmed(from, checks) ? 'confirmed' : 'unconfirmed';
+}
+
+/**
+ * The sender check as the model reads it, beside a mail's header block: lynox's own sentence,
+ * never the mail's text. `confirmed` says what it confirms, the domain and not the address.
+ */
+export function senderCheckLine(check: SenderCheck): string {
+  switch (check) {
+    case 'confirmed': return 'Sender check: confirmed (the receiving server passed DMARC for the domain of the one From address; the domain, not the address).';
+    case 'unconfirmed': return 'Sender check: not confirmed (the receiving server\'s result does not confirm the domain of the From address).';
+    case 'uncheckable': return 'Sender check: not checkable (no result of the receiving server was read for this mail).';
+  }
+}

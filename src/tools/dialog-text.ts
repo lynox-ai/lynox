@@ -1041,7 +1041,8 @@ export interface MailDialog {
   readonly massSend: (count: string, account: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
   /** `to`, and the lists of `cc`/`bcc`: one value per address (`previewAddressValues`). */
   readonly send: (to: PromptText, copies: PromptText, subject: string, from: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: PromptText, cc: PromptText, subject: string, from: PromptText, smart: PromptText, body: PromptText) => PromptText;
+  /** `checks`: the lines lynox adds about the mail being answered (`senderCheck`), each on its own line. */
+  readonly reply: (original: string, to: PromptText, cc: PromptText, subject: string, from: PromptText, smart: PromptText, checks: PromptText, body: PromptText) => PromptText;
   readonly cc: (list: PromptText) => PromptText;
   readonly bcc: (list: PromptText) => PromptText;
   /**
@@ -1052,6 +1053,11 @@ export interface MailDialog {
   readonly replyLine: (to: readonly string[], cc: readonly string[], subject: string) => PromptText;
   /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
+  /** The receiving server's check of the answered mail's sender, one line below the sender fields. */
+  readonly senderCheck: (check: 'confirmed' | 'unconfirmed' | 'uncheckable') => PromptText;
+  /** One recipient looked up in the connected bexio account: `names`, the contacts found, each already
+   *  one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
+  readonly bexioContact: (address: string, found: 'contact' | 'none' | 'unavailable', names: readonly string[]) => PromptText;
   readonly emptyBody: PromptText;
   /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
   readonly bodyCut: (shown: PromptText, total: string, shownChars: string) => PromptText;
@@ -1088,11 +1094,11 @@ ${body}`,
 **From:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, body) => pv`**Reply to “${escapeQuoted(original)}”?**
+    reply: (original, to, cc, subject, from, smart, checks, body) => pv`**Reply to “${escapeQuoted(original)}”?**
 
 **To:** ${to}${cc}
 **Subject:** ${subject}
-**From:** ${from}${smart}
+**From:** ${from}${smart}${checks}
 
 ${body}`,
     cc: (list) => pv`
@@ -1102,6 +1108,22 @@ ${body}`,
     sendLine: (to, cc, bcc, subject) => pv`send email to ${lineAddresses(to)}${lineCopies('cc', cc)}${lineCopies('bcc', bcc)} · subject ${subject}`,
     replyLine: (to, cc, subject) => pv`send reply to ${lineAddresses(to)}${lineCopies('cc', cc)} · subject ${subject}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
+    bexioContact: (address, found, names) => found === 'contact'
+      ? pv`
+**In bexio:** ${address} is the address of contact ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
+      : found === 'none'
+        ? pv`
+**In bexio:** ${address} is the address of no contact`
+        : pv`
+**In bexio:** ${address} could not be looked up`,
+    senderCheck: (check) => check === 'confirmed'
+      ? pv`
+**Sender of the mail:** confirmed (the receiving server checked its domain)`
+      : check === 'unconfirmed'
+        ? pv`
+**Sender of the mail:** not confirmed (the receiving server's check does not confirm its domain)`
+        : pv`
+**Sender of the mail:** not checkable (no check of the receiving server was read)`,
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
     markedNote: pv`Marked characters cannot be seen, but they go out with the mail.`,
@@ -1123,11 +1145,11 @@ ${body}`,
 **Von:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
+    reply: (original, to, cc, subject, from, smart, checks, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
 
 **An:** ${to}${cc}
 **Betreff:** ${subject}
-**Von:** ${from}${smart}
+**Von:** ${from}${smart}${checks}
 
 ${body}`,
     cc: (list) => pv`
@@ -1137,6 +1159,22 @@ ${body}`,
     sendLine: (to, cc, bcc, subject) => pv`E-Mail an ${lineAddresses(to)}${lineCopies('Cc', cc)}${lineCopies('Bcc', bcc)} senden · Betreff ${subject}`,
     replyLine: (to, cc, subject) => pv`Antwort an ${lineAddresses(to)}${lineCopies('Cc', cc)} senden · Betreff ${subject}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
+    bexioContact: (address, found, names) => found === 'contact'
+      ? pv`
+**In bexio:** ${address} steht bei Kontakt ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
+      : found === 'none'
+        ? pv`
+**In bexio:** ${address} steht bei keinem Kontakt`
+        : pv`
+**In bexio:** ${address} konnte nicht gesucht werden`,
+    senderCheck: (check) => check === 'confirmed'
+      ? pv`
+**Absender der Mail:** bestätigt (der empfangende Server hat seine Domain geprüft)`
+      : check === 'unconfirmed'
+        ? pv`
+**Absender der Mail:** nicht bestätigt (die Prüfung des empfangenden Servers bestätigt seine Domain nicht)`
+        : pv`
+**Absender der Mail:** nicht prüfbar (keine Prüfung des empfangenden Servers gelesen)`,
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
     markedNote: pv`Markiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.`,

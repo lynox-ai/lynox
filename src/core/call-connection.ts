@@ -79,6 +79,9 @@ export interface CallConnection {
 /** One call's slot. `connection` stays undefined when nothing was resolved. */
 export interface CallSlot {
   connection?: CallConnection | undefined;
+  /** How many reads the call's own handler makes on a connection that is not the call's: while
+   *  above zero, {@link noteCallConnection} records nothing ({@link withoutConnectionStamp}). */
+  stampHeld?: number | undefined;
   /** Every `<untrusted_data>` block `wrapUntrustedData` produced while this call ran,
    *  byte for byte: in the handler and in anything it awaited in the same async context
    *  (a sub-agent's prompt building included; a sub-agent's own tool calls run in their
@@ -447,7 +450,24 @@ export function noteNetworkContact(): void {
  */
 export function noteCallConnection(connection: CallConnection): void {
   const slot = slotStorage.getStore();
-  if (slot && slot.connection === undefined) slot.connection = { ...connection };
+  if (slot && slot.connection === undefined && (slot.stampHeld ?? 0) === 0) slot.connection = { ...connection };
+}
+
+/**
+ * Run `fn`, a read a tool makes on a connection beside the one the call is about (a reply looking
+ * the recipient up in bexio), without stamping the call with that connection: the call did not
+ * act on it, and the stamp would name it as the call's source. Only the stamp is held; the read's
+ * own log row and audit entry are written as for any read.
+ */
+export async function withoutConnectionStamp<T>(fn: () => Promise<T>): Promise<T> {
+  const slot = slotStorage.getStore();
+  if (slot === undefined) return fn();
+  slot.stampHeld = (slot.stampHeld ?? 0) + 1;
+  try {
+    return await fn();
+  } finally {
+    slot.stampHeld = (slot.stampHeld ?? 1) - 1;
+  }
 }
 
 /** The current call's instance trail as the agent fixed it; `undefined` outside a slot or for a

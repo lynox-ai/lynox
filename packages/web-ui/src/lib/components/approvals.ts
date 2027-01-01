@@ -15,7 +15,10 @@ export interface ApprovalMail {
 	bcc: ApprovalAddress[];
 	subject: string;
 	bodyText: string;
-	original?: { from: string; subject: string; date: string } | undefined;
+	/** `senderCheck`: the receiving server's check of the answered mail's sender; absent on an entry filed before. */
+	original?: { from: string; subject: string; date: string; senderCheck?: 'confirmed' | 'unconfirmed' | 'uncheckable' | undefined } | undefined;
+	/** For a reply filed with bexio connected: per recipient, whether it stood there as a contact. */
+	bexioContacts?: { address: string; found: 'contact' | 'none' | 'unavailable'; names?: string[] | undefined }[] | undefined;
 }
 
 export type ApprovalStatus = 'pending' | 'approved' | 'executing' | 'done' | 'rejected' | 'failed' | 'unknown' | 'expired';

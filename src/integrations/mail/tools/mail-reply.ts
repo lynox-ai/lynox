@@ -17,10 +17,11 @@ import {
 import type { MailContext } from '../context.js';
 import { buildBodyBlock, checkSendAccount, mailLine, parseAddressList, previewAddressValues, recipientFieldTargets, previewSendingAccount, quotedLineValue, resolveSendingAddress, writeSentLog } from '../send-core.js';
 import { reflowMailBody } from '../body-reflow.js';
-import { pv, singleLine } from '../../../core/prompt-value.js';
+import { joinPrompts, pv, singleLine } from '../../../core/prompt-value.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../../core/consent-ask.js';
 import { MAIL_DIALOG, type DialogLanguage } from '../../../tools/dialog-text.js';
 import { resolveThreadKey } from '../thread-key.js';
+import { senderCheck } from '../authentication-results.js';
 import { resolveProvider, type MailRegistry, accountForRow } from './registry.js';
 import {
   checkMailRateLimit,
@@ -36,7 +37,8 @@ import { wrapUntrustedData } from '../../../core/data-boundary.js';
 import { heldTargets, originAsk, originDenied, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originUnreadable, type OriginTargets, type SendOrigin } from '../../../core/origin-notices.js';
 import { normalizeMailTarget } from '../../../core/send-target.js';
 import { NOT_MARKED_MESSAGE } from '../../../core/approval-filing.js';
-import type { MailReplyPayload, StoredAddress } from '../../../core/approval-store.js';
+import type { MailReplyPayload, StoredAddress, StoredContactCheck } from '../../../core/approval-store.js';
+import type { BexioContactLookup } from '../../../tools/builtin/http.js';
 
 export interface MailReplyToolInput {
   account?: string | undefined;
@@ -109,7 +111,9 @@ export function createMailReplyTool(registry: MailRegistry, ctx?: MailContext): 
           return 'mail_reply error: sending requires interactive user confirmation, which is not available in this mode.';
         }
 
-        const prepared = await prepareReply(registry, ctx, input, agent.dialogLanguage ?? 'en');
+        const lookupContacts = async (addresses: readonly string[]): Promise<BexioContactLookup> =>
+          (await import('../../../tools/builtin/http.js')).lookupBexioContacts(addresses, agent);
+        const prepared = await prepareReply(registry, ctx, input, agent.dialogLanguage ?? 'en', lookupContacts);
         if (!prepared.ok) return prepared.message;
 
         if (filing) {
@@ -168,12 +172,18 @@ export function createMailReplyTool(registry: MailRegistry, ctx?: MailContext): 
             ? originReplyToAsk(defaultTo, sender, lang)
             : originAsk('mail_reply', input, 'mail', targets, origin, lang);
         const question = unnamed.length > 0 ? pv`${prepared.preview}\n\n${ask}` : prepared.preview;
+        // With bexio connected, the card's two checks decide whether the question is a blocked one:
+        // a sender the receiving server did not confirm, or a recipient that is no bexio contact.
+        const unchecked = replyChecksNotPassed(prepared.filing);
         const answer = await agent.promptUser(question, consentOptions('send'), consentMeta('send', {
-          ...(unnamed.length > 0 ? { blocked: true } : {}),
+          ...(unnamed.length > 0 || unchecked.length > 0 ? { blocked: true } : {}),
           ...(prepared.line !== undefined ? { line: prepared.line } : {}),
         }));
         // Before the key is read: a run nobody watches refuses the blocked question as such.
-        if (answer === UNATTENDED_BLOCK_ANSWER) return refused(withSender(originRefusedUnattended(targets, shownOrigin)));
+        if (answer === UNATTENDED_BLOCK_ANSWER) {
+          if (unnamed.length > 0) return refused(withSender(originRefusedUnattended(targets, shownOrigin)));
+          return replyChecksRefusal(unchecked);
+        }
         // Only the `send` key sends; a label, a typed "ja" or any other text does not.
         const consent = decideConsent('send', answer);
         if (consent !== 'send') {
@@ -195,6 +205,29 @@ export function createMailReplyTool(registry: MailRegistry, ctx?: MailContext): 
       }
     },
   };
+}
+
+/**
+ * What a reply's card shows as not passed, when bexio is connected (the reply stores its contact
+ * checks only then): the sender check, if it is not `confirmed`, and each recipient that is not a
+ * bexio contact or could not be looked up. Empty with no bexio connected, or when both pass.
+ */
+export function replyChecksNotPassed(filing: MailReplyPayload): string[] {
+  const contacts = filing.bexioContacts;
+  if (contacts === undefined) return [];
+  const failed: string[] = [];
+  const sender = filing.original.senderCheck ?? 'uncheckable';
+  if (sender !== 'confirmed') failed.push(sender === 'unconfirmed' ? 'the sender of the mail is not confirmed' : 'the sender of the mail is not checkable');
+  for (const c of contacts) {
+    if (c.found === 'none') failed.push(`a recipient is the address of no bexio contact`);
+    else if (c.found === 'unavailable') failed.push(`a recipient could not be looked up in bexio`);
+  }
+  return [...new Set(failed)];
+}
+
+/** The refusal of a reply whose card checks did not pass, in a run nobody watches. */
+function replyChecksRefusal(failed: readonly string[]): string {
+  return `mail_reply was not sent: ${failed.join('; ')}, and with bexio connected such a reply goes out only after a person approves it. Nobody is here to approve it in this run. Nothing was sent.`;
 }
 
 /**
@@ -247,6 +280,9 @@ export async function prepareReply(
   ctx: MailContext | undefined,
   input: MailReplyToolInput,
   language: DialogLanguage = 'en',
+  /** Looks the reply's recipients up among the connected bexio account's contacts
+   *  (`lookupBexioContacts`); none: no lookup, as with no bexio connected. */
+  lookupContacts?: (addresses: readonly string[]) => Promise<BexioContactLookup>,
 ): Promise<PreparedReply> {
   const said = MAIL_DIALOG[language];
   // Cross-session rate-limit check (see mail-send for rationale).
@@ -398,6 +434,22 @@ export async function prepareReply(
   // sender's subject, and a newline in it can swallow the rest of this
   // prompt (see singleLine's doc).
   const bodyPreview = buildBodyBlock(input.body, language);
+  // What the receiving server's check says about the sender of the mail being answered: lynox's
+  // own line on the card and on the filed entry, never the model's or the mail's.
+  const checkOfSender = senderCheck(original.envelope.from, original.envelope.authentication);
+  // Whether each recipient stands in the connected bexio account as a contact: looked up by the
+  // tool itself, after every check above that can refuse the reply, so a refused reply reads nothing.
+  const recipientAddresses = [...toAddrs, ...ccAddrs].map((a) => a.address);
+  const lookup: BexioContactLookup = lookupContacts === undefined ? { connected: false } : await lookupContacts(recipientAddresses);
+  const contacts: StoredContactCheck[] | undefined = lookup.connected
+    ? recipientAddresses.map((address) => {
+      const match = lookup.matches.get(address) ?? { kind: 'unavailable' as const };
+      return match.kind === 'found' ? { address, found: 'contact' as const, names: [...match.names] } : { address, found: match.kind };
+    })
+    : undefined;
+  const checks = contacts === undefined
+    ? said.senderCheck(checkOfSender)
+    : pv`${said.senderCheck(checkOfSender)}${joinPrompts(contacts.map((c) => said.bexioContact(c.address, c.found, (c.names ?? []).map((n) => quotedLineValue(n)))), '')}`;
 
   const preview = said.reply(
     singleLine(original.envelope.subject || said.noSubject),
@@ -406,6 +458,7 @@ export async function prepareReply(
     singleLine(subject),
     previewSendingAccount(sendProvider, sendingAddress, language),
     smartNote,
+    checks,
     bodyPreview,
   );
 
@@ -429,12 +482,14 @@ export async function prepareReply(
     // The provider the original was fetched through, resolved from whatever the call named: the
     // uid above is this mailbox's.
     readAccountId: readProvider.accountId,
+    ...(contacts !== undefined ? { bexioContacts: contacts } : {}),
     original: {
       from: original.envelope.from.map(a => a.address).join(', '),
       to: original.envelope.to.map(a => a.address),
       cc: original.envelope.cc.map(a => a.address),
       // A reply goes to the Reply-To by default, so the card counts it as named by the original.
       replyTo: original.envelope.replyTo.map(a => a.address),
+      senderCheck: checkOfSender,
       subject: original.envelope.subject,
       date: original.envelope.date instanceof Date && !Number.isNaN(original.envelope.date.getTime()) ? original.envelope.date.toISOString() : '',
     },

@@ -83,6 +83,28 @@ export interface StoredAddress {
   address: string;
 }
 
+/** Whether a reply's recipient stood in the connected bexio account as a contact when it was
+ *  filed (`lookupBexioContacts`): `names` of the contacts found, for `contact` only. */
+export interface StoredContactCheck {
+  address: string;
+  found: 'contact' | 'none' | 'unavailable';
+  names?: string[] | undefined;
+}
+const STORED_CONTACT_FOUND: ReadonlySet<unknown> = new Set(['contact', 'none', 'unavailable']);
+
+function isContactChecks(v: unknown): v is StoredContactCheck[] {
+  return Array.isArray(v) && v.every((c) => {
+    if (typeof c !== 'object' || c === null) return false;
+    const r = c as Record<string, unknown>;
+    if (!isString(r['address']) || !STORED_CONTACT_FOUND.has(r['found'])) return false;
+    return r['found'] === 'contact' ? isStringList(r['names']) : r['names'] === undefined;
+  });
+}
+
+/** The receiving server's check of a mail's sender, as a filed reply stores it. */
+export type StoredSenderCheck = 'confirmed' | 'unconfirmed' | 'uncheckable';
+const STORED_SENDER_CHECKS: ReadonlySet<unknown> = new Set<StoredSenderCheck>(['confirmed', 'unconfirmed', 'uncheckable']);
+
 export interface MailReplyPayload {
   accountId: string;
   fromAddress: string;
@@ -102,9 +124,13 @@ export interface MailReplyPayload {
    *  chat a moved entry opens reads it; sending does not. Stored from this field's introduction
    *  on; an entry filed before has none. */
   readAccountId?: string | undefined;
-  /** `replyTo`: the original's Reply-To addresses. Stored from this field's introduction on; an
-   *  entry filed before has none. */
-  original: { from: string; to: string[]; cc: string[]; replyTo?: string[] | undefined; subject: string; date: string };
+  /** Per recipient, whether it stood in the connected bexio account as a contact; absent when no
+   *  bexio was connected, and on an entry filed before it was stored. */
+  bexioContacts?: StoredContactCheck[] | undefined;
+  /** `replyTo`: the original's Reply-To addresses. `senderCheck`: what the receiving server's
+   *  check said about the original's sender when the reply was filed (`senderCheck` in the mail
+   *  integration). Both stored from their introduction on; an entry filed before has neither. */
+  original: { from: string; to: string[]; cc: string[]; replyTo?: string[] | undefined; senderCheck?: StoredSenderCheck | undefined; subject: string; date: string };
   /** The sending account's persona. No longer written and never shown: it is an instruction for
    *  writing, not a detail of the sender. Kept readable for entries filed before. */
   persona?: string | undefined;
@@ -437,11 +463,13 @@ function readFiling(kind: ApprovalKind, json: string | null): ApprovalFiling | n
     if (!isOptionalString(p['inReplyTo']) || !isOptionalString(p['references'])
       || !isOptionalString(p['originalMessageId']) || !isOptionalString(p['persona'])
       || !isOptionalString(p['readAccountId'])) return null;
+    if (p['bexioContacts'] !== undefined && !isContactChecks(p['bexioContacts'])) return null;
     const o = p['original'];
     if (typeof o !== 'object' || o === null) return null;
     const r = o as Record<string, unknown>;
     if (!isString(r['from']) || !isStringList(r['to']) || !isStringList(r['cc']) || !isString(r['subject']) || !isString(r['date'])) return null;
     if (r['replyTo'] !== undefined && !isStringList(r['replyTo'])) return null;
+    if (r['senderCheck'] !== undefined && !STORED_SENDER_CHECKS.has(r['senderCheck'])) return null;
     return { kind, payload: p as unknown as MailReplyPayload };
   }
   if (!isAddressList(p['bcc']) || !isFollowup(p['trackFollowup'])) return null;

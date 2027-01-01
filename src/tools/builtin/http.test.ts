@@ -28,7 +28,7 @@ import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_UNREADABLE_WRITE_REFUSAL } from './http.js';
+import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_UNREADABLE_WRITE_REFUSAL, lookupBexioContacts } from './http.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
 import { applyHttpRateLimits, createToolContext, applyNetworkPolicy } from '../../core/tool-context.js';
 import type { ToolCallCountProvider, ToolContext } from '../../core/tool-context.js';
@@ -12046,6 +12046,111 @@ describe('a mandate\'s reads inside one http_request', () => {
           expect(reads).toEqual([]);
         }
       }
+    });
+
+    describe('a reply looking its recipients up among the bexio contacts', () => {
+      const SEARCH = 'https://api.bexio.com/2.0/contact/search';
+      /** bexio's contacts, answered to any search; bexio's own matching is not relied on. */
+      function contacts(answer: (field: string, value: string) => Response): ReturnType<typeof vi.fn> {
+        const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url !== SEARCH || init?.method !== 'POST') return createMockResponse({ status: 404, body: 'not found' });
+          const [criterion] = JSON.parse(String(init.body)) as { field: string; value: string }[];
+          return answer(criterion!.field, criterion!.value);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        return fetchMock;
+      }
+
+      it('looks nothing up with no bexio connected', async () => {
+        testCtx.apiStore = undefined as never;
+        const fetchMock = contacts(() => createMockResponse({ json: [] }));
+        expect(await lookupBexioContacts(['max@kunde.example'], makeAgent())).toEqual({ connected: false });
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('sends one search per mail field, its body built from the normalized address with `=`', async () => {
+        await withBexio();
+        mockDnsPublic();
+        const fetchMock = contacts(() => createMockResponse({ json: [] }));
+        await lookupBexioContacts([' Max@Kunde.Example '], makeAgent());
+        expect(fetchMock.mock.calls.map(([, init]) => [init?.method, init?.body])).toEqual([
+          ['POST', JSON.stringify([{ field: 'mail', value: 'max@kunde.example', criteria: '=' }])],
+          ['POST', JSON.stringify([{ field: 'mail_second', value: 'max@kunde.example', criteria: '=' }])],
+        ]);
+      });
+
+      it('finds a contact whose mail or second mail is the address, whole, and no other', async () => {
+        await withBexio();
+        mockDnsPublic();
+        contacts((field) => createMockResponse({ json: field === 'mail'
+          ? [{ name_1: 'Kunde AG', mail: 'MAX@kunde.example' }, { name_1: 'Lookalike', mail: 'max@kunde.example.evil' }]
+          : [{ name_1: 'Muster', name_2: 'Max', mail_second: 'max@kunde.example' }] }));
+        const found = await lookupBexioContacts(['max@kunde.example', 'anna@elsewhere.example'], makeAgent());
+        expect(found).toEqual({ connected: true, matches: new Map([
+          ['max@kunde.example', { kind: 'found', names: ['Kunde AG', 'Max Muster'] }],
+          ['anna@elsewhere.example', { kind: 'none' }],
+        ]) });
+      });
+
+      it('says an address could not be looked up, never that it is no contact, when bexio does not answer in full', async () => {
+        for (const answer of [
+          () => createMockResponse({ status: 500, body: 'error' }),
+          () => createMockResponse({ status: 401, body: 'no' }),
+          () => createMockResponse({ body: 'not json' }),
+          () => createMockResponse({ json: { not: 'a list' } }),
+          () => createMockResponse({ json: [{ name_1: 'A\u202eB', mail: 'max@kunde.example' }] }),
+          () => createMockResponse({ json: [{ name_1: '', mail: 'max@kunde.example' }] }),
+        ]) {
+          await withBexio();
+          mockDnsPublic();
+          contacts(answer);
+          const found = await lookupBexioContacts(['max@kunde.example'], makeAgent());
+          expect(found).toEqual({ connected: true, matches: new Map([['max@kunde.example', { kind: 'unavailable' }]]) });
+        }
+      });
+
+      it('looks up no more than five addresses: a reply with more is not checkable', async () => {
+        await withBexio();
+        mockDnsPublic();
+        const fetchMock = contacts(() => createMockResponse({ json: [] }));
+        const six = ['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `${n}@kunde.example`);
+        const found = await lookupBexioContacts(six, makeAgent());
+        expect(found.connected && [...found.matches.values()].every((m) => m.kind === 'unavailable')).toBe(true);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('writes a read row before each search of a mandate, and none for the owner', async () => {
+        for (const principal of [MANDATE, OWNER_PRINCIPAL]) {
+          await withBexio();
+          mockDnsPublic();
+          const fetchMock = contacts(() => createMockResponse({ json: [] }));
+          const fetchedAtRecord: number[] = [];
+          const { recs, log } = recorder(() => { fetchedAtRecord.push(fetchMock.mock.calls.length); });
+          testCtx.auditLog = log;
+          await lookupBexioContacts(['max@kunde.example'], makeAgent({ principal }));
+          const reads = recs.filter(r => r.phase === 'read').map(r => [r.action, r.target]);
+          if (principal === MANDATE) {
+            expect(reads).toEqual([
+              ['mail_reply:bexio-contact', 'POST api.bexio.com/2.0/contact/search'],
+              ['mail_reply:bexio-contact', 'POST api.bexio.com/2.0/contact/search'],
+            ]);
+            expect(fetchedAtRecord).toEqual([0, 1]);
+          } else {
+            expect(reads).toEqual([]);
+          }
+        }
+      });
+
+      it('searches nothing when a mandate\'s read row cannot be written', async () => {
+        await withBexio();
+        mockDnsPublic();
+        const fetchMock = contacts(() => createMockResponse({ json: [] }));
+        testCtx.auditLog = failing;
+        const found = await lookupBexioContacts(['max@kunde.example'], makeAgent({ principal: MANDATE }));
+        expect(found).toEqual({ connected: true, matches: new Map([['max@kunde.example', { kind: 'unavailable' }]]) });
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
     });
 
     it('refuses the write unasked and sends nothing when a reading cannot be recorded', async () => {

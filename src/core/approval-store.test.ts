@@ -488,6 +488,13 @@ describe('reading', () => {
       { ...reply(), original: { ...reply().original, replyTo: [7] } },
       { ...reply(), readAccountId: 7 },
       { ...reply(), readAccountId: null },
+      { ...reply(), original: { ...reply().original, senderCheck: 'trusted' } },
+      { ...reply(), original: { ...reply().original, senderCheck: null } },
+      { ...reply(), bexioContacts: 'none' },
+      { ...reply(), bexioContacts: [{ address: 'a@x.ch', found: 'maybe' }] },
+      { ...reply(), bexioContacts: [{ address: 7, found: 'none' }] },
+      { ...reply(), bexioContacts: [{ address: 'a@x.ch', found: 'contact' }] },
+      { ...reply(), bexioContacts: [{ address: 'a@x.ch', found: 'none', names: ['A'] }] },
     ];
     for (const payload of bad) {
       const id = fileOk(replyFiling({ originalMessageId: `<bad-${String(bad.indexOf(payload))}>` }));
@@ -1119,6 +1126,19 @@ describe('a reply keeps the account its original was read through', () => {
     expect(store.checksumMatches(id)).toBe(true);
     // The checksum is over the payload as stored: without the field it is the hash it always was.
     expect(e.checksum).toBe(engine.keyedHash(['approval-entry-v1', 'mail_reply', JSON.stringify(reply()), JSON.stringify(origin())]));
+  });
+});
+
+describe('a reply keeps the checks its card showed', () => {
+  it('a new filing reads back with the sender check and the bexio contacts, and its checksum matches', () => {
+    const bexioContacts = [{ address: 'max@kunde.example', found: 'contact' as const, names: ['Kunde AG'] }, { address: 'b@x.ch', found: 'unavailable' as const }];
+    const id = fileOk(replyFiling({ bexioContacts, original: { ...reply().original, senderCheck: 'unconfirmed' } }));
+    const e = store.get(id)!;
+    expect(e.executable).toBe(true);
+    const p = e.filing?.kind === 'mail_reply' ? e.filing.payload : undefined;
+    expect(p?.original.senderCheck).toBe('unconfirmed');
+    expect(p?.bexioContacts).toEqual(bexioContacts);
+    expect(store.checksumMatches(id)).toBe(true);
   });
 });
 

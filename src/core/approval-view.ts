@@ -12,7 +12,7 @@
  */
 
 import { originCardMail } from './origin-notices.js';
-import type { ApprovalEntry, ApprovalKind, ApprovalOrigin, ApprovalListScope, ApprovalSource, ApprovalStatus, StoredAddress } from './approval-store.js';
+import type { ApprovalEntry, ApprovalKind, ApprovalOrigin, ApprovalListScope, ApprovalSource, ApprovalStatus, StoredAddress, StoredContactCheck, StoredSenderCheck } from './approval-store.js';
 import { isMandateTag, MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal, isErasedMandateEmail } from './request-principal.js';
 import { recipientSpread } from '../integrations/mail/send-core.js';
 import { isOwnMark } from './foreign-marks.js';
@@ -324,8 +324,11 @@ export interface ApprovalCardMail {
   bcc: StoredAddress[];
   subject: string;
   bodyText: string;
-  /** For a reply: the mail it answers. */
-  original?: { from: string; subject: string; date: string } | undefined;
+  /** For a reply: the mail it answers. `senderCheck`: the receiving server's check of its sender
+   *  when the reply was filed; absent on an entry filed before it was stored. */
+  original?: { from: string; subject: string; date: string; senderCheck?: StoredSenderCheck | undefined } | undefined;
+  /** For a reply filed with bexio connected: per recipient, whether it stood there as a contact. */
+  bexioContacts?: StoredContactCheck[] | undefined;
 }
 
 export interface ApprovalCard {
@@ -393,7 +396,13 @@ function cardMail(entry: ApprovalEntry): ApprovalCardMail | null {
     const r = f.payload;
     return {
       ...common, bcc: [],
-      original: { from: r.original.from, subject: r.original.subject, date: r.original.date },
+      original: {
+        from: r.original.from, subject: r.original.subject, date: r.original.date,
+        ...(r.original.senderCheck !== undefined ? { senderCheck: r.original.senderCheck } : {}),
+      },
+      ...(r.bexioContacts !== undefined
+        ? { bexioContacts: r.bexioContacts.map((c) => (c.names !== undefined ? { address: c.address, found: c.found, names: [...c.names] } : { address: c.address, found: c.found })) }
+        : {}),
     };
   }
   return { ...common, bcc: copyAddresses(f.payload.bcc) };

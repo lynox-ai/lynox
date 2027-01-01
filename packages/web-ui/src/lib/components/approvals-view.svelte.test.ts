@@ -234,6 +234,34 @@ describe('what the card shows', () => {
 		expect(decides).toHaveLength(1);
 	});
 
+	it('names the sender check and each recipient\'s bexio contact of a reply, a failed one as a warning', async () => {
+		const mail = { ...(card().mail as Card), original: { from: 'max@kunde.example', subject: 'Rechnung', date: '', senderCheck: 'uncheckable' as const },
+			bexioContacts: [
+				{ address: 'max@kunde.example', found: 'contact' as const, names: ['Kunde AG', 'Max Muster'] },
+				{ address: 'anna@x.example', found: 'none' as const },
+				{ address: 'pay\u200Cpal@x.example', found: 'unavailable' as const },
+			] };
+		lists.open = { entries: [card({ kind: 'mail_reply', mail })], pending: 1 };
+		await render();
+		const sender = q('[data-sender-check]');
+		expect(sender?.textContent).toBe('Absender der Mail: nicht prüfbar (keine Prüfung des empfangenden Servers gelesen)');
+		expect(sender?.className).toMatch(/warning/);
+		const lines = [...target.querySelectorAll('[data-bexio-contact]')];
+		expect(lines.map((l) => l.textContent)).toEqual([
+			'In bexio: max@kunde.example steht bei Kontakt „Kunde AG“, „Max Muster“',
+			'In bexio: anna@x.example steht bei keinem Kontakt',
+			'In bexio: pay⟨U+200C⟩pal@x.example konnte nicht gesucht werden',
+		]);
+		expect(lines.map((l) => /warning/.test(l.className))).toEqual([false, true, true]);
+	});
+
+	it('shows neither check on a reply filed before they were stored', async () => {
+		lists.open = { entries: [card({ kind: 'mail_reply' })], pending: 1 };
+		await render();
+		expect(q('[data-sender-check]')).toBeNull();
+		expect(q('[data-bexio-contact]')).toBeNull();
+	});
+
 	it('shows a joiner inside an address, where running text would let it stand', async () => {
 		const mail = { ...(card().mail as Card), from: 'pay\u200Cpal@x.example', to: [{ address: 'pay\u200Cpal@x.example' }],
 			original: { from: 'pay\u200Cpal@x.example', subject: 'Hallo', date: '' } };
