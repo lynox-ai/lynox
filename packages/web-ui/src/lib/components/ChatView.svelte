@@ -136,6 +136,8 @@
 	import PromptAnchor from './PromptAnchor.svelte';
 	import ThinkingLine from './ThinkingLine.svelte';
 	import AnsweredLine from './AnsweredLine.svelte';
+	import FoldedLine from './FoldedLine.svelte';
+	import { answeredLine } from '../utils/answered-line.js';
 	import type { PromptSegment } from '../stores/chat.svelte.js';
 	import { setPromptAttention, clearPromptAttention } from '../utils/prompt-attention.js';
 	import StreamingActivityBar from './StreamingActivityBar.svelte';
@@ -1063,7 +1065,10 @@
 	// streaming spinner with no visible confirmation that their click was
 	// received. We hold the form open in an "in-flight" state for a few
 	// seconds so the click feels like it produced a result.
-	let approvalInflight = $state<{ question: string; state: RunningState } | null>(null);
+	let approvalInflight = $state<{ question: string; segments?: PromptSegment[]; ownLine?: PromptSegment[]; state: RunningState } | null>(null);
+	/** What the bar says was allowed or refused: the line the answered question folds to, the
+	 *  engine's own line where it sent one, never the question with the marks of its markdown. */
+	const inflightLine = $derived(approvalInflight === null ? [] : answeredLine(approvalInflight.question, approvalInflight.segments, approvalInflight.ownLine));
 	let approvalInflightTimer: ReturnType<typeof setTimeout> | null = null;
 	let recordingSeconds = $state(0);
 	let recordingTimer: ReturnType<typeof setInterval> | null = null;
@@ -1547,7 +1552,7 @@
 		// It says the bar's state. An adjust asks what to change and the run goes on, and a skip
 		// decided nothing: neither is acknowledged.
 		if (state !== undefined && state !== 'skipped') {
-			approvalInflight = { question: pendingPermission.question, state };
+			approvalInflight = { question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), ...(pendingPermission.line ? { ownLine: pendingPermission.line } : {}), state };
 			if (approvalInflightTimer) clearTimeout(approvalInflightTimer);
 			approvalInflightTimer = setTimeout(() => { approvalInflight = null; approvalInflightTimer = null; }, 6000);
 		}
@@ -3969,7 +3974,7 @@
 					{/if}
 				</svg>
 				<div class="flex-1 min-w-0">
-					<div class="text-xs text-text-subtle truncate" title={approvalInflight.question}>{approvalInflight.question}</div>
+					<div class="text-xs text-text-subtle truncate" title={inflightLine.map((s) => s.text).join('')} data-answered-running-line><FoldedLine segs={inflightLine} /></div>
 					<div class="flex items-center gap-2 text-sm text-text-muted mt-0.5">
 						<svg class="h-3.5 w-3.5 animate-spin text-accent shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
