@@ -56,8 +56,9 @@ describe('a translated description against its source', () => {
 });
 
 describe('what no translation may carry, even where its source does', () => {
-  it('names a character the parser drops by its code point, not the whitespace read with it', () => {
+  it('names a character the parser drops by its code point, not the whitespace read with it, whatever the source holds', () => {
     expect(checkTranslatedMarkup('<pre>Olivenöl</pre>', '<pre>\n\u0000Huile</pre>')).toEqual({ ok: false, reason: 'hidden_char', detail: 'U+0000' });
+    expect(checkTranslatedMarkup('<pre>\u0000Olivenöl</pre>', '<pre>\n\u0000Huile</pre>')).toEqual({ ok: false, reason: 'hidden_char', detail: 'U+0000' });
   });
   it('refuses a script, a frame, a form, a template or an inline SVG the source holds too', () => {
     for (const el of ['<script>x()</script>', '<iframe src="https://example.com"></iframe>', '<form></form>', '<template><p>x</p></template>', '<svg><a href="https://example.com">x</a></svg>']) {
