@@ -9,9 +9,16 @@
 # WHAT is pushed — one `<base> <tip>` range per pushed ref — comes from pushed-ranges.sh, shared
 # with the other range hooks. A refusal there is exit 2 here, with its reason.
 #
-# The guard reads the NET change of a range, like the CI step does. A range whose commits change
-# nothing in sum (an empty commit, a file added and removed again) has nothing to read; the guard
-# calls that "could not check", so this hook passes it by with a line instead of refusing the push.
+# The guard reads the NET change of a range, like the CI step does, but the ranges differ: CI reads
+# the whole pull request (merge base to head), this hook only what the push adds (for a ref the
+# remote has, from the remote's sha). The verdict does not add up over pushes: a later push that
+# only deletes a marker, or moves a marked starter without it, reads clean here and is refused by
+# CI. The hook is a preflight that catches the common case early; the CI step is the gate.
+#
+# A range whose commits change nothing in sum (an empty commit, a file added and removed again) has
+# nothing to read; the guard calls that "could not check", so this hook passes it by with a line
+# instead of refusing the push.
+#
 # Before any `$(…)`: a closed stdin would be taken over by the first command substitution's pipe,
 # and pushed-ranges.sh would wait on it forever instead of refusing (see the check there).
 if { exec 3<&0; } 2>/dev/null; then exec 3<&-; else

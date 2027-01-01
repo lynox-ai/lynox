@@ -357,12 +357,13 @@ describe('every range hook passes each refusal of pushed-ranges.sh on, by itself
 });
 
 /**
- * The run-group starter guard has a CI twin, so its hook is a preflight: it must refuse what the CI
- * step refuses, let a marked starter through, and not turn a range that changes nothing in sum (which
- * the guard itself calls "could not check") into a refused push. Each hook case above already shows
- * it reads the pushed ref; these pin the three outcomes on a plain push.
+ * The run-group starter guard has a CI twin, so its hook is a preflight: on the range a push adds it
+ * must refuse an unmarked starter, let a marked one through, and not turn a range that changes nothing
+ * in sum (which the guard itself calls "could not check") into a refused push. It reads only what the
+ * push adds, CI the whole pull request, so it does not claim to refuse everything CI refuses. Each
+ * hook case above already shows it reads the pushed ref; these pin the three outcomes on a plain push.
  */
-describe('the run-group starter hook refuses what its CI twin refuses, before the push', () => {
+describe('the run-group starter hook reads the pushed range before it is published', () => {
   const hook = 'run-group-starter-guard-commits.sh';
 
   it('an unmarked starter in the engine source → refused, naming the line', () => {
