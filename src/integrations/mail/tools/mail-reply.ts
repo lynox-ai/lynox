@@ -460,8 +460,8 @@ export async function prepareReply(
     previewSendingAccount(sendProvider, sendingAddress, language),
     smartNote,
     contacts === undefined
-      ? said.senderCheck(checkOfSender)
-      : pv`${said.senderCheck(checkOfSender)}${joinPrompts(contacts.map((c) => said.bexioContact(c.address, c.found, (c.names ?? []).map((n) => quotedLineValue(n)))), '')}`,
+      ? said.senderCheck(checkOfSender, false)
+      : pv`${said.senderCheck(checkOfSender, true)}${joinPrompts(contacts.map((c) => said.bexioContact(c.address, c.found, (c.names ?? []).map((n) => quotedLineValue(n)))), '')}`,
     bodyPreview,
   );
   const preview = previewWith(undefined);

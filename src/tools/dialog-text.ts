@@ -1053,10 +1053,13 @@ export interface MailDialog {
   readonly replyLine: (to: readonly string[], cc: readonly string[], subject: string) => PromptText;
   /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
-  /** The receiving server's check of the answered mail's sender, one line below the sender fields. */
-  readonly senderCheck: (check: 'confirmed' | 'unconfirmed' | 'uncheckable') => PromptText;
+  /** The receiving server's check of the answered mail's sender, one line below the sender fields.
+   *  `blocks`: the line is why the question is blocked (bexio connected), marked ⚠ as a card
+   *  without colours can mark it; a confirmed sender never blocks. */
+  readonly senderCheck: (check: 'confirmed' | 'unconfirmed' | 'uncheckable', blocks: boolean) => PromptText;
   /** One recipient looked up in the connected bexio account: `names`, the contacts found, each already
    *  one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
+  /** Shown only with bexio connected, so a recipient that is not a contact, or could not be looked up, blocks and is marked ⚠. */
   readonly bexioContact: (address: string, found: 'contact' | 'none' | 'unavailable', names: readonly string[]) => PromptText;
   readonly emptyBody: PromptText;
   /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
@@ -1076,6 +1079,11 @@ function lineAddresses(list: readonly string[]): PromptText {
 function lineCopies(label: string, list: readonly string[]): PromptText {
   return list.length > 0 ? pv`, ${promptFrame(label)} ${lineAddresses(list)}` : pv``;
 }
+
+/** A sender line on its own line, marked ⚠ when it is why the question is blocked (the chat card has no colours). */
+const withBlockMark = (blocks: boolean, line: PromptText): PromptText => (blocks ? pv`
+⚠ ${line}` : pv`
+${line}`);
 
 export const MAIL_DIALOG: Readonly<Record<DialogLanguage, MailDialog>> = {
   en: {
@@ -1116,17 +1124,15 @@ ${body}`,
 **In bexio:** ${address} is the address of contact ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
       : found === 'none'
         ? pv`
-**In bexio:** ${address} is not the address of any contact`
+⚠ **In bexio:** ${address} is not the address of any contact`
         : pv`
-**In bexio:** ${address} could not be looked up`,
-    senderCheck: (check) => check === 'confirmed'
+⚠ **In bexio:** ${address} could not be looked up`,
+    senderCheck: (check, blocks) => check === 'confirmed'
       ? pv`
 **Sender of the mail:** domain confirmed (the receiving server confirmed the sender's domain, not the whole address)`
-      : check === 'unconfirmed'
-        ? pv`
-**Sender of the mail:** not confirmed (the receiving server does not confirm the sender's domain)`
-        : pv`
-**Sender of the mail:** not checkable (there is no result of the receiving server's check for this mail)`,
+      : withBlockMark(blocks, check === 'unconfirmed'
+        ? pv`**Sender of the mail:** not confirmed (the receiving server does not confirm the sender's domain)`
+        : pv`**Sender of the mail:** not checkable (there is no result of the receiving server's check for this mail)`),
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
     markedNote: pv`Marked characters cannot be seen, but they go out with the mail.`,
@@ -1170,17 +1176,15 @@ ${body}`,
 **In bexio:** ${address} steht bei Kontakt ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
       : found === 'none'
         ? pv`
-**In bexio:** ${address} steht bei keinem Kontakt`
+⚠ **In bexio:** ${address} steht bei keinem Kontakt`
         : pv`
-**In bexio:** ${address} konnte nicht gesucht werden`,
-    senderCheck: (check) => check === 'confirmed'
+⚠ **In bexio:** ${address} konnte nicht gesucht werden`,
+    senderCheck: (check, blocks) => check === 'confirmed'
       ? pv`
 **Absender der Mail:** Domain bestätigt (der empfangende Server hat die Domain des Absenders bestätigt, nicht die ganze Adresse)`
-      : check === 'unconfirmed'
-        ? pv`
-**Absender der Mail:** nicht bestätigt (der empfangende Server bestätigt die Domain des Absenders nicht)`
-        : pv`
-**Absender der Mail:** nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)`,
+      : withBlockMark(blocks, check === 'unconfirmed'
+        ? pv`**Absender der Mail:** nicht bestätigt (der empfangende Server bestätigt die Domain des Absenders nicht)`
+        : pv`**Absender der Mail:** nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)`),
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
     markedNote: pv`Markiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.`,

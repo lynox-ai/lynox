@@ -10,6 +10,7 @@ import { InMemoryMailRegistry } from './registry.js';
 import { createMailReplyTool, prepareReply, replyChecksNotPassed } from './mail-reply.js';
 import { resetMailRateLimits } from './rate-limit.js';
 import { flattenPrompt } from '../../../core/prompt-value.js';
+import { MAIL_DIALOG } from '../../../tools/dialog-text.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../../core/prompt-store.js';
 import { runInCallSlot } from '../../../core/call-connection.js';
 import type { ApprovalFiling } from '../../../core/approval-store.js';
@@ -118,6 +119,48 @@ describe('the bexio line of a reply\'s card', () => {
     expect(values.some((v) => v.includes(frame.split(' ').pop()!))).toBe(false);
     expect(card.segments.filter((g) => g.kind === 'frame').map((g) => g.text).join('')).toContain(frame);
     for (const n of names) expect(values.join('\n')).toContain(n);
+  });
+});
+
+describe('the chat card\'s check lines, word for word', () => {
+  // The chat card has no colours: a line that blocks the question (bexio connected) starts with ⚠.
+  const line = (p: PromptText): string => flattenPrompt(p);
+  it.each([
+    ['en', 'confirmed', false, '\n**Sender of the mail:** domain confirmed (the receiving server confirmed the sender\'s domain, not the whole address)'],
+    ['en', 'confirmed', true, '\n**Sender of the mail:** domain confirmed (the receiving server confirmed the sender\'s domain, not the whole address)'],
+    ['en', 'unconfirmed', false, '\n**Sender of the mail:** not confirmed (the receiving server does not confirm the sender\'s domain)'],
+    ['en', 'unconfirmed', true, '\n⚠ **Sender of the mail:** not confirmed (the receiving server does not confirm the sender\'s domain)'],
+    ['en', 'uncheckable', false, '\n**Sender of the mail:** not checkable (there is no result of the receiving server\'s check for this mail)'],
+    ['en', 'uncheckable', true, '\n⚠ **Sender of the mail:** not checkable (there is no result of the receiving server\'s check for this mail)'],
+    ['de', 'confirmed', false, '\n**Absender der Mail:** Domain bestätigt (der empfangende Server hat die Domain des Absenders bestätigt, nicht die ganze Adresse)'],
+    ['de', 'confirmed', true, '\n**Absender der Mail:** Domain bestätigt (der empfangende Server hat die Domain des Absenders bestätigt, nicht die ganze Adresse)'],
+    ['de', 'unconfirmed', false, '\n**Absender der Mail:** nicht bestätigt (der empfangende Server bestätigt die Domain des Absenders nicht)'],
+    ['de', 'unconfirmed', true, '\n⚠ **Absender der Mail:** nicht bestätigt (der empfangende Server bestätigt die Domain des Absenders nicht)'],
+    ['de', 'uncheckable', false, '\n**Absender der Mail:** nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)'],
+    ['de', 'uncheckable', true, '\n⚠ **Absender der Mail:** nicht prüfbar (zu dieser Mail liegt kein Prüfergebnis des empfangenden Servers vor)'],
+  ] as const)('sender %s %s, blocks %s', (lang, check, blocks, text) => {
+    expect(line(MAIL_DIALOG[lang].senderCheck(check, blocks))).toBe(text);
+  });
+  it.each([
+    ['en', 'contact', ['“Kunde AG”'], '\n**In bexio:** a@x.example is the address of contact “Kunde AG”'],
+    ['en', 'contact', ['“A”', '“B”'], '\n**In bexio:** a@x.example is the address of contacts “A”, “B”'],
+    ['en', 'none', [], '\n⚠ **In bexio:** a@x.example is not the address of any contact'],
+    ['en', 'unavailable', [], '\n⚠ **In bexio:** a@x.example could not be looked up'],
+    ['de', 'contact', ['„Kunde AG“'], '\n**In bexio:** a@x.example steht bei Kontakt „Kunde AG“'],
+    ['de', 'contact', ['„A“', '„B“'], '\n**In bexio:** a@x.example steht bei den Kontakten „A“, „B“'],
+    ['de', 'none', [], '\n⚠ **In bexio:** a@x.example steht bei keinem Kontakt'],
+    ['de', 'unavailable', [], '\n⚠ **In bexio:** a@x.example konnte nicht gesucht werden'],
+  ] as const)('bexio %s %s %j', (lang, found, quoted, text) => {
+    const names = quoted.map((q) => q.slice(1, -1));
+    expect(line(MAIL_DIALOG[lang].bexioContact('a@x.example', found, names))).toBe(text);
+  });
+  it('marks the sender line on a reply\'s card only with bexio connected', async () => {
+    provider.fetch.mockResolvedValue(original(31));
+    const prepared = await prepareReply(registry, undefined, { uid: 31, body: 'Gern.' }, 'de');
+    if (!prepared.ok) throw new Error(prepared.message);
+    expect(flattenPrompt(prepared.withContacts({ connected: false }).preview)).toContain('\n**Absender der Mail:** nicht prüfbar');
+    expect(flattenPrompt(prepared.withContacts({ connected: false }).preview)).not.toContain('⚠');
+    expect(flattenPrompt(prepared.withContacts(found('Kunde AG')).preview)).toContain('\n⚠ **Absender der Mail:** nicht prüfbar');
   });
 });
 
