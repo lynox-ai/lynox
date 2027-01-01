@@ -187,6 +187,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     open_set: '0000000000000abc',
     left_count: 1,
     left_code: 'unrecognised',
+    done: [{ id: 'TEST-ERASURE-1', conn: '000000000000000d', day: '2026-01-01' }],
   } satisfies StoreErasureFilesStatus,
   'oauth-claim-response.json': {
     access_token: 'TEST-ACCESS-TOKEN',

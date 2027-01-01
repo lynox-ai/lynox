@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import BetterSqlite3 from 'better-sqlite3';
 import type Database from 'better-sqlite3';
@@ -17,7 +17,7 @@ import { bulkTriggerIds } from './store-erasure-sinks.js';
 import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
 import { ERASED_PLANS, plansOfErasure, recordErasedPlanIds, recordErasedWorkflowIds } from './erased-plans.js';
 import { clearStoreHostRemains, erasedStoreHosts, uncontainedRunsOn } from './store-host-remains.js';
-import { isStoreErasureLeftCode, type StoreErasureFilesStatus } from '../contract/http.js';
+import { isStoreErasureLeftCode, STORE_ERASURE_CONN_LABEL, STORE_ERASURE_DONE_MAX, type StoreErasureDone, type StoreErasureFilesStatus } from '../contract/http.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -1393,6 +1393,17 @@ function openSetDigest(ids: readonly string[]): string {
 }
 
 /**
+ * Which connection a finished erasure was, as the control plane may keep it (`StoreErasureDone.conn`):
+ * 16 hex characters of an HMAC keyed with the instance's admin secret, so a reader without the secret
+ * cannot confirm a guessed connection id. Null without a secret (a self-hosted instance).
+ */
+export function storeErasureConnDigest(connectionId: string, adminSecret: string | null | undefined): string | null {
+  if (adminSecret === undefined || adminSecret === null || adminSecret === '') return null;
+  const key = createHmac('sha256', adminSecret).update(STORE_ERASURE_CONN_LABEL).digest();
+  return createHmac('sha256', key).update(connectionId).digest('hex').slice(0, 16);
+}
+
+/**
  * Whether erasures of store connections wait on the profile files from before engine.db, for the
  * control plane (`GET /api/admin/store-erasure/files`). One read transaction over both tables, so the
  * counts and days agree with each other:
@@ -1401,10 +1412,12 @@ function openSetDigest(ids: readonly string[]): string {
  * - open: every unreleased run, at any step, failed or running; `open_set` digests their ids in
  *   order, so a run replaced on the same day shows without naming a run or a time;
  * - `left_count`/`left_code` from the import's state row only (the last recorded pass), never from a
- *   pass this process keeps in memory; `0` and null without that row.
+ *   pass this process keeps in memory; `0` and null without that row;
+ * - done: the newest finished runs, their id, the connection's keyed digest and the day, so the
+ *   control plane keeps a record of them outside this database (a restore replaces it).
  * Throws when either table cannot be read: the route answers 503, never zeros.
  */
-export function storeErasureFilesStatus(db: Database.Database): StoreErasureFilesStatus {
+export function storeErasureFilesStatus(db: Database.Database, adminSecret?: string | null): StoreErasureFilesStatus {
   return db.transaction((): StoreErasureFilesStatus => {
     const held = db.prepare(
       `SELECT COUNT(*) AS n, MIN(marked_at) AS since FROM containment_erasures
@@ -1419,6 +1432,15 @@ export function storeErasureFilesStatus(db: Database.Database): StoreErasureFile
       .get() as { left_count: number; left_code: string | null } | undefined;
     const leftCount = left !== undefined && Number.isSafeInteger(left.left_count) && left.left_count >= 0 ? left.left_count : 0;
     const leftCode = left === undefined || left.left_code === null ? null : isStoreErasureLeftCode(left.left_code) ? left.left_code : 'error';
+    const doneRows = db.prepare(
+      "SELECT id, connection_id, done_at FROM containment_erasures WHERE state = 'done' AND julianday(done_at) IS NOT NULL ORDER BY done_at DESC, id LIMIT ?",
+    ).all(STORE_ERASURE_DONE_MAX) as Array<{ id: string; connection_id: string; done_at: string }>;
+    // A finish time that is no time leaves that one entry out, before the limit so it takes no place:
+    // a done row is never deleted, so a throw here would keep the whole answer at 503 for good.
+    const done: StoreErasureDone[] = doneRows.flatMap((r) => {
+      const t = Date.parse(r.done_at);
+      return Number.isNaN(t) ? [] : [{ id: r.id, conn: storeErasureConnDigest(r.connection_id, adminSecret), day: new Date(t).toISOString().slice(0, 10) }];
+    });
     return {
       held: held.n > 0,
       since: held.n > 0 && held.since !== null ? utcDay(held.since) : null,
@@ -1428,6 +1450,7 @@ export function storeErasureFilesStatus(db: Database.Database): StoreErasureFile
       open_set: openIds.length > 0 ? openSetDigest(openIds) : null,
       left_count: leftCount,
       left_code: leftCode,
+      done,
     };
   })();
 }
