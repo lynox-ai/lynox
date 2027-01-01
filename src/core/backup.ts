@@ -7,7 +7,7 @@
  * All operations are designed to be safe during concurrent lynox operation.
  */
 
-import { closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
+import { accessSync, closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
@@ -521,6 +521,28 @@ function unreadSince(dir: string, name: string): Date {
   const at = /^(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})/.exec(name);
   const named = at === null ? NaN : Date.parse(`${at[1]!}T${at[2]!}:${at[3]!}:${at[4]!}Z`);
   return named < own.getTime() ? new Date(named) : own;
+}
+
+/**
+ * Whether this process may remove the folder `name` in `dir`: the folder it sits in and every folder
+ * inside it can be written and searched, and each inside one can be read. Only what the file
+ * permissions say: a flag or a mount that refuses the removal is not seen. A folder gone meanwhile
+ * counts as removable; anything else that cannot be asked counts as not.
+ */
+function removable(dir: string, name: string): boolean {
+  const walk = (path: string): void => {
+    accessSync(path, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK);
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(path, entry.name));
+    }
+  };
+  try {
+    accessSync(dir, fsConstants.W_OK | fsConstants.X_OK);
+    walk(join(dir, name));
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
 }
 
 /** The bound of {@link BackupConfig.maxAgeDays} on an instance the hosting provisioned. */
@@ -2371,6 +2393,26 @@ export class BackupManager {
     count(this.backupDir, false);
     for (const dir of this.formerBackupDirs) if (!sameBackupFolder(dir, this.backupDir)) count(dir, true);
     return past;
+  }
+
+  /**
+   * How many backups within {@link BACKUP_HOLD_WARN_MS} of the bound at `at`, or past it, this
+   * process could not remove ({@link removable}), in the folder in use and the former ones. A
+   * removal that fails is otherwise seen only at the bound; asked from day 25, it leaves the days to
+   * clear the case by hand before the backup outlives the bound.
+   */
+  removalHeld(at: Date): number {
+    if (this.maxAgeDays === undefined) return 0;
+    const warn = this.warnAt(at);
+    let held = 0;
+    const count = (dir: string, namedOnly: boolean): void => {
+      const { backups, unread } = this.scanFolder(dir, namedOnly);
+      for (const b of backups) if (b.createdAt < warn && !removable(dir, b.name)) held++;
+      for (const name of unread) if (existsSync(join(dir, name)) && unreadSince(dir, name) < warn && !removable(dir, name)) held++;
+    };
+    count(this.backupDir, false);
+    for (const dir of this.formerBackupDirs) if (!sameBackupFolder(dir, this.backupDir)) count(dir, true);
+    return held;
   }
 
   /** The size of what a backup would copy now, as far as it can be read. */

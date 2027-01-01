@@ -822,6 +822,81 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(await sweep()).toBe('ok');
   });
 
+  it.skipIf(process.getuid?.() === 0)('a backup the engine could not remove is a failure from day 25, before the bound, and the word says stalled without a restart', async () => {
+    const { manager, backupDir, lines, sweep, word } = setup();
+    const older = await made(manager);
+    forward(10 * DAY);
+    await made(manager);
+    chmodSync(backupDir, 0o500);
+    try {
+      forward(14 * DAY);
+      expect(await sweep(), 'day 24: not yet').toBe('ok');
+      expect(word()).toBe('ok');
+      forward(DAY);
+      expect(await sweep(), 'day 25').toBe('failed');
+      expect(word()).toBe('stalled');
+      expect(lines.join('')).toContain('1 backup(s) close to their age limit cannot be removed');
+      expect(names(backupDir)).toContain(older);
+    } finally {
+      chmodSync(backupDir, 0o700);
+    }
+    lines.length = 0;
+    forward(HOUR);
+    expect(await sweep(), 'once the folder can be written again').toBe('ok');
+    expect(word()).toBe('ok');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('so is a folder inside a backup that could not be emptied, in a former backup folder too', async () => {
+    const { manager, backupDir, lynoxDir, lines } = setup();
+    const older = await made(manager);
+    const inUse = join(lynoxDir, '..', 'moved');
+    const moved = new Manager(lynoxDir, { backupDir: inUse, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [backupDir] }, null);
+    forward(DAY);
+    expect(await sweepBackupAge(moved, lynoxDir, (l) => lines.push(l))).toBe('ok');
+    const inner = join(backupDir, older, 'memory');
+    chmodSync(inner, 0o500);
+    try {
+      forward(23 * DAY);
+      expect(await sweepBackupAge(moved, lynoxDir, (l) => lines.push(l)), 'day 24: not yet').toBe('ok');
+      forward(DAY);
+      expect(await sweepBackupAge(moved, lynoxDir, (l) => lines.push(l)), 'day 25').toBe('failed');
+      expect(lines.join('')).toContain('1 backup(s) close to their age limit cannot be removed');
+    } finally {
+      chmodSync(inner, 0o700);
+    }
+    expect(await sweepBackupAge(moved, lynoxDir, () => undefined)).toBe('ok');
+  });
+
+  it.skipIf(process.getuid?.() === 0).each([
+    ['the folder in use', false],
+    ['a former folder', true],
+  ])('%s that cannot be read is a failure from the first round, through day 25, and the word says stalled', async (_what, former) => {
+    const { manager, backupDir, lynoxDir, lines } = setup();
+    await made(manager);
+    const inUse = join(lynoxDir, '..', 'moved');
+    const m = former ? new Manager(lynoxDir, { backupDir: inUse, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [backupDir] }, null) : manager;
+    let state: BackupAgeSweepState = { cleanAt: Date.now(), failed: false };
+    const round = async (): Promise<BackupAgeSweepOutcome> => {
+      const outcome = await sweepBackupAge(m, lynoxDir, (l) => lines.push(l));
+      state = afterBackupAgeSweep(state, outcome, Date.now());
+      return outcome;
+    };
+    forward(HOUR);
+    expect(await round()).toBe('ok');
+    chmodSync(backupDir, 0o000);
+    try {
+      forward(HOUR);
+      expect(await round(), 'the first round').toBe('failed');
+      expect(backupRetentionState(state, Date.now())).toBe('stalled');
+      forward(25 * DAY);
+      expect(await round(), 'day 25').toBe('failed');
+      expect(backupRetentionState(state, Date.now())).toBe('stalled');
+      expect(lines.join('')).toContain('The hourly backup age check failed');
+    } finally {
+      chmodSync(backupDir, 0o700);
+    }
+  });
+
   it('counts what is past the bound in every folder, readable or not', async () => {
     const { manager, backupDir, lynoxDir } = setup();
     const old = await made(manager);

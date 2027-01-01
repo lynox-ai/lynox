@@ -58,7 +58,7 @@ function replaced(dataDir: string): boolean {
 
 /** One round. Never throws. */
 export async function sweepBackupAge(
-  manager: Pick<BackupManager, 'busy' | 'refreshNewest' | 'pruneBackups' | 'pastBound' | 'checksHeld' | 'removePastBound' | 'lastGoesAt' | 'freshOwed'>,
+  manager: Pick<BackupManager, 'busy' | 'refreshNewest' | 'pruneBackups' | 'pastBound' | 'checksHeld' | 'removalHeld' | 'removePastBound' | 'lastGoesAt' | 'freshOwed'>,
   dataDir: string,
   log: (line: string) => void,
 ): Promise<BackupAgeSweepOutcome> {
@@ -116,6 +116,12 @@ export async function sweepBackupAge(
     }
     if (checks) {
       log('[lynox:backup] A backup close to its age limit stays because it or a newer one could not be checked or shown usable, and stays while that holds, next attempt in an hour\n');
+      return 'failed';
+    }
+    // A removal that would fail is asked from five days before the bound, not found at it.
+    const stuck = manager.removalHeld(at);
+    if (stuck > 0) {
+      log(`[lynox:backup] ${String(stuck)} backup(s) close to their age limit cannot be removed: a folder is not writable for the engine, so they would stay past the limit, next attempt in an hour\n`);
       return 'failed';
     }
     return 'ok';
