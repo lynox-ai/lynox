@@ -147,6 +147,11 @@
 		'Stopped at the daily budget: it was used up before the next step. The steps before it keep their results.': 'workflow.step_limit_daily',
 		'Stopped at the monthly budget: it was used up before the next step. The steps before it keep their results.': 'workflow.step_limit_monthly',
 	};
+	// A step a spending limit stopped before it began is recorded failed with one of those sentences.
+	// It is shown as the run is, stopped at the limit: the warning mark and the word, not a failure.
+	function stepState(step: StepResult): string {
+		return step.status === 'failed' && step.error !== null && Object.hasOwn(LIMIT_STOP_STEP_ERROR, step.error) ? LIMIT_STOPPED : step.status;
+	}
 
 	const statusIcon: Record<string, string> = {
 		completed: '\u2713',
@@ -305,13 +310,14 @@
 										<div class="space-y-1">
 											{#each selectedSteps as step}
 												{@const mStep = manifestSteps.find(s => s.id === step.step_id)}
+												{@const shown = stepState(step)}
 												<div class="rounded-[var(--radius-sm)] border border-border bg-bg">
 													<button
 														class="w-full px-3 py-2 text-left flex items-center gap-2 text-sm"
 														onclick={() => toggleStep(step.step_id)}
 													>
-														<span class="font-mono text-xs w-5 text-center shrink-0 {statusColor[step.status] ?? 'text-text-muted'}">
-															{statusIcon[step.status] ?? '\u25CB'}
+														<span class="font-mono text-xs w-5 text-center shrink-0 {statusColor[shown] ?? 'text-text-muted'}" data-step-icon={shown}>
+															{statusIcon[shown] ?? '\u25CB'}
 														</span>
 														<span class="flex-1 min-w-0 truncate font-medium text-xs">{step.step_id}</span>
 														{#if mStep?.input_from && mStep.input_from.length > 0}
@@ -340,7 +346,7 @@
 																		{t('workflow.depends_on')}: <span class="font-mono text-text-muted">{mStep.input_from.join(', ')}</span>
 																	</span>
 																{/if}
-																<span class="text-[10px] rounded-full px-2 py-0.5 {statusColor[step.status] ?? 'bg-bg-muted text-text-muted'}">{step.status}</span>
+																<span class="text-[10px] rounded-full px-2 py-0.5 {statusColor[shown] ?? 'bg-bg-muted text-text-muted'}" data-step-status={shown}>{Object.hasOwn(statusWord, shown) ? t(statusWord[shown]!) : shown}</span>
 															</div>
 
 															<!-- Task -->
@@ -359,7 +365,7 @@
 																</div>
 																<div class="w-full h-1.5 rounded-full bg-border overflow-hidden">
 																	<div class="h-full rounded-full transition-all duration-300
-																		{step.status === 'failed' ? 'bg-danger/60' : 'bg-accent/60'}"
+																		{shown === 'failed' ? 'bg-danger/60' : 'bg-accent/60'}"
 																		style="width: {Math.max(durationPct, 2)}%"></div>
 																</div>
 															</div>
@@ -395,10 +401,11 @@
 															<!-- Error -->
 															{#if step.error}
 																<div>
-																	<p class="text-[10px] uppercase tracking-widest text-text-subtle mb-0.5">{t('workflow.error')}</p>
-																	{#if Object.hasOwn(LIMIT_STOP_STEP_ERROR, step.error)}
+																	<!-- The limit's sentence is not an error: it has no error label. -->
+																	{#if shown === LIMIT_STOPPED}
 																		<p class="text-xs text-warning bg-warning/5 rounded-[var(--radius-sm)] p-2" data-step-limit-error>{t(LIMIT_STOP_STEP_ERROR[step.error]!)}</p>
 																	{:else}
+																		<p class="text-[10px] uppercase tracking-widest text-text-subtle mb-0.5" data-step-error-label>{t('workflow.error')}</p>
 																		<pre class="text-xs text-danger font-mono bg-danger/5 rounded-[var(--radius-sm)] p-2 overflow-x-auto whitespace-pre-wrap">{step.error}</pre>
 																	{/if}
 																</div>

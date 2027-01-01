@@ -109,6 +109,41 @@ describe('a workflow run a spending limit stopped', () => {
 		expect(target.textContent).not.toContain(RUN_LIMIT);
 	});
 
+	it.each([
+		['de', 'am Limit angehalten', 'Fehler'],
+		['en', 'stopped at the limit', 'Error'],
+	] as const)('%s: the stopped step reads as the run does, the warning mark and the word, with no error label', async (locale, word, label) => {
+		await render(locale);
+		expect(t('workflow.error')).toBe(label);
+		const button = (id: string): HTMLButtonElement => [...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.querySelector('.truncate')?.textContent?.trim() === id)!;
+		expect(button('zwei').querySelector('[data-step-icon]')?.getAttribute('data-step-icon')).toBe('limit_stopped');
+		expect(button('zwei').querySelector('[data-step-icon]')?.textContent?.trim()).toBe('\u26A0');
+		expect(button('zwei').querySelector('[data-step-icon]')?.className).toContain('text-warning');
+		button('zwei').click();
+		await settle();
+		const badge = target.querySelector<HTMLElement>('[data-step-status]');
+		expect(badge?.textContent?.trim()).toBe(word);
+		expect(badge?.className).toContain('text-warning');
+		expect(target.querySelector('[data-step-error-label]')).toBeNull();
+		expect(target.querySelector('[data-step-limit-error]')).not.toBeNull();
+		expect(target.querySelector('.bg-danger\\/60')).toBeNull();
+		expect(target.querySelector('.text-danger')).toBeNull();
+	});
+
+	it('an ordinary failed step keeps its failed mark, status and error label', async () => {
+		steps = [row(1, 'eins', 'completed'), row(2, 'zwei', 'failed', 'The shop answered 500.')];
+		await render('en');
+		const button = [...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.querySelector('.truncate')?.textContent?.trim() === 'zwei')!;
+		expect(button.querySelector('[data-step-icon]')?.getAttribute('data-step-icon')).toBe('failed');
+		expect(button.querySelector('[data-step-icon]')?.textContent?.trim()).toBe('\u2717');
+		button.click();
+		await settle();
+		expect(target.querySelector('[data-step-status]')?.textContent?.trim()).toBe('failed');
+		expect(target.querySelector('[data-step-error-label]')?.textContent?.trim()).toBe('Error');
+		expect(target.querySelector('[data-step-limit-error]')).toBeNull();
+		expect(target.querySelector('.bg-danger\\/60')).not.toBeNull();
+	});
+
 	it('counts each top-level step once, as the engine does: a for_each step\'s rows and a nested run\'s are one step or none', async () => {
 		manifestJson = JSON.stringify({ agents: [{ id: 'eins', task: 't' }, { id: 'zwei', task: 't' }, { id: 'drei', task: 't' }] });
 		steps = [row(1, 'eins', 'completed'), row(2, 'eins', 'completed'), row(3, 'eins', 'completed'), row(4, 'inner', 'completed'), row(5, 'zwei', 'failed', RUN_LIMIT)];
