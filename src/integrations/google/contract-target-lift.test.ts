@@ -300,6 +300,19 @@ describe('a lifted Sheets write the tool refuses before any question', () => {
     expect(order).toEqual([]);
   });
 
+  it('records the guard\'s block for it, as for any write that is not lifted', async () => {
+    const { channels } = await import('../../core/observability.js');
+    const blocks: unknown[] = [];
+    const listener = (m: unknown): void => { blocks.push(m); };
+    channels.guardBlock.subscribe(listener);
+    try {
+      await call(runAgent(runContract), 'google_sheets', refused());
+    } finally {
+      channels.guardBlock.unsubscribe(listener);
+    }
+    expect(blocks).toEqual([expect.objectContaining({ toolName: 'google_sheets' })]);
+  });
+
   it('a lifted write the tool allows still reads the file\'s sharing state once (control)', async () => {
     const result = await call(runAgent(runContract), 'google_sheets', write(SHEET));
     expect(result.is_error).not.toBe(true);
