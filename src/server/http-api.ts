@@ -1077,8 +1077,8 @@ const SPEAK_MAX_TEXT_CHARS = 10_000;
  *  free of the balance cannot cover it, while runs are admitted only within the balance. It is said
  *  in the instance's language, as a reached cap is on the same routes. */
 const VOICE_HOLD_REFUSAL: Readonly<Record<NoticeLanguage, string>> = Object.freeze({
-  en: 'Not enough AI budget is free for voice right now. If another task is running, try again once it has finished; otherwise buy a credit pack or wait for your next billing cycle.',
-  de: 'Für Sprache ist vom KI-Budget gerade nicht genug frei. Läuft eine andere Aufgabe, versuch es wieder, sobald sie fertig ist; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
+  en: 'Not enough AI budget is free for voice right now. If another task is running, try again once it has finished. Otherwise buy a credit pack or wait for your next billing cycle.',
+  de: 'Für Sprachfunktionen ist vom KI-Budget gerade nicht genug frei. Läuft eine andere Aufgabe, versuch es noch einmal, sobald sie fertig ist. Sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
 });
 /**
  * Mistral's list price for Voxtral TTS 3 (`voxtral-mini-tts-3-0`): $13 per million characters,
