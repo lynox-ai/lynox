@@ -126,3 +126,16 @@ describe('the sentence of a translated title or SEO text with a link or an addre
     ]);
   });
 });
+
+describe('the sentence of a translation with a character its source does not have', () => {
+  it('names signs and emoji beside another script, not only another script', () => {
+    const line = readFileSync(I18N, 'utf8').split('\n').filter((l) => l.includes("'bulk.invalid.translation_foreign_char':"));
+    expect(line).toHaveLength(1);
+    const m = /de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)'/.exec(line[0]!);
+    expect(m).not.toBeNull();
+    expect([m![1]!, m![2]!.replaceAll("\\'", "'")]).toEqual([
+      'Die Übersetzung enthält ein Zeichen, das im Ausgangstext nicht vorkommt (etwa €, ™, ein Emoji oder einen Buchstaben einer anderen Schrift), oder ein unsichtbares Zeichen. lynox schreibt sie nicht.',
+      'The translation contains a character that the source text does not have (such as €, ™, an emoji or a letter from another script), or an invisible character. lynox does not write it.',
+    ]);
+  });
+});
