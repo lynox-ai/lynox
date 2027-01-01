@@ -5173,6 +5173,7 @@ async function lookupBexioContactsUnguarded(addresses: readonly string[], replyA
       try { recordRead(httpTarget('POST', url)); } catch { return undefined; }
     }
     const controller = new AbortController();
+    // run-group-starter: cleared in the finally below when this request ends, so it cannot outlive the call; it aborts this request and reports no spend.
     const timer = setTimeout(() => controller.abort(), WRITE_CONTEXT_READ_TIMEOUT_MS);
     try {
       const { response } = await fetchWithValidatedRedirects(
