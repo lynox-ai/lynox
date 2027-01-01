@@ -2348,12 +2348,6 @@ export class Agent implements IAgent {
    * EU one) rather than moving to the tier's. Unprofiled: the fast-tier snapshot,
    * exactly as before.
    */
-  /** The tier a helper call is debited under: the floor tier once a contained chat moved there
-   *  (its helper calls go to the floor model, `_helperModel`), the fast tier otherwise. */
-  private _helperTier(): 'fast' | 'balanced' {
-    return this._containedFloorRaised ? 'balanced' : 'fast';
-  }
-
   private _helperModel(): { client: Anthropic; modelId: string; betas: string[] | undefined } {
     if (this.modelPinnedByProfile) {
       return { client: this.client, modelId: this.model, betas: undefined };
@@ -2366,6 +2360,12 @@ export class Agent implements IAgent {
     const provider = getActiveProvider();
     const fastSnap = resolveTierModel('fast', provider);
     return { client: clientForTierSnapshot(fastSnap, this.client, provider), modelId: fastSnap.modelId, betas: fastSnap.betas };
+  }
+
+  /** The tier a helper call is debited under: the floor tier once a contained chat moved there
+   *  (its helper calls go to the floor model, `_helperModel`), the fast tier otherwise. */
+  private _helperTier(): 'fast' | 'balanced' {
+    return this._containedFloorRaised ? 'balanced' : 'fast';
   }
 
   /**
