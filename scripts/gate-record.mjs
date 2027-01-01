@@ -1099,6 +1099,10 @@ export function openWorkWarnings({ title = '', body = '', commits = [] } = {}) {
  * record must carry the line (capRoundErrors): without it, a body with 3 or more code rounds and
  * no line passed here, and only a spot-check by hand could catch it. Which rounds
  * a range really had stays lx delta-check's job; this reads the number the record itself states.
+ * That number counts every code round, delta and narrow rounds included, because lx delta-check
+ * compares it with the reports. An earlier message here told the author to leave those out, which
+ * no body could do and stay green there (core#3669: two review rounds, a narrow fix round and a
+ * rewrite round).
  */
 export const CODE_ROUND_CAP = 2;
 export const CAP_EXEMPT_CLASSES = ['must', 'regression', 'verify-done', 'test-only', 'leak-rewrite',
@@ -1160,8 +1164,11 @@ export function capRoundErrors(fields) {
   if (!m || Number(m[1]) <= CODE_ROUND_CAP || fields?.['cap-exempt'] !== undefined) return [];
   return [`\`review:\` counts ${Number(m[1])} rounds, past the cap of ${CODE_ROUND_CAP} code rounds, so the record `
     + `needs a \`cap-exempt:\` line inside the gate-record block naming the class: a comma list of ${CAP_EXEMPT_LIST}. `
-    + 'The reason goes in the push request, not in the body. If the count includes delta or final rounds, '
-    + 'correct the count instead: those go in `delta:`, not in `review:`.'];
+    + '`review:` counts every code round, the delta and narrow rounds included (lx delta-check compares it with '
+    + 'the round reports), so keep the count and name the class: a narrow round on a fix that touches only tests '
+    + 'is test-only, a round on a branch rewritten to take a leak out is leak-rewrite, a round on a merge of the '
+    + 'base resolved by hand is merge-conflict. After a plain rebase or squash only rounds on the new commits count. '
+    + 'The reason goes in the push request, not in the body.'];
 }
 
 export const CAP_ROUND_MARK = 'export function ' + 'capRoundErrors(';
