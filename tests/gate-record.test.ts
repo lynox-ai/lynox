@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 // @ts-expect-error — plain ESM CLI, no type declarations by design.
-import { evaluate, extractRecord, requiredGates, isQuotedPath, SECURITY_PATHS, LEGAL_APPROVERS, approvedVerdict, signOffErrors, registerIdLines, withoutRegisterIds, readEventPr, openWorkWarnings, parseCommits, roundResultErrors, repoVisibility, openFiledCount, REVIEW_FORMAT, proseOpenCountLines, uxOwed, uxErrors, uxJsonKeyChanges, uxConfirmBlocks, UX_SELF_PATH, UX_LINE_MARK, deltaRangeErrors, deltaPredates, DELTA_LINE_MARK, DELTA_RANGE, DELTA_REWRITE_SUFFIX, DELTA_REWRITE_NOTICE, securityModelPredates, securityModelErrors, SECURITY_MODEL_MARK, SECURITY_MODELS, SECURITY_LINE_MAX, wrongRunErrors, OTHER_REPO_MARKER, agentAwarenessOwed, agentAwarenessWarnings, commandText, logLines } from '../scripts/gate-record.mjs';
+import { evaluate, extractRecord, requiredGates, isQuotedPath, SECURITY_PATHS, LEGAL_APPROVERS, approvedVerdict, signOffErrors, registerIdLines, withoutRegisterIds, readEventPr, openWorkWarnings, parseCommits, roundResultErrors, repoVisibility, openFiledCount, REVIEW_FORMAT, proseOpenCountLines, uxOwed, uxErrors, uxJsonKeyChanges, uxConfirmBlocks, UX_SELF_PATH, UX_LINE_MARK, deltaRangeErrors, deltaPredates, DELTA_LINE_MARK, DELTA_RANGE, DELTA_REWRITE_SUFFIX, DELTA_REWRITE_NOTICE, securityModelPredates, securityModelErrors, SECURITY_MODEL_MARK, SECURITY_MODELS, SECURITY_LINE_MAX, wrongRunErrors, OTHER_REPO_MARKER, agentAwarenessOwed, agentAwarenessWarnings, commandText, logLines, CAP_EXEMPT_CLASSES, capExemptErrors, capRoundPredates, CAP_ROUND_MARK } from '../scripts/gate-record.mjs';
 
 const HEAD = 'abc1234def5678901234567890abcdef12345678';
 
@@ -1718,7 +1718,8 @@ describe('gate-record — the `review:` evidence line', () => {
     // one combined slot. ⚠ NOT per-round models; that is a limit of this form, named rather than
     // hidden: `3 fable+opus rounds` says which models ran, not which ran when.
     expect(evaluate({ body: record({ review: '1 sonnet-4.6 round, no findings' }), head: HEAD, files: CODE }).ok).toBe(true);
-    expect(evaluate({ body: record({ review: '3 fable+opus rounds, 7 findings, 5 fixed, 2 filed' }), head: HEAD, files: CODE, visibility: 'private' }).ok).toBe(true);
+    // Three rounds are past the code-round cap, so the record names its class (capRoundErrors).
+    expect(evaluate({ body: record({ review: '3 fable+opus rounds, 7 findings, 5 fixed, 2 filed', 'cap-exempt': 'must' }), head: HEAD, files: CODE, visibility: 'private' }).ok).toBe(true);
   });
 
   it('accepts a human round, because a person reviewing is not a format error', () => {
@@ -4267,5 +4268,265 @@ describe('gate-record — printed text cannot start a workflow command (security
       expect(out.stdout).toContain('adds the route `/api/x%0A::stop-commands::tok`');
       expect(out.stdout.split(/\r\n|\r|\n/).filter((l) => l.startsWith('::stop-commands'))).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('gate-record — `cap-exempt:` holds classes only, inside the block', () => {
+  const DEPS = ['pnpm-lock.yaml', 'package.json'];
+  const BOT = { author: 'dependabot[bot]' };
+  const DOCS = ['docs/internal/x.md'];
+
+  it('⭐ accepts every known class, alone and as a comma list', () => {
+    for (const value of [...CAP_EXEMPT_CLASSES, 'must, tool-required', 'regression,test-only',
+                         CAP_EXEMPT_CLASSES.join(', ')]) {
+      const v = evaluate({ body: record({ 'cap-exempt': value }), head: HEAD, files: CODE });
+      expect(v.ok, `rejected ${value}: ${v.errors?.join(' ')}`).toBe(true);
+    }
+  });
+
+  it('accepts a record without the line while `review:` counts at most 2 rounds', () => {
+    expect(evaluate({ body: record(), head: HEAD, files: CODE }).ok).toBe(true);
+    const two = evaluate({ body: record({ review: '2 opus rounds, 1 finding, all fixed' }), head: HEAD, files: CODE });
+    expect(two.ok, two.errors?.join(' ')).toBe(true);
+  });
+
+  it('⭐ refuses `review:` past 2 rounds without a `cap-exempt:` line, and names the classes', () => {
+    // The five bodies of 2026-12-31 a reviewer caught by hand: 3 or more code rounds, no line.
+    for (const review of ['3 opus rounds, 1 finding, all fixed', '4 opus rounds, no findings',
+                          '12 sonnet rounds, 2 findings, all fixed', '03 opus rounds, no findings']) {
+      const v = evaluate({ body: record({ review }), head: HEAD, files: CODE });
+      expect(v.ok, `accepted review: ${review}`).toBe(false);
+      expect(v.errors?.join(' ')).toContain('needs a `cap-exempt:` line');
+      expect(v.errors?.join(' ')).toContain(CAP_EXEMPT_CLASSES.join(', '));
+    }
+  });
+
+  it('⭐ accepts `review:` past 2 rounds with a valid `cap-exempt:` line, and still refuses prose on it', () => {
+    const ok = evaluate({ body: record({ review: '3 opus rounds, 1 finding, all fixed', 'cap-exempt': 'must' }), head: HEAD, files: CODE });
+    expect(ok.ok, ok.errors?.join(' ')).toBe(true);
+    // "cap-exempt: merge" passed in a body of 2026-12-31; the class is merge-conflict.
+    for (const cap of ['merge', 'must — round 3 fixed the leak']) {
+      const v = evaluate({ body: record({ review: '3 opus rounds, 1 finding, all fixed', 'cap-exempt': cap }), head: HEAD, files: CODE });
+      expect(v.ok, `accepted cap-exempt: ${cap}`).toBe(false);
+      expect(v.errors?.join(' ')).toContain('classes only');
+    }
+  });
+
+  it('tells an over-count to correct the count, not to name a class for it', () => {
+    const v = evaluate({ body: record({ review: '3 opus rounds, no findings' }), head: HEAD, files: CODE });
+    expect(v.errors?.join(' ')).toContain('correct the count instead');
+    expect(v.errors?.join(' ')).toContain('If the count includes delta or final rounds');
+  });
+
+  it('reads the round count only at the start of `review:`, never a later number', () => {
+    // A finding count past 2 is not a round count; the malformed line is refused elsewhere.
+    const v = evaluate({ body: record({ review: 'two opus rounds, 4 findings, all fixed' }), head: HEAD, files: CODE });
+    expect(v.errors?.join(' ')).not.toContain('needs a `cap-exempt:` line');
+  });
+
+  it('reads the round count on a bot\'s body too, before its exemption', () => {
+    const block = `Bump.\n\n\`\`\`gate-record\nhead: ${HEAD.slice(0, 8)}\nreview: 3 opus rounds, no findings\ncloses: none\n\`\`\`\n`;
+    expect(evaluate({ body: 'Bump.', head: HEAD, files: DEPS, ...BOT }).ok).toBe(true);
+    expect(evaluate({ body: block, head: HEAD, files: DEPS, ...BOT }).ok).toBe(false);
+  });
+
+  it('⭐ leaves a branch whose merge base predates the rule alone, and reads a base that has it', () => {
+    const over = record({ review: '10 opus rounds, 2 findings, all fixed' });
+    expect(evaluate({ body: over, head: HEAD, files: CODE, capRound: { predates: true } }).ok).toBe(true);
+    expect(evaluate({ body: over, head: HEAD, files: CODE, capRound: { predates: false } }).ok).toBe(false);
+    // Prose on the line is refused whatever the base: the class check has no transition.
+    expect(evaluate({ body: record({ 'cap-exempt': 'merge' }), head: HEAD, files: CODE, capRound: { predates: true } }).ok).toBe(false);
+    const read = (text: string | null) => () => text;
+    expect(capRoundPredates({ base: 'b', read: read('// old file') })).toBe(true);
+    expect(capRoundPredates({ base: 'b', read: read(null) })).toBe(true);
+    expect(capRoundPredates({ base: 'b', read: read(`x ${CAP_ROUND_MARK}fields) {`) })).toBe(false);
+    expect(capRoundPredates({ base: '', read: read('// old file') })).toBe(false);
+    expect(capRoundPredates({ base: 'b', read: () => { throw new Error('no object'); } })).toBe(false);
+  });
+
+  it('reads the round count on a docs-only body too, as it reads `cap-exempt:` there', () => {
+    const docs = `Rows.\n\n\`\`\`gate-record\nhead: ${HEAD.slice(0, 8)}\nreview: 3 opus rounds, no findings\ncloses: none\n\`\`\`\n`;
+    expect(evaluate({ body: docs, head: HEAD, files: DOCS }).ok).toBe(false);
+    expect(evaluate({ body: docs.replace('closes: none', 'closes: none\ncap-exempt: test-only'), head: HEAD, files: DOCS }).ok).toBe(true);
+  });
+
+  it('⭐ refuses prose after a class, with "classes only"', () => {
+    // The shape of the four core bodies of 2026-12-29: the class, then why.
+    for (const value of ['must — fixes the leak in the old head', 'regression (the Should of round 2)',
+                         'tool-required: delta-check refuses .mjs', 'must because the cap']) {
+      const v = evaluate({ body: record({ 'cap-exempt': value }), head: HEAD, files: CODE });
+      expect(v.ok, `accepted ${value}`).toBe(false);
+      expect(v.errors?.join(' ')).toContain('classes only');
+    }
+  });
+
+  it('refuses an unknown class, a wrong case, an empty item, an empty line and a class named twice', () => {
+    for (const [value, says] of [['security', '`security` is not a class'], ['Must', '`Must` is not a class'],
+                                 ['must,,regression', 'an item is empty'], ['must,', 'an item is empty'],
+                                 ['', 'an item is empty'], ['must, must', '`must` is named twice']] as const) {
+      const body = record().replace('closes: none', `closes: none\ncap-exempt: ${value}`);
+      const v = evaluate({ body, head: HEAD, files: CODE });
+      expect(v.ok, `accepted ${JSON.stringify(value)}`).toBe(false);
+      expect(v.errors?.join(' '), `wrong error for ${JSON.stringify(value)}`).toContain(says);
+      expect(v.errors?.join(' ')).toContain('classes only');
+    }
+  });
+
+  it('refuses a second `cap-exempt:` line in the block, as for every field', () => {
+    const body = record({ 'cap-exempt': 'must' }).replace('cap-exempt: must', 'cap-exempt: must\ncap-exempt: regression');
+    const v = evaluate({ body, head: HEAD, files: CODE });
+    expect(v.ok).toBe(false);
+    expect(v.errors?.join(' ')).toContain('repeats `cap-exempt:`');
+  });
+
+  it('⭐ refuses a `cap-exempt:` line outside the block, even when the block has a valid one', () => {
+    // A body of 2026-12-29: prose on a cap-exempt line below the block.
+    for (const line of ['cap-exempt: must — the fix of round 3', '- cap-exempt: regression', '> Cap-Exempt: must',
+                        '**cap-exempt:** must', '`cap-exempt:` must', '  1. cap-exempt: must',
+                        '<!-- cap-exempt: must, hidden from the page but not from the API -->']) {
+      for (const inner of [{}, { 'cap-exempt': 'must' }]) {
+        const v = evaluate({ body: `${record(inner)}\n${line}\n`, head: HEAD, files: CODE });
+        expect(v.ok, `accepted ${line}`).toBe(false);
+        expect(v.errors?.join(' ')).toContain('inside the gate-record block, classes only');
+      }
+    }
+  });
+
+  it('reads the line on a docs-only body as well, with or without a record', () => {
+    expect(evaluate({ body: 'Rows.\n\ncap-exempt: must\n', head: HEAD, files: DOCS }).ok).toBe(false);
+    const docs = `Rows.\n\n\`\`\`gate-record\nhead: ${HEAD.slice(0, 8)}\ncloses: none\ncap-exempt: must, why\n\`\`\`\n`;
+    const v = evaluate({ body: docs, head: HEAD, files: DOCS });
+    expect(v.ok).toBe(false);
+    expect(v.errors?.join(' ')).toContain('classes only');
+    // The control: the same docs body without the prose passes.
+    expect(evaluate({ body: docs.replace('must, why', 'must'), head: HEAD, files: DOCS }).ok).toBe(true);
+  });
+
+  it('⭐ refuses the key outside the block in every shape a reader still reads as the line', () => {
+    // These passed when only a line that opened with the key counted.
+    for (const text of ['## cap-exempt: prose', '| a | cap-exempt: prose |', '- [ ] cap-exempt: prose',
+                        '<p>cap-exempt: prose</p>', '<summary>cap-exempt: prose</summary>',
+                        'text <!-- cap-exempt: prose -->', 'cap_exempt: prose', 'cap exempt: prose',
+                        'cap-ex\u200bempt: prose', 'The cap-exempt: line names the class.']) {
+      const v = evaluate({ body: `${record({ 'cap-exempt': 'must' })}\n${text}\n`, head: HEAD, files: CODE });
+      expect(v.ok, `accepted ${JSON.stringify(text)}`).toBe(false);
+      expect(v.errors?.join(' ')).toContain('inside the gate-record block, classes only');
+    }
+  });
+
+  it('passes a mention of the key without its colon, and a comment line inside the block', () => {
+    const mention = `${record({ 'cap-exempt': 'must' })}\nThe cap-exempt line names the class.\n`;
+    expect(evaluate({ body: mention, head: HEAD, files: CODE }).ok).toBe(true);
+    // A comment inside the block is stripped before the block is found; the block's own line is
+    // still inside (round 1: it was reported as outside).
+    const inner = record({ 'cap-exempt': 'must' }).replace('closes: none', '<!-- c -->\ncloses: none');
+    const v = evaluate({ body: inner, head: HEAD, files: CODE });
+    expect(v.ok, v.errors?.join(' ')).toBe(true);
+  });
+
+  it('keeps the record\'s own error in front when the body also has a cap-exempt problem', () => {
+    const two = `${record({ 'cap-exempt': 'must' })}\n${record({ 'cap-exempt': 'must' })}`;
+    const v = evaluate({ body: two, head: HEAD, files: CODE });
+    expect(v.ok).toBe(false);
+    expect(v.errors?.[0]).toContain('found 2 record blocks');
+  });
+
+  it('reads the line on a bot\'s dependency PR too, before its exemption', () => {
+    expect(evaluate({ body: 'Bump.', head: HEAD, files: DEPS, ...BOT }).ok).toBe(true);
+    const v = evaluate({ body: 'Bump.\n\ncap-exempt: must, as the advisory said', head: HEAD, files: DEPS, ...BOT });
+    expect(v.ok).toBe(false);
+    expect(v.errors?.join(' ')).toContain('classes only');
+  });
+
+  it('stays linear on long runs of whitespace (round 1: 4.6 s at 65536 spaces)', () => {
+    const block = record({ 'cap-exempt': 'must' });
+    for (const lead of ['', '1.', '<!--', '- ', 'cap-exempt']) {
+      const t0 = performance.now();
+      capExemptErrors(`${lead}${' '.repeat(65536)}x\n${block}`, 'must');
+      expect(performance.now() - t0, `slow after ${JSON.stringify(lead)}`).toBeLessThan(500);
+    }
+  });
+
+});
+
+describe('gate-record CLI — `main` hands the round-cap transition to evaluate', () => {
+  const SCRIPT = fileURLToPath(new URL('../scripts/gate-record.mjs', import.meta.url));
+  const git = (cwd: string, ...args: string[]): string => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf-8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+
+  /** A repo whose base carries `script` as the gate-record script, and a head that changes code. */
+  function run(script: string, review: string, cap = ''): { code: number; out: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-gr-cap-'));
+    try {
+      git(dir, 'init', '--quiet', '--initial-branch=main');
+      git(dir, 'config', 'user.name', 't');
+      git(dir, 'config', 'user.email', 't@t.t');
+      git(dir, 'config', 'commit.gpgsign', 'false');
+      mkdirSync(join(dir, 'scripts'), { recursive: true });
+      writeFileSync(join(dir, 'scripts/gate-record.mjs'), script, 'utf-8');
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '--quiet', '-m', 'base');
+      const base = git(dir, 'rev-parse', 'HEAD');
+      mkdirSync(join(dir, 'src/core'), { recursive: true });
+      writeFileSync(join(dir, CODE[0]), 'export const x = 1;\n', 'utf-8');
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '--quiet', '-m', 'head');
+      const head = git(dir, 'rev-parse', 'HEAD');
+      const body = ['## S', '', '```gate-record', `head: ${head}`,
+        'gates: code-review, delta', `review: ${review}`, `delta: clean on ${base}..${head}`,
+        'mutations: 3 killed, 0 survived', 'ux: not user-facing — a test fixture', 'closes: none',
+        ...(cap ? [`cap-exempt: ${cap}`] : []), '```', ''].join('\n');
+      writeFileSync(join(dir, 'body.txt'), body, 'utf-8');
+      writeFileSync(join(dir, 'files.txt'), `${CODE[0]}\n`, 'utf-8');
+      const r = spawnSync(process.execPath, [SCRIPT,
+        '--body-file', join(dir, 'body.txt'), '--head', head, '--base', base, '--base-tip', base,
+        '--files-file', join(dir, 'files.txt'), '--repo-visibility', 'public'],
+        { encoding: 'utf-8', cwd: dir, env: (() => { const e = { ...process.env }; delete e.REPO_PRIVATE; delete e.GITHUB_REPOSITORY; return e; })() });
+      return { code: r.status ?? -1, out: `${r.stdout}${r.stderr}` };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const CURRENT = readFileSync(SCRIPT, 'utf-8');
+
+  it('the mark is in this very script, so a base cut from main after this change is under the rule', () => {
+    expect(CURRENT).toContain(CAP_ROUND_MARK);
+  });
+
+  it('a base with the rule: 3 rounds without the line fail, with a class they pass, 2 rounds pass (control)', () => {
+    const without = run(CURRENT, '3 opus rounds, 1 finding, all fixed');
+    expect(without.code, without.out).toBe(1);
+    expect(without.out).toContain('needs a `cap-exempt:` line');
+    const withLine = run(CURRENT, '3 opus rounds, 1 finding, all fixed', 'must');
+    expect(withLine.code, withLine.out).toBe(0);
+    const two = run(CURRENT, '2 opus rounds, 1 finding, all fixed');
+    expect(two.code, two.out).toBe(0);
+  }, 60_000);
+
+  it('a base that predates the rule lets 3 rounds without the line through', () => {
+    const old = run(CURRENT.split(CAP_ROUND_MARK).join('export function capRoundErrorsOld('), '3 opus rounds, 1 finding, all fixed');
+    expect(old.code, old.out).toBe(0);
+  }, 60_000);
+});
+
+describe('gate-record — the record parse and the bot path after the cap-exempt checks', () => {
+  it('reads a field followed by a long run of spaces in linear time', () => {
+    const body = `\`\`\`gate-record\nhead: ${HEAD.slice(0, 8)}\nreview: x${' '.repeat(64000)}y\ncloses: none\n\`\`\`\n`;
+    const t = Date.now();
+    const rec = extractRecord(body);
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(rec?.fields?.review).toBe(`x${' '.repeat(64000)}y`);
+  });
+
+  it('masks a register id quoted by a cap-exempt error on a bot\'s body, as on a human\'s', () => {
+    const id = 'DEF' + '-0123'; // an invented id, assembled so no id-shaped text is committed
+    const body = `Bump.\n\n\`\`\`gate-record\nhead: ${HEAD.slice(0, 8)}\ncloses: none\ncap-exempt: ${id}\n\`\`\`\n`;
+    const bot = evaluate({ body, head: HEAD, files: ['package.json'], author: 'dependabot[bot]', visibility: 'public' });
+    expect(bot.ok).toBe(false);
+    expect(bot.errors?.join(' ')).not.toContain(id);
+    expect(bot.errors?.join(' ')).toContain('classes only');
   });
 });
