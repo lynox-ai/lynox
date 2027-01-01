@@ -97,6 +97,8 @@
 	let hasMore = $state(true);
 	let error = $state('');
 	const PAGE_SIZE = 50;
+	/** How many runs the pages brought so far: the next page's offset. A linked run read on its own is not counted. */
+	let pagedCount = 0;
 
 	// Search & filters
 	let searchQuery = $state('');
@@ -218,6 +220,7 @@
 			ensureOk(runsRes);
 			const runsData = (await runsRes.json()) as { runs: RunRecord[] };
 			runs = runsData.runs;
+			pagedCount = runsData.runs.length;
 			hasMore = runsData.runs.length >= PAGE_SIZE;
 			stats = (await statsRes.json()) as typeof stats;
 			if (threadsRes.ok) {
@@ -234,11 +237,13 @@
 		if (!hasMore || loadingMore) return;
 		loadingMore = true;
 		try {
-			const offset = runs.length;
-			const res = await fetch(`${getApiBase()}/history/runs?${buildQueryParams(offset)}`);
+			const res = await fetch(`${getApiBase()}/history/runs?${buildQueryParams(pagedCount)}`);
 			ensureOk(res);
 			const data = (await res.json()) as { runs: RunRecord[] };
-			runs = [...runs, ...data.runs];
+			pagedCount += data.runs.length;
+			// A run already listed (the linked one, read on its own) is not listed twice.
+			const listed = new Set(runs.map((r) => r.id));
+			runs = [...runs, ...data.runs.filter((r) => !listed.has(r.id))];
 			hasMore = data.runs.length >= PAGE_SIZE;
 		} catch (e) {
 			error = loadFailedText(e);

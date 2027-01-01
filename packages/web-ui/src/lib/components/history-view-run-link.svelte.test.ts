@@ -41,6 +41,7 @@ let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let listed: Record<string, unknown>[];
 let known: Record<string, unknown>[];
+let pages: Map<number, Record<string, unknown>[]> | undefined;
 
 const run = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
 	id, session_id: 'th-plan', task_text: `task ${id}`, response_text: `answer of ${id}`, status: 'completed', cost_usd: 0.01,
@@ -58,7 +59,10 @@ beforeEach(() => {
 	known = [...listed, run('r-old', { session_id: 'th-old', status: 'failed', response_text: 'Rate limit reached.' })];
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
-		if (u.includes('/history/runs?')) return json({ runs: listed });
+		if (u.includes('/history/runs?')) {
+			const offset = Number(new URL(u, 'http://localhost').searchParams.get('offset') ?? '0');
+			return json({ runs: pages ? (pages.get(offset) ?? []) : listed });
+		}
 		if (u.includes('/history/stats')) return json({ total_runs: 2, total_cost_usd: 0.02, total_tokens_in: 2, total_tokens_out: 2, avg_duration_ms: 1000 });
 		if (u.includes('/threads?')) return json({ threads: [] });
 		const m = /\/history\/runs\/([^/?]+)(\/tool-calls)?$/.exec(u);
@@ -74,6 +78,7 @@ afterEach(() => {
 	component = undefined;
 	target.remove();
 	vi.unstubAllGlobals();
+	pages = undefined;
 	nav.goto.mockClear();
 });
 
@@ -129,5 +134,25 @@ describe('a link to one run in the run history', () => {
 		expect(urls()).toContain('/api/history/runs/r-gone');
 		expect(entryOf('r-gone')).toBeNull();
 		expect(target.textContent).not.toContain('The provider refused the key.');
+	});
+
+	it('keeps paging after a run read on its own: the next page starts after the pages, and the run is not listed twice', async () => {
+		const first = Array.from({ length: 50 }, (_, i) => run(`p-${i}`));
+		const second = [run('r-old', { session_id: 'th-old', status: 'failed', response_text: 'Rate limit reached.' }), run('p-50')];
+		// A page asked one run too far on starts one run late and misses p-50.
+		pages = new Map([[0, first], [50, second], [51, [run('p-51')]]]);
+		await render('&run=r-old');
+		expect(entryOf('r-old')!.textContent).toContain('Rate limit reached.');
+		const more = [...target.querySelectorAll('button')].find((b) => /Mehr laden|Load more/.test(b.textContent ?? ''));
+		expect(more, 'positive control: a full page offers more').toBeDefined();
+		more!.click();
+		await settle();
+		document.querySelector<HTMLButtonElement>('#group-th-plan button')!.click();
+		await settle();
+		expect(urls().filter((u) => u.includes('/history/runs?')).map((u) => new URL(u, 'http://localhost').searchParams.get('offset'))).toEqual(['0', '50']);
+		const ids = [...target.querySelectorAll<HTMLElement>('[id^="run-"]')].map((e) => e.id);
+		expect(ids.filter((id) => id === 'run-r-old')).toHaveLength(1);
+		expect(ids).toContain('run-p-50');
+		expect(ids).not.toContain('run-p-51');
 	});
 });
