@@ -2031,7 +2031,11 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     // ({@link holdsForAdded}) leaves a translation nothing to keep to.
     if (!holdsForAdded(source)) return translationRefused('source_not_allowed', '<select> in the source');
     const dropped = droppedTagsOf(target);
-    if (dropped.length > 0) return translationRefused('markup_dropped', dropped[0]!);
+    const tag = dropped.find((stretch) => stretch.includes('<'));
+    if (tag !== undefined) return translationRefused('markup_dropped', tag);
+    // A stretch with no `<` is no tag: a character the parser drops, such as a null character.
+    const char = dropped[0]?.trim().codePointAt(0);
+    if (char !== undefined) return translationRefused('hidden_char', `U+${char.toString(16).toUpperCase().padStart(4, '0')}`);
     // The bounded trees are the ones every check below reads: neither side is parsed again as such.
     const serialized = serialize(withoutComments(targetRead));
     // Serialising spells a character as a reference (`&nbsp;`, `&amp;`), so the bytes returned may

@@ -84,8 +84,8 @@ describe('the sentences of a translated description refused for another cause th
   };
   it('names each cause in both languages, none of them a difference in formatting', () => {
     expect(entry('bulk.invalid.translation_body_not_allowed')).toEqual([
-      'Die übersetzte Beschreibung enthält ein Element, eine Angabe oder eine Linkart, die lynox in keine Übersetzung schreibt, oder ein Skript oder ein Tag in einem Alternativ- oder Titeltext. Das gilt auch, wenn der Text in der Hauptsprache des Shops so etwas enthält. lynox schreibt diese Übersetzung nicht.',
-      "The translated description contains an element, a setting or a kind of link that lynox writes into no translation, or a script or a tag inside an alternative text or a title. This applies even where the text in the store's main language contains such a thing. lynox does not write this translation.",
+      'Die übersetzte Beschreibung enthält ein Element, eine Angabe oder eine Linkart, die lynox in keine Übersetzung schreibt, oder in einem Alternativ- oder Titeltext ein Skript oder ein Zeichen <, auf das ein Buchstabe, /, ! oder ? folgt, wie am Anfang eines Tags. Das gilt auch, wenn der Text in der Hauptsprache des Shops so etwas enthält. lynox schreibt diese Übersetzung nicht.',
+      "The translated description contains an element, a setting or a kind of link that lynox writes into no translation, or, inside an alternative text or a title, a script or a < followed by a letter, /, ! or ?, as at the start of a tag. This applies even where the text in the store's main language contains such a thing. lynox does not write this translation.",
     ]);
     expect(entry('bulk.invalid.translation_body_unreadable')).toEqual([
       'Die übersetzte Beschreibung ist zu lang oder zu tief verschachtelt, um sie zu prüfen, lässt sich nicht als HTML lesen, lässt an ihrem Ende ein Element, ein Tag oder einen Kommentar offen, oder sie wäre nach dem Speichern anders aufgebaut, als lynox sie geprüft hat. lynox schreibt diese Übersetzung nicht.',
