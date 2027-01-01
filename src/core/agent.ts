@@ -4814,9 +4814,12 @@ export class Agent implements IAgent {
     }
 
     // A store erasure that failed, named for an owner's turn only: the push sends the owner to the
-    // chat to start it again, and only the owner can. Read per request, so it is gone from the
-    // next call on once the erasure runs again; a read that fails leaves it out.
-    if (this._toolLock === null) {
+    // chat to start it again, and only the owner can. Only the top agent that holds api_setup
+    // gets it: a spawned child or a step without the tool has no user to ask it. Read per
+    // request, so it is gone from the next call on once the erasure runs again; a read that
+    // fails leaves it out.
+    if (this._toolLock === null && this.spawnDepth === 0
+      && this.tools.some((t) => t.definition.name === 'api_setup' && !this._withheld(t.definition.name))) {
       let note: string | null = null;
       try { note = failedErasureNote(this.toolContext.containmentErasure?.failedIds() ?? []); } catch { note = null; }
       if (note !== null) blocks.push({ type: 'text', text: note });

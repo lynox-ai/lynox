@@ -193,7 +193,8 @@ export const STORE_RETRY_OWNER_ONLY_TEXT = "Only the owner can start a store con
 
 /** The most store connections {@link failedErasureNote} names. */
 export const FAILED_ERASURE_NOTE_MAX = 5;
-const CONNECTION_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** The form an API connection's id takes; api_setup refuses any other. */
+export const CONNECTION_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /**
  * The line an owner's turn carries while store erasures failed and keep their mark: the push
@@ -202,7 +203,7 @@ const CONNECTION_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
  * takes can appear.
  */
 export function failedErasureNote(ids: readonly string[]): string | null {
-  const named = ids.filter((id) => CONNECTION_ID.test(id)).slice(0, FAILED_ERASURE_NOTE_MAX);
+  const named = ids.filter((id) => CONNECTION_ID_PATTERN.test(id)).slice(0, FAILED_ERASURE_NOTE_MAX);
   if (named.length === 0) return null;
   const when = 'When the user asks to start the erasure of store data again, or says it is stuck or has stopped,';
   if (named.length === 1) {
@@ -717,7 +718,7 @@ export class ContainmentErasure {
   /** The connections whose erasure ended failed and keeps its mark, oldest first, at most {@link FAILED_ERASURE_NOTE_MAX}. */
   failedIds(): string[] {
     return (this.deps.db.prepare(
-      "SELECT connection_id FROM containment_erasures WHERE released_at IS NULL AND state = 'failed' ORDER BY marked_at, id LIMIT ?",
+      "SELECT connection_id FROM containment_erasures WHERE kind = 'api' AND released_at IS NULL AND state = 'failed' ORDER BY marked_at, id LIMIT ?",
     ).all(FAILED_ERASURE_NOTE_MAX) as Array<{ connection_id: string }>).map((r) => r.connection_id);
   }
 

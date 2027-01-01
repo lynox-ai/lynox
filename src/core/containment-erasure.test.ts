@@ -983,6 +983,10 @@ describe('the line an owner\'s turn carries while a store erasure failed', () =>
     ins('f1', 'shop-a', 'failed', null, '2026-01-01');
     ins('r1', 'shop-c', 'running', null, '2026-01-01');
     ins('d1', 'shop-d', 'failed', '2026-01-03', '2026-01-01');
+    // Another kind of erasure is not one retry_erasure starts.
+    engine.getDb().prepare(
+      "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('k1', 'other', 'shop-e', 'owner_remove', 'enumerated', 2, 'failed', '2026-01-01', 'later')",
+    ).run();
     expect(e.failedIds()).toEqual(['shop-a', 'shop-b']);
   });
 });

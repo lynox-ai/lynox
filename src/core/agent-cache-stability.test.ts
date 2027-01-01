@@ -84,8 +84,9 @@ describe('prompt-cache stability', () => {
   });
 
   describe('a store erasure that failed rides in the tail of an owner\'s turn only', () => {
-    const withFailed = (ids: () => string[]): Agent & AgentInternals => {
-      const agent = makeAgent();
+    const API_SETUP = { definition: { name: 'api_setup', description: 'x', input_schema: { type: 'object' as const, properties: {} } }, handler: async () => '' };
+    const withFailed = (ids: () => string[], over: { spawnDepth?: number; tools?: unknown[]; excludeTools?: string[] } = {}): Agent & AgentInternals => {
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', systemPrompt: 'STATIC', tools: (over.tools ?? [API_SETUP]) as never, spawnDepth: over.spawnDepth, excludeTools: over.excludeTools } as never) as unknown as Agent & AgentInternals;
       (agent.toolContext as { containmentErasure?: unknown }).containmentErasure = { failedIds: ids };
       return agent;
     };
@@ -103,6 +104,12 @@ describe('prompt-cache stability', () => {
       expect(agent._buildEphemeralContextBlocks()).toHaveLength(1);
       ids = [];
       expect(agent._buildEphemeralContextBlocks()).toEqual([]);
+    });
+
+    it('is not in a spawned child, nor in an agent without api_setup or with it withheld', () => {
+      expect(withFailed(() => ['shop-demo'], { spawnDepth: 1 })._buildEphemeralContextBlocks()).toEqual([]);
+      expect(withFailed(() => ['shop-demo'], { tools: [] })._buildEphemeralContextBlocks()).toEqual([]);
+      expect(withFailed(() => ['shop-demo'], { excludeTools: ['api_setup'] })._buildEphemeralContextBlocks()).toEqual([]);
     });
 
     it('is not in a mandate\'s turn, and a read that throws leaves it out', () => {

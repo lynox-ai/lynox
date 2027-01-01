@@ -52,7 +52,7 @@ import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
 import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled, mayCancelProviderErasure } from '../../core/connection-erasure.js';
-import { containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, STORE_RETRY_OWNER_ONLY_TEXT, storeRemovalSupportText, storeUnreadableText } from '../../core/containment-erasure.js';
+import { CONNECTION_ID_PATTERN, containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, STORE_RETRY_OWNER_ONLY_TEXT, storeRemovalSupportText, storeUnreadableText } from '../../core/containment-erasure.js';
 import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
@@ -173,7 +173,7 @@ function vaultKeyNamesIn(auth: ApiAuth): Array<readonly [string, unknown]> {
   }
   return out;
 }
-const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const ID_PATTERN = CONNECTION_ID_PATTERN;
 
 /**
  * `profile` with the grant record a create or update stores: the one `stored` holds, or none,
