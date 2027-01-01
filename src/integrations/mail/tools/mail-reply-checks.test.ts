@@ -101,6 +101,26 @@ describe('the card of a reply', () => {
   });
 });
 
+describe('the bexio line of a reply\'s card', () => {
+  // Only the address and the contact names are values: the words around them are lynox's own
+  // frame, and a frame word shown as a value would read as something the mail or bexio said.
+  it.each([
+    ['en', ['Kunde AG'], 'is the address of contact'],
+    ['en', ['A', 'B'], 'is the address of contacts'],
+    ['de', ['Kunde AG'], 'steht bei Kontakt'],
+    ['de', ['A', 'B'], 'steht bei den Kontakten'],
+  ] as const)('keeps the frame words in the frame (%s, %j)', async (lang, names, frame) => {
+    provider.fetch.mockResolvedValue(original(30));
+    const prepared = await prepareReply(registry, undefined, { uid: 30, body: 'Gern.' }, lang);
+    if (!prepared.ok) throw new Error(prepared.message);
+    const card = prepared.withContacts(found(...names)).preview;
+    const values = card.segments.filter((g) => g.kind === 'value').map((g) => g.text);
+    expect(values.some((v) => v.includes(frame.split(' ').pop()!))).toBe(false);
+    expect(card.segments.filter((g) => g.kind === 'frame').map((g) => g.text).join('')).toContain(frame);
+    for (const n of names) expect(values.join('\n')).toContain(n);
+  });
+});
+
 describe('when a reply looks its recipients up', () => {
   function asking(answer = 'cancel', principal: object = { kind: 'owner' }): IAgent {
     return { principal, ownerKnown: { known: () => 'known' }, promptUser: vi.fn(async () => answer) } as unknown as IAgent;

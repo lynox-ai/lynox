@@ -1109,8 +1109,11 @@ ${body}`,
     replyLine: (to, cc, subject) => pv`send reply to ${lineAddresses(to)}${lineCopies('cc', cc)} · subject ${subject}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
     bexioContact: (address, found, names) => found === 'contact'
-      ? pv`
-**In bexio:** ${address} is the address of ${names.length > 1 ? 'contacts' : 'contact'} ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
+      ? names.length > 1
+        ? pv`
+**In bexio:** ${address} is the address of contacts ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
+        : pv`
+**In bexio:** ${address} is the address of contact ${joinPrompts(names.map((n) => pv`“${n}”`), ', ')}`
       : found === 'none'
         ? pv`
 **In bexio:** ${address} is not the address of any contact`
@@ -1160,8 +1163,11 @@ ${body}`,
     replyLine: (to, cc, subject) => pv`Antwort an ${lineAddresses(to)}${lineCopies('Cc', cc)} senden · Betreff ${subject}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
     bexioContact: (address, found, names) => found === 'contact'
-      ? pv`
-**In bexio:** ${address} steht ${names.length > 1 ? 'bei den Kontakten' : 'bei Kontakt'} ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
+      ? names.length > 1
+        ? pv`
+**In bexio:** ${address} steht bei den Kontakten ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
+        : pv`
+**In bexio:** ${address} steht bei Kontakt ${joinPrompts(names.map((n) => pv`„${n}“`), ', ')}`
       : found === 'none'
         ? pv`
 **In bexio:** ${address} steht bei keinem Kontakt`
