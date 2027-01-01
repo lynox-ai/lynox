@@ -11564,6 +11564,29 @@ describe('write approvals for the write the question showed (270)', () => {
         expect(retry).toHaveBeenCalledTimes(1);
       });
 
+      it('does not follow an asked door read back to itself by way of another address', async () => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/cart/' } }))
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wc-api/acme_return' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent } = agent270();
+        await expect(visible({ url: 'https://shop.example/wc-api/acme_return', method: 'GET' }, agent)).rejects.toThrow(PLUGIN_DOOR_REDIRECT_REFUSAL);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
+      it('refuses a read with any path-carrying forwarded header; CONTROL: host-only forwarded headers are sent', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent } = agent270();
+        for (const name of ['X-Forwarded-Uri', 'X_Forwarded_Url', 'X-Rewrite-Path', 'X-Original-Uri']) {
+          expect(await visible({ url: 'https://shop.example/', method: 'GET', headers: { [name]: '/wp-admin/admin-ajax.php?action=acme_x' } }, agent)).toContain('which can move a read onto a plugin\'s own door');
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+        await visible({ url: 'https://shop.example/', method: 'GET', headers: { 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '203.0.113.5', 'X-Forwarded-Host': 'shop.example', Forwarded: 'host=shop.example' } }, agent);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
       it('does not follow an asked door read to the same address on another host, port or scheme', async () => {
         const { agent } = agent270();
         for (const location of ['https://shop-b.example/?wc-ajax=acme_x&order=7', 'https://shop.example:8443/?wc-ajax=acme_x&order=7', 'http://shop.example/?wc-ajax=acme_x&order=7']) {

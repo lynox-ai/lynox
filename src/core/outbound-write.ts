@@ -570,20 +570,22 @@ const RETARGETING_FAMILY_LETTERS: readonly string[] = RETARGETING_FAMILIES.map(h
 const CLIENT_ADDRESS_LETTERS = headerLetters('x-forwarded-for');
 
 /**
- * The re-targeting headers a front end reads a PATH from (`X-Original-URL`, `X-Rewrite-URL` and
- * their families, `X-Forwarded-Prefix`, `X-Forwarded-Path`, the bare `X-Forwarded`): on a read
- * they can move it onto another route than the one its URL names, a plugin's door among them. A
- * header that names only a host (`Host`, `X-Forwarded-Host`, `Forwarded`) leaves the path the
- * gate read ({@link doorReadReasons}).
+ * The re-targeting headers a front end may read a PATH from: the whole `X-Original-*`,
+ * `X-Rewrite-*` and `X-Forwarded-*` families ({@link RETARGETING_FAMILIES}), each as its letters
+ * start, but for the `X-Forwarded-*` members that name only a host, a scheme, a port or the client
+ * ({@link HOST_ONLY_FORWARDED_LETTERS}). On a read they can move it onto another route than the
+ * one its URL names, a plugin's door among them. A header that names only a host (`Host`,
+ * `X-Forwarded-Host`, `Forwarded`) leaves the path the gate read ({@link doorReadReasons}).
  */
-const PATH_RETARGETING_LETTERS: readonly string[] = ['x-original', 'x-rewrite'].map(headerLetters);
-const PATH_FORWARDED_LETTERS: ReadonlySet<string> = new Set(['x-forwarded', 'x-forwarded-prefix', 'x-forwarded-path'].map(headerLetters));
+const HOST_ONLY_FORWARDED_LETTERS: ReadonlySet<string> = new Set(
+  ['host', 'proto', 'port', 'for', 'server', 'ssl', 'scheme'].map((member) => headerLetters(`x-forwarded-${member}`)),
+);
 
-/** The first header that can re-target a read onto another path ({@link PATH_RETARGETING_LETTERS}), by name. */
+/** The first header that can re-target a read onto another path, by name. */
 export function pathRetargetingHeader(headers: Readonly<Record<string, string>>): string | undefined {
   return Object.keys(headers).find((raw) => {
     const name = headerLetters(raw);
-    return PATH_FORWARDED_LETTERS.has(name) || PATH_RETARGETING_LETTERS.some((family) => name.startsWith(family));
+    return RETARGETING_FAMILY_LETTERS.some((family) => name.startsWith(family)) && !HOST_ONLY_FORWARDED_LETTERS.has(name);
   });
 }
 
