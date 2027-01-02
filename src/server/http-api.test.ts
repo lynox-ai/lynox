@@ -25780,6 +25780,56 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         expect(body.durable_knowledge.may_be_incomplete).toBe(true);
       });
 
+      it('leaves out the knowledge layer\'s whole graph while engine.db cannot be read, and says why', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_GRAPH_UNREADABLE_NOTE, STORE_ERASURE_UNREADABLE_EXPORT_NOTE } = await import('../core/store-erasure-withhold.js');
+        const entity = (id: string, name: string) => ({
+          id, canonicalName: name, entityType: 'person', aliases: [],
+          description: '', scopeType: 'global', scopeId: 'global', mentionCount: 1,
+          firstSeenAt: '', lastSeenAt: '',
+        });
+        const relation = { fromEntityId: 'e1', toEntityId: 'e2', relationType: 'works_at', description: 'at Widget Works', confidence: 1, sourceMemoryId: 'm-1', createdAt: '', sourceDeleted: false };
+        const r = await exportWith('open', (f) => {
+          // engine.db is there but does not open: the marks and the chats' subjects cannot be read.
+          f.overrides['getEngineDb'] = () => null;
+          f.overrides['getKnowledgeLayer'] = () => ({
+            listEntities: () => Promise.resolve([entity('e1', 'Alice'), entity('e2', 'Widget Works')]),
+            stats: () => Promise.resolve({ entityCount: 2, relationCount: 1, memoryCount: 0 }),
+            getEntityRelations: () => Promise.resolve([relation]),
+            getEntityRelationsForExport: (id: string) => Promise.resolve(id === 'e1' ? [relation] : []),
+          });
+        });
+        expect(r.status).toBe(200);
+        const body = r.body as { knowledge_graph: { entities: unknown[]; relationships: unknown[] }; knowledge_graph_may_be_incomplete: boolean; withheld_during_store_erasure?: { note: string } };
+        expect([body.knowledge_graph.entities, body.knowledge_graph.relationships]).toEqual([[], []]);
+        expect(body.knowledge_graph_may_be_incomplete).toBe(true);
+        expect(body.withheld_during_store_erasure?.note).toBe(`${STORE_ERASURE_UNREADABLE_EXPORT_NOTE} ${STORE_ERASURE_GRAPH_UNREADABLE_NOTE}`);
+      });
+
+      it('keeps the note to the store connections when engine.db reads, though the knowledge layer\'s graph left a subject out', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_EXPORT_NOTE } = await import('../core/store-erasure-withhold.js');
+        const entity = (id: string, name: string) => ({
+          id, canonicalName: name, entityType: 'organization', aliases: [],
+          description: '', scopeType: 'global', scopeId: 'global', mentionCount: 1,
+          firstSeenAt: '', lastSeenAt: '',
+        });
+        const r = await exportWith('open', (f) => {
+          // No table store: no copies, the broad form, with the withheld chat's subjects read.
+          f.overrides['getDataStore'] = () => null;
+          f.overrides['getKnowledgeLayer'] = () => ({
+            listEntities: () => Promise.resolve([entity('sub-shop', 'Widget Works'), entity('sub-notes', 'Plain Co')]),
+            stats: () => Promise.resolve({ entityCount: 2, relationCount: 0, memoryCount: 0 }),
+            getEntityRelations: () => Promise.resolve([]),
+            getEntityRelationsForExport: () => Promise.resolve([]),
+          });
+        });
+        expect(r.status).toBe(200);
+        const body = r.body as { knowledge_graph: { entities: Array<{ id: string }> }; withheld_during_store_erasure?: { note: string } };
+        expect(body.knowledge_graph.entities.map((e) => e.id)).toEqual(['sub-notes']);
+        expect(body.withheld_during_store_erasure?.note).toBe(STORE_ERASURE_EXPORT_NOTE);
+      });
+
       it('keeps the note to the store connections when engine.db reads, though the graph left an entity out', async () => {
         repayRateWindow();
         const { STORE_ERASURE_EXPORT_NOTE } = await import('../core/store-erasure-withhold.js');
