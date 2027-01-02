@@ -176,14 +176,18 @@ describe('every value box has its own edges for a screen reader', () => {
 	});
 
 	it('in a link, a heading or a table cell of a card drawn as markdown, a box is no named group: the element keeps the value in its name', () => {
-		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Öffnen: [' }, { kind: 'value', text: 'shop.example.ch' }, { kind: 'frame', text: '](https://shop.example.ch) und ' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '?\n\n## An ' }, { kind: 'value', text: 'anna@example.ch' }, { kind: 'frame', text: '\n\n| A |\n|---|\n| ' }, { kind: 'value', text: 'c@x.ch' }, { kind: 'frame', text: ' |' }], 'Wert');
+		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Öffnen: [' }, { kind: 'value', text: 'shop.example.ch' }, { kind: 'frame', text: '](https://shop.example.ch) und ' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '?\n\n## An ' }, { kind: 'value', text: 'anna@example.ch' }, { kind: 'frame', text: '\n\n| ' }, { kind: 'value', text: 'head@x.ch' }, { kind: 'frame', text: ' |\n|---|\n| ' }, { kind: 'value', text: 'c@x.ch' }, { kind: 'frame', text: ' |\n\nDanach ' }, { kind: 'value', text: 'd@x.ch' }, { kind: 'frame', text: '?' }], 'Wert');
 		const all = boxes(host);
-		// The link's, the heading's and the cell's boxes: no group, no name, the edges still there. The box after the link: a named group.
+		expect(host.querySelector('th bdi[data-foreign-value]'), 'positive control: a box in a header cell').not.toBeNull();
+		// The link's, the heading's, the header cell's and the cell's boxes: no group, no name, the
+		// edges still there. The box after the link and the box after the table: named groups.
 		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([
 			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 			['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
+			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
+			['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 		]);
 	});
 
@@ -191,6 +195,20 @@ describe('every value box has its own edges for a screen reader', () => {
 		app = mount(PromptParts, { target: host, props: { segs: boxedSegments([{ kind: 'frame', text: 'To „' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '“?' }]), boxName: 'Value' } });
 		flushSync();
 		expect(boxes(host).map((b) => b.name)).toEqual(['Value']);
+	});
+
+	it('an answered question names its boxes in the language it was asked in, on a German page', async () => {
+		const segs = [{ kind: 'frame', text: 'Send to **' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '**?' }];
+		app = mount(AnsweredLine, { target: host, props: { question: 'Send to **b@x.ch**?', segments: segs, state: 'allowed', markdown: true, lang: 'en' } });
+		flushSync();
+		await tick();
+		expect(boxes(host.querySelector('[data-answered-whole]')!).map((b) => b.name)).toEqual(['Value']);
+		unmount(app); app = null; host.innerHTML = '';
+		// The engine's own confirmation: its opened text drawn as the card's field (PromptParts).
+		app = mount(AnsweredLine, { target: host, props: { question: 'Send to „b@x.ch“?', segments: [{ kind: 'frame', text: 'Send to „' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '“?' }], state: 'allowed', lang: 'en' } });
+		flushSync();
+		await tick();
+		expect(boxes(host.querySelector('[data-answered-whole]')!).map((b) => b.name)).toEqual(['Value']);
 	});
 
 	it('a value that carries an edge shows it as its code point: each box holds one edge at each end, and only there', async () => {

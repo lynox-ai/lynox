@@ -350,7 +350,7 @@ export const VALUE_SLOT = '\uE000';
  * letters and white space alone, left to right for every other, whose pieces would otherwise show
  * in reverse (`MarkedValue`, the same rule).
  */
-/** Each box its own group, named with `boxName` (the caller's `t(VALUE_BOX_NAME_KEY)`: this module
+/** Each box its own group, named with `boxName` (the caller's `tIn(<the question's language>, VALUE_BOX_NAME_KEY)`: this module
  *  stays free of the Svelte i18n store), and its edges for a copy and a screen reader (`VALUE_BOX_ROLE`).
  *  `''` gives no group: inside an element named from its content (`insideNamedByContent`), a named
  *  group would put its name in the element's place, a link read as "Wert" instead of its text. */
