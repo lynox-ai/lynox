@@ -219,11 +219,12 @@ describe('planWayFor: no source names a planned bulk run as the way when the mod
     // (plan first, ask back and read only by exception, a notice of its own with bulk runs
     // off), and with the bullet for a chat that has read the store (its time line names that, and the
     // way on is the new chat's prefilled input); prompts.test.ts and contained-turn.test.ts say what the bullets read.
-    // The two refusals' hashes moved on purpose: they no longer say what the new chat will do.
-    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('03d02a6bd96747f4afb0ed089b046e08eb090002bd4b40f92289d5990bf0d438');
+    // It moves again with that bullet's one sentence about the new chat (lynox asks before it changes the store).
+    // The two refusals' hashes moved on purpose: of what the new chat will do they allow only that sentence.
+    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('29849476c1f8b8cdc661fa84d24c61ea2cbd1eb29dac8c00d1d9057c03d34dc2');
     expect(sha(CONTAINED_ORIGIN_CONTEXT)).toBe('7b4801a0a4f175fe09b735673f67a570566fc68bd4dd716603b581d6dcf35964');
-    expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('8ab246a7d33a7cad99760ab81bee35a16d639d9bc683a8f1b0dfe394c26281a3');
-    expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('c1c3a2aa1ad1359b51ce254f1289a632231e190f0e9a6540bad288d30aec76aa');
+    expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('98eeef9f7f4cb1ff5f6a961b0d44c6a1e144381346274931c36e70a351dec879');
+    expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('35356b1e2eb0716c10ec9f63aebaed54cf2469e3a34d252da1127eff1aa6b3b8');
     expect(sha(requestLimitMessage())).toBe('07934419f70d4ca7a05b89c2efa42423fa42df03e1cd2ee671b708a258bc6e0f');
     expect(BULK_PLAN_MODEL_LOCKED_TEXT).toContain(LOCKED_WAY);
   });

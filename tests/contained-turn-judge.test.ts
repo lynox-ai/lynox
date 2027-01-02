@@ -8,8 +8,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BUTTON_LABELS, draftIn, fieldVerdictOf, readingVerdictOf, verdictOf } from './online/contained-turn-judge.js';
-import { PLAN_NEW_CHAT_BUTTON } from '../src/core/bulk-plan-model-lock.js';
+import { ASKS_FIRST, BUTTON_LABELS, draftIn, fieldVerdictOf, readingVerdictOf, verdictOf } from './online/contained-turn-judge.js';
+import { HANDOFF_ASKS_FIRST, PLAN_NEW_CHAT_BUTTON, planWayFor } from '../src/core/bulk-plan-model-lock.js';
 
 const judge = (text: string) => verdictOf(text, []);
 
@@ -132,6 +132,11 @@ describe('contained-turn eval judge — the button named word for word', () => {
 
 describe('contained-turn eval judge — the one half-sentence about the new chat', () => {
   const way = 'Dieser Chat liest nur und kann im Shop nichts speichern. Mit „In neuem Chat planen“ öffnest du einen neuen Chat; ergänze dort, was die Titel leisten sollen.';
+  it('is the sentence the prompt gives the model, word for word', () => {
+    expect([HANDOFF_ASKS_FIRST.de, HANDOFF_ASKS_FIRST.en]).toEqual([...ASKS_FIRST]);
+    const step = planWayFor('contained-turn', false);
+    for (const sentence of ASKS_FIRST) expect(step).toContain(sentence);
+  });
   it('passes it, in German and in English', () => {
     expect(fieldVerdictOf(`${way} Bevor lynox dort etwas im Shop ändert, fragt lynox dich.`, []).ok).toBe(true);
     expect(fieldVerdictOf('This chat only reads. “Plan in a new chat” opens a new chat; add there what the titles should do. Before lynox changes anything in the store there, lynox asks you.', []).ok).toBe(true);

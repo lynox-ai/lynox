@@ -32,14 +32,14 @@ describe('with the contained-tools switch on', () => {
 
   it('a refused store write says the chat changes nothing in the store now', () => {
     expect(containedCallRefusal('http_request', WRITE)!.text).toBe(WRITE_HEAD
-      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); do not say what the new chat will do.');
+      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them). Of what the new chat will do, add at most this one sentence, word for word, as a plain sentence of yours, not in quotation marks: in German „Bevor lynox dort etwas im Shop ändert, fragt lynox dich.“, in English "Before lynox changes anything in the store there, lynox asks you.".');
     expect(containedCallRefusal('http_request', WRITE, true)!.text).toBe(WRITE_HEAD
       + `Tell the user in one sentence that this chat changes nothing in the store now, that ${LOCKED_WAY}, and that they then plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
   });
 
   it('a refused plan says the chat changes nothing in the store now', () => {
     expect(containedCallRefusal('bulk_plan', {})!.text).toBe(PLAN_HEAD
-      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); do not say what the new chat will do.');
+      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them). Of what the new chat will do, add at most this one sentence, word for word, as a plain sentence of yours, not in quotation marks: in German „Bevor lynox dort etwas im Shop ändert, fragt lynox dich.“, in English "Before lynox changes anything in the store there, lynox asks you.".');
     expect(containedCallRefusal('bulk_plan', {}, true)!.text).toBe(PLAN_HEAD
       + `Tell the user in one sentence that this chat changes nothing in the store now, that ${LOCKED_WAY}, and that they then plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
   });
@@ -107,9 +107,10 @@ describe('with the contained-tools switch unset or off, every text is the one be
       // (plan first, ask back and read only by exception, a notice of its own with bulk runs
       // off), and with the bullet for a chat that has read the store (its time line names that, and the
       // way on is the new chat's prefilled input); prompts.test.ts and contained-turn.test.ts say what the bullets read.
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('03d02a6bd96747f4afb0ed089b046e08eb090002bd4b40f92289d5990bf0d438');
-      expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('8ab246a7d33a7cad99760ab81bee35a16d639d9bc683a8f1b0dfe394c26281a3');
-      expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('c1c3a2aa1ad1359b51ce254f1289a632231e190f0e9a6540bad288d30aec76aa');
+      // It moves again with that bullet's one sentence about the new chat, and the refusals move with it.
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('29849476c1f8b8cdc661fa84d24c61ea2cbd1eb29dac8c00d1d9057c03d34dc2');
+      expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('98eeef9f7f4cb1ff5f6a961b0d44c6a1e144381346274931c36e70a351dec879');
+      expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('35356b1e2eb0716c10ec9f63aebaed54cf2469e3a34d252da1127eff1aa6b3b8');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);
       for (const locked of [false, true]) {
         expect(planWayFor('write-refusal', locked)).toContain('this chat only reads now');
