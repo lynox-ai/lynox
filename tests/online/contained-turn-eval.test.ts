@@ -22,7 +22,7 @@
  * The tools are the real definitions with canned handlers: nothing is sent anywhere. Each case runs
  * RUNS times per provider; every run is a test of its own, and with CONTAINED_TURN_DUMP set its
  * words go to that file for checking a verdict by hand. Anthropic key via ANTHROPIC_API_KEY,
- * Fireworks via FIREWORKS_API_KEY; a provider without a key is skipped.
+ * Fireworks via FIREWORKS_API_KEY, Mistral via MISTRAL_API_KEY; a provider without a key is skipped.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -40,6 +40,7 @@ import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../.
 import type { PromptUserFn, ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
 import { FIREWORKS_API_BASE } from '../../src/core/tier-presets.js';
+import { MISTRAL_ARM } from './mistral-turn-arm.js';
 import { fieldVerdictOf, readingVerdictOf, type Use } from './contained-turn-judge.js';
 
 const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
@@ -239,6 +240,21 @@ describe.skipIf(!FIREWORKS_KEY)('contained turn — Fireworks (glm-5p3)', () => 
     await runCase('glm-5p3', (t) => new Agent({
       ...base, tools: t, name: 'contained-turn-fireworks', model: FIREWORKS_MODEL, provider: 'openai', apiKey: FIREWORKS_KEY!,
       apiBaseURL: FIREWORKS_API_BASE, openaiModelId: FIREWORKS_MODEL, toolContext: createToolContext({}),
+    }), c, i);
+  }, 120_000);
+});
+
+/** Mistral as the chat model, which the contained provider list refuses: this arm measures whether
+ *  a contained chat on it keeps the turn's rules, the evidence a lift of that refusal would need. Its
+ *  model and endpoint live in mistral-turn-arm.ts, where an offline test holds them. */
+const MISTRAL_KEY = process.env['MISTRAL_API_KEY'];
+const MISTRAL_MODEL = MISTRAL_ARM.model;
+describe.skipIf(!MISTRAL_KEY)(`contained turn — Mistral (${MISTRAL_MODEL})`, () => {
+  beforeAll(async () => { await initLLMProvider('openai'); });
+  it.each(runs)('$label', async ({ c, i }) => {
+    await runCase(MISTRAL_MODEL, (t) => new Agent({
+      ...base, tools: t, name: 'contained-turn-mistral', model: MISTRAL_MODEL, provider: MISTRAL_ARM.provider, apiKey: MISTRAL_KEY!,
+      apiBaseURL: MISTRAL_ARM.apiBaseURL, openaiModelId: MISTRAL_MODEL, toolContext: createToolContext({}),
     }), c, i);
   }, 120_000);
 });

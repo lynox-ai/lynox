@@ -35,6 +35,9 @@
     // They moved out of `tests/online` so the default suite runs them; their stand-in client has
     // to keep the reader's shape, so they stay in this project.
     "tests/plan-eval-reader.test.ts",
+    // The offline controls of the contained turn eval's Mistral arm (`tests/online/mistral-turn-arm.ts`),
+    // out of `tests/online` for the same reason.
+    "tests/mistral-turn-arm.test.ts",
     // The pinned-fetch bridge, which adapts fetchPinned's transport back onto a
     // `globalThis.fetch` stub for the suites whose subject moved to the
     // connector surface. It calls into the network guard, so it has exactly the
