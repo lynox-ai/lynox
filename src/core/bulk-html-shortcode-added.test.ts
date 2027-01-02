@@ -295,6 +295,15 @@ describe('a value the before-image holds where WordPress does not run it', () =>
       .toMatchObject({ ok: true });
   });
 
+  it('checks an escaped pair the value keeps while changing other text: a value has no inert place (too strict, never through)', () => {
+    // `[y /]` right before the closing tag leaves no text before it: only the pair's place could hold the address.
+    const held = '<p>[[x]https://evil.example/a[y /][/x]]</p>';
+    expect(check(`<p>Hallo</p>${held}`, `<p>Neu</p>${held}`, true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>Hallo</p><p>[[x]https://shop.example.com/a[/x]]</p>', '<p>Neu</p><p>[[x]https://shop.example.com/a[/x]]</p>', true))
+      .toMatchObject({ ok: true });
+  });
+
   it('holds a pair\'s text apart from the attributes of its tag only where the shop runs no shortcodes', () => {
     const was = '<p>[x link="0"]partner.example/x[/x]</p>';
     const now = '<p>[x link="1"]partner.example/x[/x]</p>';
