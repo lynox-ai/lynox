@@ -11513,6 +11513,7 @@ describe('write approvals for the write the question showed (270)', () => {
         vi.stubGlobal('fetch', fetchMock);
         const { agent, prompt } = agent270({ answer: 'deny' });
         await visible({ url: 'https://shop.example/?rest.route=/stripe/v1/return/7', method: 'GET' }, agent);
+        expect(prompt).toHaveBeenCalledTimes(1);
         expect(question(prompt, 0)).toContain(` Reason: ${ROUTE_SAYS}.`);
         expect(fetchMock).not.toHaveBeenCalled();
       });
