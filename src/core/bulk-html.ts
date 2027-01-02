@@ -1134,8 +1134,9 @@ function hostAsWritten(value: string): string | undefined {
  *  in double, single or no quotes, or a positional one. */
 const SHORTCODE_ATTRIBUTE = /([\w-]+)\s*=\s*"([^"]*)"(?:\s|$)|([\w-]+)\s*=\s*'([^']*)'(?:\s|$)|([\w-]+)\s*=\s*([^\s'"]+)(?:\s|$)|"([^"]*)"(?:\s|$)|'([^']*)'(?:\s|$)|(\S+)(?:\s|$)/g;
 
-/** A pair's enclosed text is read down to this depth of nested pairs; deeper, only the text right
- *  before a closing tag is read. Each level reads the text once more, so the cost stays linear. */
+/** A pair's enclosed text is read down to this depth of nested pairs. Deeper, a before-image is read
+ *  only for the text right before a closing tag, and a value that still holds a pair is refused.
+ *  Each level reads the text once more, so the cost stays linear. */
 const ENCLOSED_DEPTH = 8;
 
 /** The text right before a closing tag, after the tag before it: what a pair such as
