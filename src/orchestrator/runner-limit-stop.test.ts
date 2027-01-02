@@ -305,7 +305,7 @@ describe('a nested workflow that meets the limit inside its step', () => {
 
   it('a nested step that did work counts although the owner stopped the run before its end was read', async () => {
     // As above, and the owner stops the run while the nested step that took the room still runs:
-    // the outer run reads the stop before anything else of that step, and its work still counts.
+    // the outer run reads the stop before that step's limit branch, and its work still counts.
     configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 1.5 });
     const owner = new AbortController();
     mockSpawnInline.mockReset();
