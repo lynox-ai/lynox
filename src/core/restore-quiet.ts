@@ -39,7 +39,10 @@ export const RESTORE_QUIET_ROUTES: ReadonlySet<string> = new Set([
 /** The health check a quiet engine still answers, to anyone: the container probe needs it. */
 export const RESTORE_QUIET_HEALTH: ReadonlySet<string> = new Set(['GET /health', 'GET /api/health']);
 
-/** The one answer to every request a quiet engine refuses: the same body, whoever asks. */
+/**
+ * The JSON answer to every request a quiet engine refuses, the same body whoever asks. Only a GET
+ * that asks for HTML gets the page of `server/restore-quiet-page.ts` instead, with the same 503.
+ */
 export const RESTORE_QUIET_TEXT = 'This instance is being restored and is not available yet.';
 export const RESTORE_QUIET_CODE = 'restore_quiet';
 

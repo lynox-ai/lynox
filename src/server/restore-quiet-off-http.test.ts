@@ -91,6 +91,10 @@ describe('the same engine without the quiet variable: the positive control (real
     expect(await res.json()).toEqual({ quiet: false });
     expect((await call('GET', '/api/config', { authorization: `Bearer ${SECRET}` })).status).toBe(200);
     expect((await call('GET', '/api/config', { cookie: cookie() })).status).toBe(200);
+    // A browser gets no restore page from an engine that is not quiet.
+    const browser = await call('GET', '/login', { accept: 'text/html,*/*;q=0.8', 'accept-language': 'de' });
+    expect(browser.status).not.toBe(503);
+    expect(await browser.text()).not.toContain('wiederhergestellt');
   });
 
   it('refuses the control plane\'s erasure routes before it reads anything', async () => {
