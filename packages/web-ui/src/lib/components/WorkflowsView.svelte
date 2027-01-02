@@ -3,7 +3,7 @@
 	import { page } from '$app/stores';
 	import { tick, untrack } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
-	import { formatCostIn, formatCountIn, formatDuration } from '../format.js';
+	import { formatCostIn, formatCountIn, formatDurationIn } from '../format.js';
 	import { t, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { tierName } from '../utils/tier-words.js';
@@ -29,6 +29,9 @@
 	}
 	function formatCost(usd: number | null | undefined): string {
 		return formatCostIn(usd, pageLang());
+	}
+	function formatDuration(ms: number | null | undefined): string {
+		return formatDurationIn(ms, pageLang());
 	}
 
 	interface PipelineRun {
@@ -138,7 +141,16 @@
 		limit_stopped: 'bg-warning/10 text-warning',
 	};
 	// The statuses shown in words; any other is shown as the engine names it.
-	const statusWord: Record<string, 'tasks.run_limit_stopped'> = { limit_stopped: 'tasks.run_limit_stopped' };
+	// A run's or step's status in words; one the view does not know stays as the engine wrote it.
+	const statusWord: Record<string, string> = {
+		completed: 'workflow.status.completed',
+		failed: 'workflow.status.failed',
+		running: 'workflow.status.running',
+		interrupted: 'workflow.status.interrupted',
+		planned: 'workflow.status.planned',
+		pending: 'workflow.status.pending',
+		limit_stopped: 'tasks.run_limit_stopped',
+	};
 	const LIMIT_STOPPED = 'limit_stopped';
 	// The steps of a run a limit stopped that finished, for the result's heading ("up to step n"),
 	// counted as the engine counts them: each top-level step of the workflow once, however many rows
@@ -232,7 +244,7 @@
 							<p class="text-sm font-medium truncate">{run.manifest_name}</p>
 							<div class="flex flex-wrap gap-3 mt-1 text-xs text-text-subtle">
 								<span data-run-steps>{run.step_count === 1 ? t('workflow.steps_n_one') : t('workflow.steps_n').replace('{n}', formatCountIn(run.step_count, pageLang()))}</span>
-								<span>{formatDuration(run.total_duration_ms)}</span>
+								<span data-run-duration>{formatDuration(run.total_duration_ms)}</span>
 								<span data-run-cost>{formatCost(run.total_cost_usd)}</span>
 								<span>{wfTimeAgo(run.started_at)}</span>
 								{#if runContainedState(run)}

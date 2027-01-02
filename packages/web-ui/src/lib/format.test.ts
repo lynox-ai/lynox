@@ -4,6 +4,10 @@ import {
 	formatCost,
 	formatCostCents,
 	formatDuration,
+	formatCostIn,
+	formatCountIn,
+	formatSecondsIn,
+	formatDurationIn,
 	getModelPricing,
 	shortModel,
 } from './format.js';
@@ -153,5 +157,39 @@ describe('getModelPricing with a model id that names a prototype member', () => 
 	});
 	it('a known model still resolves (positive control)', () => {
 		expect(getModelPricing('claude-opus-4-6').input).toBe(5);
+	});
+});
+
+describe('numbers in the page\'s language', () => {
+	const NB = '\u00a0';
+	it('a cost: "-" where there is none, else the footer\'s form', () => {
+		for (const none of [null, undefined, 0]) { expect(formatCostIn(none, 'de')).toBe('-'); expect(formatCostIn(none, 'en')).toBe('-'); }
+		expect(formatCostIn(0.0042, 'de')).toBe(`0,0042${NB}$`);
+		expect(formatCostIn(1.5, 'de')).toBe(`1,50${NB}$`);
+		expect(formatCostIn(0.0042, 'en')).toBe('$0.0042');
+		expect(formatCostIn(1.5, 'en')).toBe('$1.50');
+	});
+
+	it('a count with the language\'s digit groups', () => {
+		expect(formatCountIn(57_701, 'de')).toBe('57.701');
+		expect(formatCountIn(57_701, 'en')).toBe('57,701');
+		expect(formatCountIn(999, 'de')).toBe('999');
+	});
+
+	it('seconds with one place', () => {
+		expect(formatSecondsIn(2_400, 'de')).toBe('2,4');
+		expect(formatSecondsIn(2_400, 'en')).toBe('2.4');
+		expect(formatSecondsIn(0, 'de')).toBe('0,0');
+	});
+
+	it('a duration in ms, s or min, "-" where there is none', () => {
+		for (const none of [null, undefined, 0]) expect(formatDurationIn(none, 'de')).toBe('-');
+		expect(formatDurationIn(740, 'de')).toBe('740 ms');
+		expect(formatDurationIn(999.6, 'en')).toBe('1,000 ms');
+		expect(formatDurationIn(15_300, 'de')).toBe('15,3 s');
+		expect(formatDurationIn(15_300, 'en')).toBe('15.3 s');
+		expect(formatDurationIn(59_999, 'de')).toBe('60,0 s');
+		expect(formatDurationIn(60_000, 'de')).toBe('1,0 min');
+		expect(formatDurationIn(61_000, 'en')).toBe('1.0 min');
 	});
 });

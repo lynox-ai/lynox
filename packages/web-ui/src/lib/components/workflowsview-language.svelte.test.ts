@@ -27,7 +27,7 @@ import { setLocale, getLocale } from '../i18n.svelte.js';
 
 const NB = '\u00a0';
 const ONE = { id: 'r-one', manifest_name: 'Report', status: 'completed', total_duration_ms: 1000, total_cost_usd: 0.0035, step_count: 1, error: null, started_at: '2027-01-01 10:00:00' };
-const MANY = { ...ONE, id: 'r-many', manifest_name: 'Sync', total_cost_usd: 1.5, step_count: 12 };
+const MANY = { ...ONE, id: 'r-many', manifest_name: 'Sync', status: 'failed', total_duration_ms: 61_000, total_cost_usd: 1.5, step_count: 12 };
 const STEP = { step_id: 'read', status: 'completed', duration_ms: 500, cost_usd: 0.01, tokens_in: 12_345, tokens_out: 6_789, result: null, error: null };
 
 let target: HTMLElement;
@@ -78,6 +78,14 @@ describe('a workflow run in German', () => {
 		expect(text('[data-run-cost]', runRow('r-many'))).toBe(`1,50${NB}$`);
 	});
 
+	it('says each run\'s status and duration in German', async () => {
+		await render('de');
+		expect(text('[data-run-status]', runRow('r-one'))).toBe('Abgeschlossen');
+		expect(text('[data-run-status]', runRow('r-many'))).toBe('Fehlgeschlagen');
+		expect(text('[data-run-duration]', runRow('r-one'))).toBe('1,0 s');
+		expect(text('[data-run-duration]', runRow('r-many'))).toBe('1,0 min');
+	});
+
 	it('names and counts the tokens in German', async () => {
 		await render('de');
 		expect(text('[data-run-cost-total]')).toBe(`1,50${NB}$`);
@@ -94,6 +102,14 @@ describe('a workflow run in English', () => {
 		expect(text('[data-run-steps]', runRow('r-many'))).toBe('12 steps');
 		expect(text('[data-run-cost]', runRow('r-one'))).toBe('$0.0035');
 		expect(text('[data-run-cost]', runRow('r-many'))).toBe('$1.50');
+	});
+
+	it('says each run\'s status and duration in English', async () => {
+		await render('en');
+		expect(text('[data-run-status]', runRow('r-one'))).toBe('Completed');
+		expect(text('[data-run-status]', runRow('r-many'))).toBe('Failed');
+		expect(text('[data-run-duration]', runRow('r-one'))).toBe('1.0 s');
+		expect(text('[data-run-duration]', runRow('r-many'))).toBe('1.0 min');
 	});
 
 	it('names and counts the tokens in English', async () => {

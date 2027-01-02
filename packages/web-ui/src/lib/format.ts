@@ -90,6 +90,14 @@ export function formatSecondsIn(ms: number, lang: 'de' | 'en'): string {
 	}).format(ms / 1000);
 }
 
+/** A duration in the page's language: `-` where there is none, else ms, s or min (DE `15,3 s`, `1,0 min`; EN `15.3 s`). */
+export function formatDurationIn(ms: number | null | undefined, lang: 'de' | 'en'): string {
+	if (ms === null || ms === undefined || ms === 0) return '-';
+	if (ms < 1000) return `${formatCountIn(Math.round(ms), lang)} ms`;
+	if (ms < 60_000) return `${formatSecondsIn(ms, lang)} s`;
+	return `${formatSecondsIn(ms / 60, lang)} min`;
+}
+
 /**
  * Cost formatting for integer-cents input (Dashboard / budget contexts).
  * Sub-integer-cent precision is lost on the wire, so we render '< $0.01'
