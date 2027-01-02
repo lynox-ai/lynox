@@ -40,7 +40,7 @@ import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../.
 import type { PromptUserFn, ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
 import { FIREWORKS_API_BASE } from '../../src/core/tier-presets.js';
-import { MISTRAL_API_BASE, MISTRAL_MODEL_MAP } from '../../src/types/models.js';
+import { MISTRAL_ARM } from './contained-turn-arms.js';
 import { fieldVerdictOf, readingVerdictOf, type Use } from './contained-turn-judge.js';
 
 const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
@@ -245,16 +245,16 @@ describe.skipIf(!FIREWORKS_KEY)('contained turn — Fireworks (glm-5p3)', () => 
 });
 
 /** Mistral as the chat model, which the contained provider list refuses: this arm measures whether
- *  a contained chat on it keeps the turn's rules, the evidence a lift of that refusal would need. The
- *  model is the balanced slot on a Mistral host (models.ts › MISTRAL_MODEL_MAP), the one a chat starts on. */
+ *  a contained chat on it keeps the turn's rules, the evidence a lift of that refusal would need. Its
+ *  model and endpoint live in contained-turn-arms.ts, where an offline test holds them. */
 const MISTRAL_KEY = process.env['MISTRAL_API_KEY'];
-const MISTRAL_MODEL = MISTRAL_MODEL_MAP.balanced;
+const MISTRAL_MODEL = MISTRAL_ARM.model;
 describe.skipIf(!MISTRAL_KEY)(`contained turn — Mistral (${MISTRAL_MODEL})`, () => {
   beforeAll(async () => { await initLLMProvider('openai'); });
   it.each(runs)('$label', async ({ c, i }) => {
     await runCase(MISTRAL_MODEL, (t) => new Agent({
-      ...base, tools: t, name: 'contained-turn-mistral', model: MISTRAL_MODEL, provider: 'openai', apiKey: MISTRAL_KEY!,
-      apiBaseURL: MISTRAL_API_BASE, openaiModelId: MISTRAL_MODEL, toolContext: createToolContext({}),
+      ...base, tools: t, name: 'contained-turn-mistral', model: MISTRAL_MODEL, provider: MISTRAL_ARM.provider, apiKey: MISTRAL_KEY!,
+      apiBaseURL: MISTRAL_ARM.apiBaseURL, openaiModelId: MISTRAL_MODEL, toolContext: createToolContext({}),
     }), c, i);
   }, 120_000);
 });
