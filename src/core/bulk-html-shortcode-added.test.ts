@@ -343,6 +343,16 @@ describe('a value the before-image holds where WordPress does not run it', () =>
     expect(check('<p>x</p>', value(2), false)).toMatchObject({ ok: true });
   });
 
+  it('reads no pair across another that closes at the same closing tag or by a start the name goes on after', () => {
+    // `[a]` inside `[a]` closes at the outer pair's `[/a]`, which WordPress reads once; `[ab]` is no `[a]`.
+    const same = '[a][a]evil.example/x[/a][/a]';
+    expect(check(`<p>Hallo</p><p>${same}</p>`, `<p>Neu</p><p>${same}</p>`, true)).toMatchObject({ ok: true });
+    const opener = (tag: string) => `[x]${tag}evil.example/x[y /][/ab][/x][/a]`;
+    expect(check(`<p>Hallo</p><p>${opener('[ab]')}</p>`, `<p>Neu</p><p>${opener('[ab]')}</p>`, true)).toMatchObject({ ok: true });
+    expect(check(`<p>Hallo</p><p>${opener('[a]')}</p>`, `<p>Neu</p><p>${opener('[a]')}</p>`, true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+  });
+
   it('refuses a value that nests a shortcode below the deepest level read', () => {
     // Where the wrappers are not registered, WordPress runs `[embed]` at the top; below eight levels it is not read.
     const nested = (levels: number, address: string) => {
