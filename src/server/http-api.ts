@@ -221,6 +221,7 @@ import { stampedArtifactsDir } from '../core/stamped-paths.js';
 import { findHiddenChar } from '../core/hidden-text.js';
 import { ToolSilenceClock } from '../core/tool-silence.js';
 import { restoreQuiet, RESTORE_QUIET_HEALTH, RESTORE_QUIET_ROUTES, RESTORE_QUIET_TEXT, RESTORE_QUIET_CODE } from '../core/restore-quiet.js';
+import { wantsRestoreQuietPage, sendRestoreQuietPage } from './restore-quiet-page.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -5680,6 +5681,8 @@ export class LynoxHTTPApi {
     // else, the web UI, webhooks, the OAuth callbacks and every session included, gets one fixed
     // answer here, before any of them runs and before the limiter, whoever asks.
     if (restoreQuiet() && !RESTORE_QUIET_HEALTH.has(`${method} ${pathname}`) && !this._quietReachable(req, method, pathname, secret)) {
+      // A browser opening the instance gets a sentence in its language instead of the JSON.
+      if (wantsRestoreQuietPage(method, singleHeader(req.headers['accept']))) { sendRestoreQuietPage(req, res); return; }
       errorResponse(res, 503, RESTORE_QUIET_TEXT, RESTORE_QUIET_CODE);
       return;
     }

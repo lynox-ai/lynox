@@ -100,6 +100,36 @@ describe('an engine held quiet after a restore (real engine)', () => {
     expect((await call('GET', '/health')).status).toBe(200);
   });
 
+  it('shows a browser opening the instance a sentence in its language, still 503, and keeps the JSON for every other request', async () => {
+    const browser = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8';
+    const page = async (res: Response, lang: 'de' | 'en', sentence: string): Promise<void> => {
+      expect(res.status).toBe(503);
+      expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('content-security-policy')).toMatch(/^default-src 'none'; style-src 'sha256-/);
+      expect(res.headers.getSetCookie()).toEqual([]);
+      const html = await res.text();
+      expect(html).toContain(`<html lang="${lang}">`);
+      expect(html).toContain(`<p>${sentence}</p>`);
+      expect(html).not.toContain('restore_quiet');
+    };
+    const de = 'Diese Instanz wird gerade wiederhergestellt und ist noch nicht erreichbar. Lade die Seite später neu.';
+    const en = 'This instance is being restored and is not available yet. Reload the page later.';
+    await page(await call('GET', '/', { accept: browser, 'accept-language': 'de-CH,de;q=0.9,en;q=0.8' }), 'de', de);
+    await page(await call('GET', '/login', { accept: browser, 'accept-language': 'en-US,en;q=0.9' }), 'en', en);
+    await page(await call('GET', '/', { accept: browser }), 'en', en);
+    await page(await call('GET', '/api/config', { accept: 'text/html', 'accept-language': 'de', cookie: cookie() }), 'de', de);
+    // Not a page request: data, a wildcard, no Accept, HTML refused by weight, or not a GET.
+    await expectQuiet(await call('GET', '/', { accept: 'application/json', 'accept-language': 'de' }));
+    await expectQuiet(await call('GET', '/', { accept: '*/*', 'accept-language': 'de' }));
+    await expectQuiet(await call('GET', '/', { 'accept-language': 'de' }));
+    await expectQuiet(await call('GET', '/', { accept: 'text/html;q=0, application/json', 'accept-language': 'de' }));
+    await expectQuiet(await call('POST', '/api/sessions', { accept: browser, 'accept-language': 'de', cookie: cookie() }, '{}'));
+    // The health check and the control plane's quiet list are not touched by it.
+    expect((await call('GET', '/api/health', { accept: browser })).status).toBe(200);
+    expect(await (await call('GET', '/api/admin/restore-quiet', { ...cp, accept: browser })).json()).toEqual({ quiet: true });
+  });
+
   it('refuses every route, and the paths answered before auth, to the customer: a session, the user bearer, or nobody', async () => {
     const routes = api.routeStancesForTesting();
     expect(routes.length).toBeGreaterThan(100);
