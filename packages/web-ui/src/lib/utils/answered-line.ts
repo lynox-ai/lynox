@@ -32,16 +32,16 @@ export function answeredLine(question: string, segments: readonly BarSegment[] |
 	if (all.length === 0) return clean([{ kind: 'frame', text: question }]);
 	const kept = keptSentences(all);
 	if (line !== undefined && ownLineFits(line, all)) {
-		const own = boxedSegments(line.map((s) => ({ kind: s.kind, text: s.text })));
+		const own = boxedSegments(line.map((s) => ({ kind: s.kind, text: s.text })), true);
 		return kept.length === 0 ? own : [...own, KEPT_SEPARATOR, ...kept];
 	}
 	if (kept.length === 0) {
-		const short = upToQuestionMark(firstLineRead(all)).line;
+		const short = upToQuestionMark(firstLineRead(all, true)).line;
 		return clean(short.length > 0 && namesAll(short, all) ? withoutOffer(short) : wholeAsWords(all));
 	}
 	const rest = all.filter((s) => s.shortLine !== true);
 	const keptValues = all.filter((s) => s.shortLine === true && s.kind === 'value').map((s) => s.text);
-	const short = upToQuestionMark(firstLineRead(rest)).line;
+	const short = upToQuestionMark(firstLineRead(rest, true)).line;
 	return short.length > 0 && namesAll(short, rest, keptValues)
 		? [...clean(withoutOffer(short)), KEPT_SEPARATOR, ...kept]
 		: [...kept, KEPT_SEPARATOR, ...clean(wholeAsWords(rest))];
@@ -76,14 +76,14 @@ function keptSentences(all: readonly BarSegment[]): BoxedSegment[] {
 	});
 	// For a run of values only: boxed in the whole question, so a value quoted by the frames around
 	// its run is seen as quoted. A run with words is read on its own (`promptBarSegments`).
-	const boxed = boxedSegments(all.map((s) => ({ kind: s.kind, text: s.text })));
+	const boxed = boxedSegments(all.map((s) => ({ kind: s.kind, text: s.text })), true);
 	const out: BoxedSegment[] = [];
 	for (const r of runs) {
 		const segs = r.map((i) => all[i]!);
 		// A run of values only keeps its boxes: read as words, a lone value would turn into prose. The
 		// space between two of its values stays one space, so the boxes do not touch.
 		const words = segs.some((s) => s.kind === 'frame' && s.text.trim() !== '')
-			? promptBarSegments(segs.map((s) => ({ kind: s.kind, text: s.text })))
+			? promptBarSegments(segs.map((s) => ({ kind: s.kind, text: s.text })), true)
 			: valuesOnly(r, all, boxed);
 		const read = clean(words.map((s, i) => (i === 0 && s.kind === 'frame' ? { ...s, text: s.text.trimStart() } : s)));
 		if (read.length === 0) continue;
@@ -114,7 +114,7 @@ function withoutOffer(line: BoxedSegment[]): BoxedSegment[] {
 
 /** The whole question without the marks of its markdown; a question that is one value keeps its box. */
 function wholeAsWords(all: readonly BarSegment[]): BoxedSegment[] {
-	return all.length === 1 && all[0]?.kind === 'value' ? boxedSegments(all) : wholeQuestionAsWords(all);
+	return all.length === 1 && all[0]?.kind === 'value' ? boxedSegments(all, true) : wholeQuestionAsWords(all, true);
 }
 
 function valueCount(line: readonly { kind: 'frame' | 'value' }[]): number {
@@ -132,11 +132,12 @@ export function askedSentence(segments: readonly BarSegment[] | undefined): Boxe
 	return asked && namesAll(line, segments ?? []) ? line : undefined;
 }
 
-/** The first line, read as words: a cut through `**Send email?**` would leave its marks behind. */
-function firstLineRead(all: readonly BarSegment[]): BoxedSegment[] {
+/** The first line, read as words: a cut through `**Send email?**` would leave its marks behind.
+ *  `markOpenPrinted`: for the folded line, as `boxedSegments`; the open card's bar keeps the card's form. */
+function firstLineRead(all: readonly BarSegment[], markOpenPrinted = false): BoxedSegment[] {
 	const first = firstLine(all);
 	// A line that is one value holds no word of lynox's, and would be read as if it did.
-	return first.some((s) => s.kind === 'frame') ? promptBarSegments(first) : [];
+	return first.some((s) => s.kind === 'frame') ? promptBarSegments(first, markOpenPrinted) : [];
 }
 
 /** Whether the line, which holds the question's first values, leaves none of the others unsaid. A

@@ -483,7 +483,7 @@ describe('ChatView wiring', () => {
 		// Both branches are asserted, because the fallback is the one that stays
 		// reachable forever (an older engine sends no segments) and the segment
 		// branch is the one that carries the boundary.
-		expect(source).toMatch(/pendingPermission\.segments[\s\S]{0,120}renderPromptSegments\(\s*pendingPermission\.segments\s*(,\s*\{[^}]*\}\s*)?\)/);
+		expect(source).toMatch(/pendingPermission\.segments[\s\S]{0,120}renderPromptSegments\(\s*pendingPermission\.segments\s*,\s*t\(VALUE_BOX_NAME_KEY\)\s*\)/);
 		expect(source).toMatch(/renderPromptMarkdown\(\s*pendingPermission\.question\s*\)/);
 		expect(source).toMatch(/import\s*\{[^}]*renderPromptSegments[^}]*\}\s*from\s*'\.\.\/utils\/prompt-markdown\.js'/);
 	});
@@ -577,19 +577,19 @@ describe('ChatView wiring', () => {
 		expect(svelteNodes(snippets[2]!['body']).filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
 		expect(svelteNodes(snippets[2]!['body']).filter((n) => n.type === 'RenderTag').map((n) => code(partsSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}']);
 		expect(inParts.filter((n) => n.type === 'VariableDeclarator').map((n) => code(partsSource, n))).toEqual(['{segs}:Props=$props()']);
-		expect(inParts.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort()).toEqual(['../utils/value-box.js', '../utils/value-breaks.js']);
+		expect(inParts.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort()).toEqual(['../i18n.svelte.js', '../utils/value-box.js', '../utils/value-breaks.js']);
 		expect(inParts.filter((n) => n.type === 'MemberExpression' && n['computed'])).toEqual([]);
 		expect(inParts.filter((n) => n.type === 'AssignmentExpression')).toEqual([]);
-		// Its script whole: no module script, and in the instance the two imports, the props' type and
+		// Its script whole: no module script, and in the instance the three imports, the props' type and
 		// the props, nothing else; the one call in it is `$props()`. Nowhere in the file, template
 		// included, is a method called by name, so no DOM call can slip in under a known one.
 		expect(parts.module ?? null).toBeNull();
-		expect((parts.instance!.content as unknown as { body: SvelteNode[] }).body.map((n) => n.type)).toEqual(['ImportDeclaration', 'ImportDeclaration', 'TSInterfaceDeclaration', 'VariableDeclaration']);
+		expect((parts.instance!.content as unknown as { body: SvelteNode[] }).body.map((n) => n.type)).toEqual(['ImportDeclaration', 'ImportDeclaration', 'ImportDeclaration', 'TSInterfaceDeclaration', 'VariableDeclaration']);
 		expect(svelteNodes(parts.instance).filter((n) => n.type === 'CallExpression').map((n) => code(partsSource, n))).toEqual(['$props()']);
 		expect(inParts.filter((n) => n.type === 'CallExpression' && (n['callee'] as SvelteNode).type === 'MemberExpression').map((n) => code(partsSource, n))).toEqual([]);
 		expect(parts.css).toBeNull();
 		// Its markup as a whole, classes included: every line and the head shown as text, none
-		// clipped or left out, none hidden but a pair of the frame's marks a value's box holds and a
+		// clipped or left out, none hidden but the box's two edges, a pair of the frame's marks it holds and a
 		// quoted value's escapes, both for a screen reader and a copy (`VALUE_MARK_CLASS`), no further
 		// element or attribute, no stylesheet of its own. White space takes room and wraps
 		// (`break-spaces`): a run of it cannot hang unseen at a line's end and push the rest of a
@@ -603,7 +603,7 @@ describe('ChatView wiring', () => {
 		const markupOf = (src: string, ast: { fragment: { nodes: unknown[] } }): string => (ast.fragment.nodes as unknown as SvelteNode[])
 			.filter((n) => n.type !== 'Comment' && !(n.type === 'Text' && !String(n['data']).trim()))
 			.map((n) => code(src, n)).join('');
-		expect(markupOf(partsSource, parts)).toBe("{#snippetbox(seg:BoxedSegment)}<bdidata-prompt-valuedata-foreign-valuedir={valueDirection(seg.text)}class={VALUE_BOX_CLASS}>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippetcode(seg:BoxedSegment)}<bdidata-prompt-valuedata-prompt-codedir='ltr'>{seg.text}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.block===true}{@rendercode(b.seg)}{b.tail}{:elseifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}{#eachboxedTails(segs)asb,i(i)}{@renderpart(b)}{/each}");
+		expect(markupOf(partsSource, parts)).toBe("{#snippetbox(seg:BoxedSegment)}<bdirole={VALUE_BOX_ROLE}aria-label={t(VALUE_BOX_NAME_KEY)}data-prompt-valuedata-foreign-valuedir={valueDirection(seg.text)}class={VALUE_BOX_CLASS}><spanclass={VALUE_MARK_CLASS}>{VALUE_EDGE_OPEN}</span>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}<spanclass={VALUE_MARK_CLASS}>{VALUE_EDGE_CLOSE}</span></bdi>{/snippet}{#snippetcode(seg:BoxedSegment)}<bdidata-prompt-valuedata-prompt-codedir='ltr'>{seg.text}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.block===true}{@rendercode(b.seg)}{b.tail}{:elseifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}{#eachboxedTails(segs)asb,i(i)}{@renderpart(b)}{/each}");
 		expect(markupOf(fieldSource, field)).toBe("<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'><PromptPartssegs={head}/></div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-linedata-prompt-block-line={block.at(i)===true?'':undefined}class={block.at(i)===true?BLOCK_LINE_CLASS:'block'}>{#ifline.length===0}<br/>{:else}<PromptPartssegs={line}/>{#ifi<lines.length-1}{LINE_END}{/if}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
 		expect(field.css).toBeNull();
 		// The engine's code block: its lines on one ground with a bar, in a fixed-width font, nothing of

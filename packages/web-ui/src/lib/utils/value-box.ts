@@ -14,13 +14,21 @@ const PRIVATE_USE = /\p{Co}/u;
 const DIRECTION_MARK = /[\u200E\u200F\u061C]/u;
 const DRAWS_NOTHING = /[\s\p{Co}]/u;
 const MARK_OPEN = '\u27E8';
+/**
+ * The two characters that open and close every value's box for a screen reader and in a copy
+ * (`VALUE_EDGE_OPEN`, `VALUE_EDGE_CLOSE`). A value that carries one shows it as its code point, so
+ * value text can never produce an edge of its own box or of another.
+ */
+const EDGE = /[\u27E6\u27E7]/u;
 
 /**
  * A value's text as every place that shows a question shows it, through the one printer of
  * `hidden-chars.ts` (`⟨U+XXXX⟩`), applied once:
- * - a private-use character stands as its code point. A `⟨` in a boxed value stays as it is: the
- *   engine's mail confirmation prints its own marks into the values it sends (the same printer),
- *   and marking their opener again would change the engine's text;
+ * - a private-use character stands as its code point, and so does an edge of a box (`⟦`, `⟧`). A `⟨`
+ *   in a boxed value stays as it is: the engine's mail confirmation prints its own marks into the
+ *   values it sends (the same printer), and marking their opener again would change the engine's
+ *   text. `markOpenPrinted` marks it too, for a line that folds an answered question (`answeredLine`):
+ *   there lynox shows a value's ↵ as its code point itself, and typed text must not spell that form;
  * - `prose` (a value that is the whole question, the model's own words): every character that
  *   draws nothing stands as its code point too, as `visibleText` marks it, and a direction mark
  *   wherever it stands;
@@ -28,11 +36,11 @@ const MARK_OPEN = '\u27E8';
  *   nothing) stands as the code point of each of its characters, so its box is never empty or
  *   empty-looking: it says what the value is.
  */
-export function promptValueShown(text: string, prose = false): string {
+export function promptValueShown(text: string, prose = false, markOpenPrinted = false): string {
 	const chars = Array.from(text);
 	const hidden = new Set(hiddenCharIndexes(text, { inPlace: prose }));
 	if (!chars.some((c, i) => !hidden.has(i) && !DRAWS_NOTHING.test(c))) return chars.map((c) => printCodePoint(c, true)).join('');
-	return chars.map((c, i) => (!prose && c === MARK_OPEN ? c : printCodePoint(c, PRIVATE_USE.test(c) || (prose && (hidden.has(i) || DIRECTION_MARK.test(c)))))).join('');
+	return chars.map((c, i) => (!prose && !markOpenPrinted && c === MARK_OPEN ? c : printCodePoint(c, PRIVATE_USE.test(c) || EDGE.test(c) || (prose && (hidden.has(i) || DIRECTION_MARK.test(c)))))).join('');
 }
 
 /**
@@ -46,6 +54,18 @@ export const VALUE_BOX_CLASS = 'rounded-[var(--radius-sm)] border border-text-su
 export const VALUE_PIECE_CLASS = 'inline-block max-w-full break-all';
 /** A frame's mark moved into the box: on no screen, read by a screen reader and in a copy. */
 export const VALUE_MARK_CLASS = 'sr-only';
+/**
+ * Every value's box is its own group for a screen reader, named from i18n (`VALUE_BOX_NAME_KEY`):
+ * in browse mode a screen reader announces where the group starts and ends itself, and no text of
+ * the value can produce that announcement. Its name is the word for a value, never the value's
+ * text. In a copy and for a screen reader that reads every punctuation mark, the box is set apart by
+ * `VALUE_EDGE_OPEN` and `VALUE_EDGE_CLOSE` (in `VALUE_MARK_CLASS`, on no screen), which a value shows
+ * as code points (`promptValueShown`).
+ */
+export const VALUE_BOX_ROLE = 'group';
+export const VALUE_BOX_NAME_KEY = 'chat.value_box';
+export const VALUE_EDGE_OPEN = '\u27E6';
+export const VALUE_EDGE_CLOSE = '\u27E7';
 /**
  * A value's box together with the punctuation of the frame right after it (`boxedTails`): one row
  * that does not wrap, the box in it wrapping again and narrowed by room for the mark, so the mark
@@ -190,8 +210,8 @@ export interface BoxedSegment {
  * right around it moved from the frames into its box (see `FRAME_MARK_BEFORE`). Plain text, so a
  * mark is never `&quot;` here.
  */
-export function boxedSegments(segments: readonly PlainSegment[]): BoxedSegment[] {
-	const out: BoxedSegment[] = segments.map((s, i) => (s.kind !== 'value' ? { kind: s.kind, text: s.text } : quotedValue(segments, i) ? { kind: s.kind, text: promptValueShown(s.text), quoted: true } : { kind: s.kind, text: promptValueShown(s.text) }));
+export function boxedSegments(segments: readonly PlainSegment[], markOpenPrinted = false): BoxedSegment[] {
+	const out: BoxedSegment[] = segments.map((s, i) => (s.kind !== 'value' ? { kind: s.kind, text: s.text } : quotedValue(segments, i) ? { kind: s.kind, text: promptValueShown(s.text, false, markOpenPrinted), quoted: true } : { kind: s.kind, text: promptValueShown(s.text, false, markOpenPrinted) }));
 	out.forEach((s, i) => {
 		if (s.kind !== 'value') return;
 		const before = out[i - 1];

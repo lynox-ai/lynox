@@ -67,11 +67,14 @@ function valueBoxProblems(html: string): string[] {
 		if (display.includes('inline-block') && !cls.includes('max-w-full')) problems.push('inline-block box without max-w-full');
 		if (!cls.includes('[overflow-wrap:anywhere]')) problems.push('box without [overflow-wrap:anywhere]');
 		for (const c of cls.filter((x) => HOLDS_SIDEWAYS.test(x) || HIDES.test(x))) problems.push(`box class ${c}`);
-		// The one hidden thing a box may hold: a frame's quotation mark, first or last, for a screen
+		// Beside its two edges, the one hidden thing a box may hold: a frame's quotation mark, first or last, for a screen
 		// reader and a copy (a pair the box replaces on the page). Nothing of the value is hidden.
 		// And in a quoted value an escape the engine set, `\` right before the character it escapes:
 		// the value is shown as written, and what a screen reader reads and a copy takes keeps it.
-		const inner = m[2]!.replace(/^<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>/u, '').replace(/<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>$/u, '')
+		const inner = m[2]!
+			// And the box's own two edges, outermost: first and last, for a screen reader and a copy.
+			.replace(/^<span class="sr-only">⟦<\/span>/u, '').replace(/<span class="sr-only">⟧<\/span>$/u, '')
+			.replace(/^<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>/u, '').replace(/<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>$/u, '')
 			.replace(HIDDEN_ESCAPE, '')
 			// Inside a piece a hyphen stays with the character after it: at most three hyphens and ONE
 			// grapheme of at most twelve units in an element that does not wrap. That holds no line

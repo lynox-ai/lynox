@@ -1,6 +1,6 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, promptValueShown, quotedValue, tailOf, valueBoxRuns } from './value-box.js';
+import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_BOX_ROLE, VALUE_EDGE_CLOSE, VALUE_EDGE_OPEN, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, promptValueShown, quotedValue, tailOf, valueBoxRuns } from './value-box.js';
 import { hiddenCharIndexes } from '../hidden-chars.js';
 import { hyphenGlued, valueDirection } from './value-breaks.js';
 
@@ -350,8 +350,13 @@ export const VALUE_SLOT = '\uE000';
  * letters and white space alone, left to right for every other, whose pieces would otherwise show
  * in reverse (`MarkedValue`, the same rule).
  */
-const valueBoxOpen = (value: string): string => `<bdi data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">`;
-const VALUE_BOX_CLOSE = '</bdi>';
+/** Each box its own group, named with `boxName` (the caller's `t(VALUE_BOX_NAME_KEY)`: this module
+ *  stays free of the Svelte i18n store), and its edges for a copy and a screen reader (`VALUE_BOX_ROLE`). */
+const valueBoxGroup = (boxName: string): string => `role="${VALUE_BOX_ROLE}"${boxName === '' ? '' : ` aria-label="${escapeLiteral(boxName)}"`}`;
+const VALUE_EDGE_OPEN_HTML = `<span class="${VALUE_MARK_CLASS}">${VALUE_EDGE_OPEN}</span>`;
+const VALUE_EDGE_CLOSE_HTML = `<span class="${VALUE_MARK_CLASS}">${VALUE_EDGE_CLOSE}</span>`;
+const valueBoxOpen = (value: string, boxName: string): string => `<bdi ${valueBoxGroup(boxName)} data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">${VALUE_EDGE_OPEN_HTML}`;
+const VALUE_BOX_CLOSE = `${VALUE_EDGE_CLOSE_HTML}</bdi>`;
 const VALUE_PIECE_OPEN = `<span class="${VALUE_PIECE_CLASS}">`;
 const VALUE_PIECE_CLOSE = '</span>';
 /** A frame's mark in the box, as the markup carries it (`&quot;` or a mark of a language). */
@@ -402,7 +407,7 @@ function insideTag(html: string): boolean {
 	return html.lastIndexOf('<') > html.lastIndexOf('>');
 }
 
-export function renderPromptSegments(segments: readonly RenderablePromptSegment[]): string {
+export function renderPromptSegments(segments: readonly RenderablePromptSegment[], boxName = ''): string {
 	if (segments.length === 0) return renderPromptMarkdown('');
 
 	const values: string[] = [];
@@ -429,7 +434,7 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 	// A wrong count means the chain ate a slot, so refuse to guess which values
 	// belong where and fall back to a rendering that cannot lose one.
 	const parts = html.split(VALUE_SLOT);
-	if (parts.length - 1 !== values.length) return plainTextPrompt(segments);
+	if (parts.length - 1 !== values.length) return plainTextPrompt(segments, boxName);
 
 	// A value may show its own line breaks only when it IS the whole prompt.
 	// See `escapeValueText`.
@@ -451,8 +456,8 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
 		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(valueBoxOpen(raw) + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
-		return acc.slice(0, acc.length - open.length) + withTail(valueBoxOpen(raw) + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(valueBoxOpen(raw, boxName) + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(valueBoxOpen(raw, boxName) + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 
@@ -532,7 +537,7 @@ function escapeProse(value: string): string {
  * With `whitespace-normal` the browser collapses line feeds, tabs and runs of spaces itself. Its
  * direction is the value's, as in the full rendering (`valueDirection`).
  */
-const fallbackBoxOpen = (value: string): string => `<bdi data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+const fallbackBoxOpen = (value: string, boxName: string): string => `<bdi ${valueBoxGroup(boxName)} data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS} whitespace-normal">${VALUE_EDGE_OPEN_HTML}`;
 
 /** The breaks CSS does not collapse under `whitespace-normal`: form feed and vertical tab are not
  *  white space to CSS, and the line and paragraph separators and NEL each end a line wherever they
@@ -576,7 +581,7 @@ function escapeLiteral(text: string): string {
  * private-use code point into the DOM: a frame is cleared of it, and a value
  * shows it as its code point (`promptValueShown`), as on the segments path.
  */
-function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
+function plainTextPrompt(segments: readonly RenderablePromptSegment[], boxName: string): string {
 	// A value that IS the whole question is its prose, as on the segments path: no frame to set it
 	// apart from, so no box.
 	const lone = segments.length === 1 && segments[0]?.kind === 'value';
@@ -591,7 +596,7 @@ function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 			// A boxed value stands on one line and as literal text (`fallbackBoxOpen`, `escapeLiteral`).
 			if (s.kind === 'value' && !lone) {
 				const shown = text.replace(UNCOLLAPSED_BREAKS, ' ');
-				return fallbackBoxOpen(shown) + boxedPieces(shown, false, escapeLiteral) + VALUE_BOX_CLOSE;
+				return fallbackBoxOpen(shown, boxName) + boxedPieces(shown, false, escapeLiteral) + VALUE_BOX_CLOSE;
 			}
 			return sanitizePromptHtml(lone ? escapeProse(text) : escapeHtml(text));
 		})

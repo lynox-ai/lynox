@@ -2583,6 +2583,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.prompt_origin_step': { de: 'Schritt „{id}“', en: 'Step "{id}"' },
 	'chat.prompt_step_task': { de: 'Auftrag dieses Schritts', en: "This step's task" },
 	'chat.value_line_break': { de: 'Zeilenumbruch', en: 'line break' },
+	'chat.value_box': { de: 'Wert', en: 'Value' },
 	// Deliberately WITHOUT a {name} placeholder, unlike the two above. The
 	// sub-agent's name is written by the model that spawned it, so the claim and
 	// the name must not share a string: the claim is the only part of this line

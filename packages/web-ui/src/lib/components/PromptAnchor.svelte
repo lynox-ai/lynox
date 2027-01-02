@@ -4,7 +4,7 @@
 	import { askedSentence } from '../utils/answered-line.js';
 	import { isGuardConsent } from '../utils/consent-buttons.js';
 	import { barPieces, promptBarSegments } from '../utils/prompt-bar.js';
-	import { VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
+	import { VALUE_BOX_NAME_KEY, VALUE_BOX_ROLE, VALUE_EDGE_CLOSE, VALUE_EDGE_OPEN, VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
 	import { valueDirection } from '../utils/value-breaks.js';
 	import type { PendingPromptHead } from '../stores/chat.svelte.js';
 	import { findPromptFormByKind, formatRunElapsed, prefersReducedMotion, promptAnchorShown, promptFormInView, promptQuestionElement, scrollBehaviorForMotion, type PromptFormSight } from '../utils/pipeline-status.js';
@@ -156,7 +156,7 @@
 
 <!-- A value in its box: the frame's marks moved into it and its escapes are read only by a
      screen reader and kept in a copy (as on the card, PromptQuestionField). -->
-{#snippet value(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir={valueDirection(seg.text)} class={BAR_VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
+{#snippet value(seg: BoxedSegment)}<bdi role={VALUE_BOX_ROLE} aria-label={t(VALUE_BOX_NAME_KEY)} data-prompt-value data-foreign-value dir={valueDirection(seg.text)} class={BAR_VALUE_CLASS}><span class={VALUE_MARK_CLASS}>{VALUE_EDGE_OPEN}</span>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}<span class={VALUE_MARK_CLASS}>{VALUE_EDGE_CLOSE}</span></bdi>{/snippet}
 
 {#if shown}
 <div

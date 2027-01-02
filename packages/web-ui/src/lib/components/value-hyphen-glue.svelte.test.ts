@@ -136,13 +136,13 @@ describe('a hyphen stays with its neighbours', () => {
 		const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'kunden-crm.example' }, { kind: 'frame', text: '?' }]);
 		const box = new DOMParser().parseFromString(html, 'text/html').querySelector('bdi[data-foreign-value]')!;
-		expect(box.textContent).toBe('kunden-crm.example');
+		expect(box.textContent).toBe('⟦kunden-crm.example⟧');
 		expect(glued(box)).toEqual(['-c']);
 		expect(everyHyphenHeld(box)).toBe(true);
 		// What a value carries stays text: markup in it is escaped inside the glued element too.
 		const forged = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'a-<b>x</b>' }, { kind: 'frame', text: '?' }]);
 		const fb = new DOMParser().parseFromString(forged, 'text/html').querySelector('bdi[data-foreign-value]')!;
-		expect(fb.textContent).toBe('a-<b>x</b>');
+		expect(fb.textContent).toBe('⟦a-<b>x</b>⟧');
 		expect(fb.querySelector('b')).toBeNull();
 		expect(glued(fb)).toEqual(['-<']);
 		// The glued element holds the escaped text, as every other part of the value.

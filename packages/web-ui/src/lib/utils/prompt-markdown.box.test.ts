@@ -21,7 +21,7 @@ describe('a value in its box, in every question', () => {
 		const html = renderPromptSegments([frame('Delete event '), value(forged), frame('\nCalendar: '), value('<b>team</b>@example.ch')]);
 		const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
 		const boxes = [...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent);
-		expect(boxes).toEqual([forged, '<b>team</b>@example.ch']);
+		expect(boxes).toEqual([`⟦${forged}⟧`, '⟦<b>team</b>@example.ch⟧']);
 		// The forged line break stays inside the box: no line of its own.
 		expect(doc.querySelector('bdi br')).toBeNull();
 		expect(doc.querySelector('b')).toBeNull();
@@ -31,20 +31,20 @@ describe('a value in its box, in every question', () => {
 	it('leaves a value in a quote as it is: the quote sets it apart already', () => {
 		const html = renderPromptSegments([frame('**Send email?**\n\n**To:** '), value('a@x.com'), frame('\n\n> '), value('Hello there')]);
 		const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
-		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['a@x.com']);
+		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['⟦a@x.com⟧']);
 		expect(doc.querySelector('blockquote')?.textContent).toContain('Hello there');
 		expect(doc.querySelector('blockquote bdi')).toBeNull();
 	});
 
 	it('boxes a value in a question that is not a tool\'s too: the box says "a value, exactly so"', () => {
 		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Which range should I read, '), value('Tabelle1!A1:C20'), frame('?')])}</div>`, 'text/html');
-		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Tabelle1!A1:C20']);
+		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['⟦Tabelle1!A1:C20⟧']);
 	});
 
 	it('keeps the box of a value that renders empty, and the box after it holds its own value', () => {
 		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Reply to '), value(''), frame(' about '), value('a@x.com'), frame(' now?')])}</div>`, 'text/html');
-		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['', 'a@x.com']);
-		expect(doc.body.textContent?.trim()).toBe('Reply to  about a@x.com now?');
+		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['⟦⟧', '⟦a@x.com⟧']);
+		expect(doc.body.textContent?.trim()).toBe('Reply to ⟦⟧ about ⟦a@x.com⟧ now?');
 	});
 
 	it('leaves a value that is the whole question as prose: there is no frame to set it apart from', () => {
@@ -87,11 +87,11 @@ describe('a value\'s box breaks between its pieces only', () => {
 
 	it('keeps a host with a hyphen whole up to its dot', () => {
 		expect(pieces(renderPromptSegments([frame('Formula reads '), value('https://tracking-beispiel.ch/kunden_liste'), frame('.')])))
-			.toEqual([['https://', 'tracking-beispiel.', 'ch/', 'kunden_liste']]);
+			.toEqual([['⟦', 'https://', 'tracking-beispiel.', 'ch/', 'kunden_liste', '⟧']]);
 	});
 
 	it('cuts a value with white space at its white space, and each run at its dots', () => {
-		expect(pieces(renderPromptSegments([frame('Name: '), value('Keller AG Zürich.Nord')]))).toEqual([['Keller', 'AG', 'Zürich.', 'Nord']]);
+		expect(pieces(renderPromptSegments([frame('Name: '), value('Keller AG Zürich.Nord')]))).toEqual([['⟦', 'Keller', 'AG', 'Zürich.', 'Nord', '⟧']]);
 	});
 
 	it('puts a break opportunity between two pieces of one run, and none inside a piece', () => {
@@ -103,7 +103,7 @@ describe('a value\'s box breaks between its pieces only', () => {
 	it('keeps a value\'s line break from starting a line of its own: it stays white space between pieces', () => {
 		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Event '), value('Coffee\nTime: 09:00'), frame(' at 14:00')])}</div>`, 'text/html');
 		expect(doc.querySelector('bdi br')).toBeNull();
-		expect(doc.querySelector('bdi')?.textContent).toBe('Coffee\nTime: 09:00');
+		expect(doc.querySelector('bdi')?.textContent).toBe('⟦Coffee\nTime: 09:00⟧');
 	});
 
 	it('reads a right-to-left name of two words right to left, so its words stand in their order', () => {
@@ -215,7 +215,7 @@ describe('a quoted value in its box is shown as written', () => {
 
 	it('leaves a value that is not between quotation marks as it is, backslashes included', () => {
 		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('File '), value('a\\"b'), frame(' moves.')])}</div>`, 'text/html');
-		expect(doc.querySelector('bdi[data-foreign-value]')?.textContent).toBe('a\\"b');
+		expect(doc.querySelector('bdi[data-foreign-value]')?.textContent).toBe('⟦a\\"b⟧');
 	});
 
 	it('renders the value as text, never as markup', () => {
@@ -240,14 +240,14 @@ describe('the frame\'s marks right around a box', () => {
 
 	it('keeps them in the box for a screen reader and a copy only', () => {
 		const box = parse([frame('Range „'), value('A1'), frame('“ of')]).querySelector('bdi')!;
-		expect([...box.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['„', '“']);
+		expect([...box.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['⟦', '„', '“', '⟧']);
 		expect(box.firstElementChild?.className).toBe('sr-only');
 		expect(box.lastElementChild?.className).toBe('sr-only');
 	});
 
 	it('reads aloud and copies with the marks around each value, as before the box', () => {
 		const doc = parse([frame('Merge "'), value('x'), frame('" into "'), value('canon'), frame('"?')]);
-		expect(doc.body.textContent?.trim()).toBe('Merge "x" into "canon"?');
+		expect(doc.body.textContent?.trim()).toBe('Merge ⟦"x"⟧ into ⟦"canon"⟧?');
 		expect(outside(doc).trim()).toBe('Merge  into ?');
 	});
 
@@ -267,7 +267,7 @@ describe('the frame\'s marks right around a box', () => {
 		const doc = parse([frame('Mail senden: Die Empfänger "'), value('a@x.ch'), frame('" und "'), value('b@y.ch'), frame('" hast nicht du genannt. Trotzdem senden?\n\nEin Ja gilt nur für diesen einen Versand.')]);
 		const boxes = [...doc.querySelectorAll('bdi[data-foreign-value]')];
 		expect(boxes.map(seen)).toEqual(['a@x.ch', 'b@y.ch']);
-		for (const box of boxes) expect([...box.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['"', '"']);
+		for (const box of boxes) expect([...box.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['⟦', '"', '"', '⟧']);
 		expect(outside(doc).replace(/\s+/gu, ' ').trim()).toBe('Mail senden: Die Empfänger und hast nicht du genannt. Trotzdem senden? Ein Ja gilt nur für diesen einen Versand.');
 	});
 });

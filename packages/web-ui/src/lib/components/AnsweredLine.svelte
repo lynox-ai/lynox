@@ -4,6 +4,7 @@
 	import { uncheckedWordsIn } from '../stores/link-policy.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
 	import { renderPromptSegments } from '../utils/prompt-markdown.js';
+	import { VALUE_BOX_NAME_KEY } from '../utils/value-box.js';
 	import { ANSWERED_STATE_KEY } from '../utils/answered-state.js';
 	import { answeredLine } from '../utils/answered-line.js';
 	import { splitPromptHead } from '../utils/prompt-head.js';
@@ -27,6 +28,12 @@
 	}
 
 	let { question, segments, ownLine, state: decided, lang, markdown, elsewhere }: Props = $props();
+	const uid = $props.id();
+	/** The summary's name: the state alone (and the word that another tab answered), never the folded
+	 *  line. A name made from the summary's content would flatten each value's box and the break's
+	 *  drawing into words that a value's text can spell; the line itself stays readable in browse mode,
+	 *  with each box its own group (FoldedLine), and the whole question when opened. */
+	const summaryName = $derived(elsewhere ? `${uid}-state ${uid}-elsewhere` : `${uid}-state`);
 
 	/** A line of the engine's code block, as on the card (PromptQuestionField's BLOCK_LINE_CLASS). */
 	const BLOCK_LINE_CLASS = 'block font-mono bg-bg-muted border-l-2 border-border px-2';
@@ -38,7 +45,7 @@
 	 *  its links checked as there. The engine's own confirmation: the card's split into head, lines and
 	 *  code block (`splitPromptHead`). Without segments it stays as written: the web UI cannot tell a
 	 *  markdown mark from a name (`__init__.py`). */
-	const rendered = $derived(markdown === true && hasSegments && segments !== undefined ? renderPromptSegments(segments) : null);
+	const rendered = $derived(markdown === true && hasSegments && segments !== undefined ? renderPromptSegments(segments, t(VALUE_BOX_NAME_KEY)) : null);
 	const split = $derived(splitPromptHead(question, segments));
 	/** A question without segments, which only an older engine sends, stands as one text, as it did
 	 *  before the card's shape came here: a line break it ends on adds no empty row. */
@@ -51,8 +58,8 @@
 <!-- Four rows at most, so the next question below stays in reach; the whole text on a click, in a
      box that scrolls for the same reason. The values wrap, as the end of an address says whose it is. The rows' height holds a value's box, so no row shows half of the next. -->
 <details class="group/answered min-w-0 flex-1" data-answered-line>
-	<summary class="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
-		<span class="min-w-0 line-clamp-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-row-text><span aria-hidden="true" class={decided === 'denied' ? 'text-text-subtle' : 'text-success'}>{decided === 'denied' ? '\u2717' : '\u2713'}</span> <span class="text-text-muted font-medium" data-answered data-answered-state={decided}>{t(ANSWERED_STATE_KEY[decided])}</span>{#if elsewhere}<span class="text-text-subtle" data-answered-elsewhere>{t('chat.answered_elsewhere')}</span>{/if}<span class="group-open/answered:hidden">: <span data-answered-about><FoldedLine segs={line} /></span></span></span>
+	<summary aria-labelledby={summaryName} class="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
+		<span class="min-w-0 line-clamp-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-row-text><span aria-hidden="true" class={decided === 'denied' ? 'text-text-subtle' : 'text-success'}>{decided === 'denied' ? '\u2717' : '\u2713'}</span> <span id="{uid}-state" class="text-text-muted font-medium" data-answered data-answered-state={decided}>{t(ANSWERED_STATE_KEY[decided])}</span>{#if elsewhere}<span id="{uid}-elsewhere" class="text-text-subtle" data-answered-elsewhere>{t('chat.answered_elsewhere')}</span>{/if}<span class="group-open/answered:hidden">: <span data-answered-about><FoldedLine segs={line} /></span></span></span>
 		<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 shrink-0 self-center text-text-subtle group-open/answered:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
 	</summary>
 	<!-- A scrolling region takes the keyboard focus, so it can be scrolled without a pointer. -->

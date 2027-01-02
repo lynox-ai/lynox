@@ -77,7 +77,7 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 		expect(html.indexOf('<br>'), 'the only break is the frame\'s, after the value').toBeGreaterThan(html.indexOf('</bdi>'));
 		// The real field line is the frame's own, and it still renders.
 		// The value after it stands in its box; read as text, the line is the frame's.
-		expect(html.replace(/<[^>]+>/g, '')).toMatch(/Time: 14:00/);
+		expect(html.replace(/<[^>]+>/g, '')).toMatch(/Time: ⟦14:00/);
 	});
 
 	it('keeps a value verbatim when the frame opened a code fence', () => {

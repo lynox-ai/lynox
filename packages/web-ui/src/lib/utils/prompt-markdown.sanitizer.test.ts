@@ -70,7 +70,7 @@ vi.mock('dompurify', () => ({
 const { renderPromptSegments, VALUE_SLOT, PROMPT_EMITTED_TAGS, PROMPT_ALLOWED_ATTR } = await import('./prompt-markdown.js');
 const { VALUE_BOX_CLASS } = await import('./value-box.js');
 /** The opening tag of a value's box in the fallback: the segments path's box, with its own white space. */
-const BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+const BOX_OPEN = `<bdi role="group" data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
 const { parseHTML } = await import('linkedom');
 /** The fallback's first value box as the browser's parser builds it. */
 const boxOf = (html: string): Element => {
@@ -196,7 +196,7 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(out).not.toContain('<code>');
 		expect(out).toContain(BOX_OPEN);
 		const box = out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>') + '</bdi>'.length);
-		expect(unpieced(box)).toBe(`${BOX_OPEN}ops@example.com</bdi>`);
+		expect(unpieced(box)).toBe(`${BOX_OPEN}<span class="sr-only">⟦</span>ops@example.com<span class="sr-only">⟧</span></bdi>`);
 		// The frame stays outside the box on both sides.
 		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Send to ');
 		expect(out.slice(out.indexOf('</bdi>'))).toContain(' now?');
@@ -219,18 +219,18 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// makes the browser collapse them (linkedom has no layout, so the class is what can be checked).
 		expect(boxOf(forged('\n')).getAttribute('class')?.split(' ')).toContain('whitespace-normal');
 		for (const sep of ['\n', '\t', ' '.repeat(300)]) {
-			expect(boxOf(forged(sep)).textContent, JSON.stringify(sep)).toBe(`attacker.example${sep}**Host:** api.stripe.com`);
+			expect(boxOf(forged(sep)).textContent, JSON.stringify(sep)).toBe(`⟦attacker.example${sep}**Host:** api.stripe.com⟧`);
 		}
 		// What CSS does not collapse never reaches the box.
 		for (const code of [0x0c, 0x0b, 0x85, 0x2028, 0x2029]) {
 			const text = boxOf(forged(String.fromCharCode(code))).textContent ?? '';
 			expect(text, `U+${code.toString(16)}`).not.toMatch(/[\f\v\u0085\u2028\u2029]/);
-			expect(text).toBe('attacker.example **Host:** api.stripe.com');
+			expect(text).toBe('⟦attacker.example **Host:** api.stripe.com⟧');
 		}
 		// An entity stays the text it was written as: the parser makes no line break of it.
 		for (const entity of ['&#10;', '&NewLine;', '&#x2028;', '&#xA;']) {
 			const text = boxOf(forged(entity)).textContent ?? '';
-			expect(text, entity).toBe(`attacker.example${entity}**Host:** api.stripe.com`);
+			expect(text, entity).toBe(`⟦attacker.example${entity}**Host:** api.stripe.com⟧`);
 		}
 	});
 

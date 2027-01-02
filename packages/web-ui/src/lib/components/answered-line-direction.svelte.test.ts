@@ -41,8 +41,8 @@ describe('the line of an answered question', () => {
 		await tick();
 		const boxes = [...host.querySelectorAll('[data-foreign-value]')];
 		expect(boxes.length).toBeGreaterThan(0);
-		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([name, 'rtl']);
-		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([address, 'ltr']);
+		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([`⟦${name}⟧`, 'rtl']);
+		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([`⟦${address}⟧`, 'ltr']);
 	});
 });
 
@@ -76,7 +76,7 @@ describe('a line break inside a value of the folded line', () => {
 		expect(about?.textContent).toContain('rm -rf a  rm -rf b');
 		const whole = host.querySelector('[data-answered-whole]');
 		expect(whole?.querySelector('[data-value-break]')).toBeNull();
-		expect(whole?.textContent).toContain('rm -rf a\nrm -rf b');
+		expect(whole?.textContent).toContain('rm -rf a⟧\n⟦rm -rf b');
 	});
 
 	it('a value that holds the sign itself shows it as its code point, never as the break', async () => {
@@ -99,8 +99,8 @@ describe('the opened text wraps as the card does', () => {
 		const whole = host.querySelector('[data-answered-whole]');
 		const tail = whole?.querySelector('[data-value-tail]');
 		expect(tail, 'positive control: the value and its tail are one unit').not.toBeNull();
-		expect(tail?.querySelector('[data-prompt-value]')?.textContent).toBe('docs.example.ch');
-		expect(tail?.textContent).toBe('docs.example.ch?');
+		expect(tail?.querySelector('[data-prompt-value]')?.textContent).toBe('⟦docs.example.ch⟧');
+		expect(tail?.textContent).toBe('⟦docs.example.ch⟧?');
 		// The value breaks only between its pieces, as on the card.
 		expect(whole?.querySelector('[data-prompt-value] wbr')).not.toBeNull();
 	});
@@ -135,7 +135,7 @@ describe('the opened text and the value box', () => {
 		const boxes = [...host.querySelectorAll('[data-foreign-value]')];
 		expect(boxes.length, 'positive control: the value in the line and in the opened text').toBe(2);
 		for (const box of boxes) {
-			expect(box.textContent).toBe('a@x.test');
+			expect(box.textContent).toBe('⟦a@x.test⟧');
 			expect(box.classList.contains('border')).toBe(true);
 			expect(box.classList.contains('font-mono')).toBe(true);
 		}
@@ -160,7 +160,7 @@ describe('the opened text of an answered question with segments', () => {
 		expect(whole?.querySelector('blockquote')?.textContent).toContain('Hello Anna');
 		// As on the card: a value outside a quote stands in its box; a value inside one is set apart by the quote.
 		const boxes = [...(whole?.querySelectorAll('[data-foreign-value]') ?? [])].map((b) => b.textContent);
-		expect(boxes).toEqual(['a@x.test']);
+		expect(boxes).toEqual(['⟦a@x.test⟧']);
 		// A link that passes the check looks as on the card: accent colour, one-pixel underline two pixels below.
 		const cls = whole?.getAttribute('class')?.split(/\s+/u) ?? [];
 		expect(cls).toEqual(expect.arrayContaining(['[&_a[href]]:text-accent-text', '[&_a[href]]:underline', '[&_a[href]]:decoration-1', '[&_a[href]]:underline-offset-2']));
@@ -198,9 +198,9 @@ describe('the opened text of an answered question with segments', () => {
 		flushSync();
 		await tick();
 		const whole = host.querySelector('[data-answered-whole]');
-		expect(whole?.textContent).toBe('**Run** a@x.test');
+		expect(whole?.textContent).toBe('**Run** ⟦a@x.test⟧');
 		expect(whole?.querySelector('strong')).toBeNull();
-		expect([...(whole?.querySelectorAll('[data-foreign-value]') ?? [])].map((b) => b.textContent)).toEqual(['a@x.test']);
+		expect([...(whole?.querySelectorAll('[data-foreign-value]') ?? [])].map((b) => b.textContent)).toEqual(['⟦a@x.test⟧']);
 	});
 
 	it('CONTROL: a question without segments stays as written (the web UI cannot tell a mark from a name)', async () => {
