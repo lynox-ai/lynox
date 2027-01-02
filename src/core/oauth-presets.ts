@@ -227,6 +227,11 @@ export interface OAuthPreset {
    */
   readonly readPosts?: readonly string[];
   /**
+   * The body a search on {@link readPosts} takes, in the provider's words and with its own
+   * example, for the profile view a model reads before it calls the API. Only with `readPosts`.
+   */
+  readonly readPostBody?: string;
+  /**
    * The provider's API runs on the host the preset derives, one per account (Shopify: the
    * store's `{shop}.myshopify.com`), so every host the template can build is an API host of the
    * provider, and a profile's `base_url` has to be the host its own parameter derives
@@ -405,6 +410,10 @@ const REGISTER_ENTRIES: readonly OAuthPreset[] = Object.freeze<OAuthPreset[]>([
     // bexio's searches take their criteria as a POST body (docs.bexio.com: "Search contacts",
     // "Search articles", "Search quotes", "Search invoices") and change nothing.
     readPosts: ['/2.0/contact/search', '/2.0/article/search', '/2.0/kb_offer/search', '/2.0/kb_invoice/search'],
+    // docs.bexio.com, "API basics" → "Search" (read 2027-01-02): the criteria are a top-level
+    // JSON array, "like" when a criteria is left out; the example is bexio's own.
+    readPostBody:
+      'the JSON array of criteria itself, as the whole body, e.g. [{"field":"name_1","value":"Meyer","criteria":"="},{"field":"nr","value":10,"criteria":">"}]; not an object around it such as {"filters":[...]} or {"search":[...]}. Without a criteria bexio uses "like".',
     authorizePath: '/realms/bexio/protocol/openid-connect/auth',
     tokenPath: '/realms/bexio/protocol/openid-connect/token',
     // `issuer` of the same discovery document (read again 2026-10-20).

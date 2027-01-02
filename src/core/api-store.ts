@@ -4707,6 +4707,13 @@ prefer \`api_setup\` action=bootstrap with an OpenAPI URL; only hand-write a pro
         const requested = presetScopeRequest(preset, typeof scopeField === 'string' ? scopeField : undefined);
         if ('scopes' in requested && requested.scopes.length > 0) lines.push(`OAuth scopes this connection asks for: ${requested.scopes.join(' ')}`);
         lines.push(`OAuth scopes the "${preset.id}" preset allows: ${[...preset.requiredScopes, ...preset.allowedScopes].join(' ')}. No other scope can be added, not even by editing this profile; tell the user so instead of offering one.`);
+        // How a search sent as a POST stays a read (`presetReadPost`). Without it a model sent
+        // bexio searches with no headers, and each one asked the user as a write would. Full
+        // URLs, because the endpoints above are relative to the Base URL and these paths are not.
+        if (preset.readPosts && preset.readPosts.length > 0) {
+          const urls = preset.apiHosts.flatMap((host) => (preset.readPosts ?? []).map((path) => `https://${host}${path}`));
+          lines.push(`Searches on this connection: POST ${urls.join(', ')} (these full URLs, not joined to the Base URL). Send each with the header Content-Type: application/json (Accept: application/json may go beside it, no other header) and a JSON body${preset.readPostBody ? `: ${preset.readPostBody}` : '.'} Otherwise the search is treated as a write.`);
+        }
         // The stored value, which a save can also write; a Date past its range would throw
         // on toISOString and take the whole view down. After a revocation the old expiry
         // stays on the profile and says nothing about a token that works.

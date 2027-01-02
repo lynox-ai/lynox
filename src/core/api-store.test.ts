@@ -8,6 +8,7 @@ import { vaultKeyForAccount } from '../integrations/mail/auth/app-password.js';
 import { PROVIDER_KEY_SLOTS } from './llm/provider-keys.js';
 import { containsUntrustedMarker } from './data-boundary.js';
 import { OAUTH_PRESETS } from './oauth-presets.js';
+import { presetReadPost } from './preset-read-post.js';
 import type { ApiProfile } from './api-store.js';
 import { SUGGESTED_API_CATALOG } from './suggested-apis.js';
 
@@ -614,6 +615,44 @@ describe('ApiStore', () => {
       const out = store.formatProfile(store.get('preset-render')!);
       const allows = out.split('\n').find((l) => l.startsWith('OAuth scopes the "bexio" preset allows: ')) ?? '';
       for (const scope of preset!.requiredScopes) expect(allows.split(/[\s.]+/)).toContain(scope);
+    });
+
+    it('tells how a preset search stays a read: its paths, the header, and the body form', () => {
+      const preset = OAUTH_PRESETS.get('bexio')!;
+      store.register({
+        ...SAMPLE_PROFILE,
+        id: 'preset-search',
+        auth: { type: 'oauth2', oauth: { client_id_key: 'BX_ID', client_secret_key: 'BX_SECRET', preset_id: 'bexio' } },
+      });
+      const out = store.formatProfile(store.get('preset-search')!);
+      const line = out.split('\n').find((l) => l.startsWith('Searches on this connection: ')) ?? '';
+      expect(line).toContain('Content-Type: application/json');
+      expect(line).toContain(preset.readPostBody!);
+      // The URLs as the line gives them, one per path, and the example body it gives: the array
+      // itself. Sent as the line says, each is a read; without the header, or with another
+      // header beside it, the same search is not.
+      const urls = [...line.matchAll(/https:\/\/[^\s,()]+/g)].map((m) => m[0]);
+      expect(urls).toHaveLength(preset.readPosts!.length);
+      const example = /e\.g\. (\[.*?\]);/.exec(line)?.[1] ?? '';
+      expect(Array.isArray(JSON.parse(example))).toBe(true);
+      const json = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      for (const url of urls) {
+        expect(presetReadPost({ url, method: 'POST', headers: json, body: example })).toBe(true);
+        expect(presetReadPost({ url, method: 'POST', body: example })).toBe(false);
+        expect(presetReadPost({ url, method: 'POST', headers: { ...json, 'X-Extra': '1' }, body: example })).toBe(false);
+      }
+    });
+
+    it('names no search for a preset without one', () => {
+      expect(OAUTH_PRESETS.get('shopify')?.readPosts).toBeUndefined();
+      const out = store.formatProfile({
+        ...SAMPLE_PROFILE,
+        id: 'preset-nosearch',
+        base_url: 'https://acme.myshopify.com/admin/api/2026-04',
+        auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' } } },
+      } as unknown as ApiProfile);
+      expect(out).toContain('OAuth scopes the "shopify" preset allows: ');
+      expect(out).not.toContain('Searches on this connection');
     });
 
     it('renders auth.type "none" as the explicit public-API label', () => {
