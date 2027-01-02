@@ -124,10 +124,14 @@ describe('what the hold leaves alone', () => {
   ])('answers a plan of %s on a managed instance as on a self-hosted one', async (_what, input) => {
     const answerOn = async (env: Parameters<typeof instance>[0]): Promise<string> => {
       instance(env);
-      return (await plan(WRITABLE, input)).replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gu, 'RUN');
+      // The run id and the second the run was created differ between the two calls by nature.
+      return (await plan(WRITABLE, input))
+        .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gu, 'RUN')
+        .replace(/created \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/gu, 'created TIME');
     };
     const selfHosted = await answerOn({});
     expect(selfHosted).toMatch(/^List dry run recorded/);
+    expect(selfHosted).toContain('created TIME');
     expect(await answerOn({ tier: 'managed' })).toBe(selfHosted);
     expect(runs()).toEqual({ n: 2 });
   });
