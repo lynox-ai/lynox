@@ -38,7 +38,7 @@ function heldAtEnd(el: Element): boolean {
 }
 const frame = (text: string) => ({ kind: 'frame' as const, text });
 const value = (text: string) => ({ kind: 'value' as const, text });
-const markup = (segments: Array<{ kind: 'frame' | 'value'; text: string }>): Document => new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+const markup = (segments: Array<{ kind: 'frame' | 'value'; text: string }>): Document => new DOMParser().parseFromString(renderPromptSegments(segments, 'Value'), 'text/html');
 
 describe('the @ that ends a piece of an account stays with the character before it', () => {
 	it('cuts a piece so its @ is held with the character before it, and the parts join to the piece', () => {
@@ -129,14 +129,14 @@ describe('a full stop or question mark right after a value\'s box stands with th
 		expect(row.className).toBe(VALUE_TAIL_CLASS);
 		expect(row.firstElementChild!.matches('bdi[data-foreign-value]')).toBe(true);
 		expect(row.lastChild!.textContent).toBe('?');
-		expect(row.textContent).toBe(`${long}?`);
-		expect(doc.body.textContent!.trim()).toBe(`Daten senden an ${long}?`);
+		expect(row.textContent).toBe(`⟦${long}⟧?`);
+		expect(doc.body.textContent!.trim()).toBe(`Daten senden an ⟦${long}⟧?`);
 	});
 
 	it('keeps a pair of the frame\'s marks in the box and the mark after them in the row', () => {
 		const doc = markup([frame('Send to “'), value('x.example'), frame('”? Then stop.')]);
 		const row = doc.querySelector('[data-value-tail]')!;
-		expect(row.querySelector('bdi')!.textContent).toBe('“x.example”');
+		expect(row.querySelector('bdi')!.textContent).toBe('⟦“x.example”⟧');
 		expect(row.lastChild!.textContent).toBe('?');
 		expect(row.nextSibling!.textContent).toBe(' Then stop.');
 	});
@@ -152,14 +152,14 @@ describe('a full stop or question mark right after a value\'s box stands with th
 		const segs = [frame('Send “'), value('a.example'), frame('”,“'), value('b.example'), frame('”?')];
 		const doc = markup(segs);
 		const rows = [...doc.querySelectorAll('[data-value-tail]')];
-		expect(rows.map((r) => r.querySelector('bdi')!.textContent)).toEqual(['“a.example”', '“b.example”']);
+		expect(rows.map((r) => r.querySelector('bdi')!.textContent)).toEqual(['⟦“a.example”⟧', '⟦“b.example”⟧']);
 		expect(rows.map((r) => r.lastChild!.textContent)).toEqual([',', '?']);
 		// The field moves the pairs into the boxes first (`boxedSegments`), then takes the tails.
 		const field = boxedTails(boxedSegments(segs)).filter((t) => t.seg.kind === 'value');
 		expect(field.map((t) => [t.seg.marks?.open, t.seg.text, t.seg.marks?.close, t.tail])).toEqual([['“', 'a.example', '”', ','], ['“', 'b.example', '”', '?']]);
 		// And with no pair moved, the tail still leaves the next value's opening mark in the frame.
 		expect(boxedTails([value('a'), frame(',“'), value('b')]).map((t) => t.tail)).toEqual([',', '', '']);
-		expect(doc.body.textContent!.trim()).toBe('Send “a.example”,“b.example”?');
+		expect(doc.body.textContent!.trim()).toBe('Send ⟦“a.example”⟧,⟦“b.example”⟧?');
 		// A frame of nothing but an opening mark before the next value gives no row at all.
 		expect(boxedTails([value('a'), frame('“'), value('b')]).map((t) => t.tail)).toEqual(['', '', '']);
 		expect(markup([frame('x '), value('a'), frame('“'), value('b'), frame('”')]).querySelectorAll('[data-value-tail]')).toHaveLength(0);

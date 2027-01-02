@@ -278,7 +278,7 @@ describe('a confirmation\'s question field at little height', () => {
 	it('gives an empty line a break of its own, so it keeps its height and copies as one line', async () => {
 		await show('⚠ Command: write a file — "', ['a', '', '', 'b']);
 		const lines = [...host.querySelectorAll<HTMLElement>('[data-prompt-line]')];
-		expect(lines.map((l) => [l.textContent, l.querySelectorAll('br').length])).toEqual([['a\n', 0], ['', 1], ['', 1], ['b', 0]]);
+		expect(lines.map((l) => [l.textContent, l.querySelectorAll('br').length])).toEqual([['⟦a⟧\n', 0], ['', 1], ['', 1], ['⟦b⟧', 0]]);
 	});
 
 	it('puts the hint on its own row under the field, where it covers no line', async () => {
@@ -294,9 +294,9 @@ describe('a confirmation\'s question field at little height', () => {
 	it('shows a short value in the head as a value, not merged into the frame', async () => {
 		await show([{ kind: 'frame', text: '⚠ External tool "' }, { kind: 'value', text: 'Merge' }, { kind: 'frame', text: '": delete files (cannot be undone) — "' }], fourteen);
 		const head = host.querySelector<HTMLElement>('[data-prompt-head]')!;
-		expect(head.textContent).toBe('⚠ External tool "Merge": delete files (cannot be undone) — "');
+		expect(head.textContent).toBe('⚠ External tool "⟦Merge⟧": delete files (cannot be undone) — "');
 		const values = [...head.querySelectorAll('[data-prompt-value]')].map((v) => v.textContent);
-		expect(values).toEqual(['Merge']);
+		expect(values).toEqual(['⟦Merge⟧']);
 	});
 
 	it('keeps the head out of the scrolling field, above it', async () => {
@@ -339,17 +339,18 @@ describe('a value in the head of a confirmation', () => {
 		expect(box!.hasAttribute('data-foreign-value')).toBe(true);
 		expect(box!.getAttribute('dir')).toBe('ltr');
 		expect(box!.className).toBe(VALUE_BOX_CLASS);
-		expect(box!.textContent).toBe('api.example.com');
+		expect(box!.textContent).toBe('⟦api.example.com⟧');
 	});
 
 	it('breaks a host only after a dot, never at its hyphen', async () => {
 		await show(head('tracking-beispiel.example.ch'), fourteen);
 		const box = boxes()[0]!;
 		const pieces = [...box.querySelectorAll(':scope > span')];
-		expect(pieces.map((p) => p.textContent)).toEqual(['tracking-beispiel.', 'example.', 'ch']);
+		expect(pieces.map((p) => p.textContent)).toEqual(['⟦', 'tracking-beispiel.', 'example.', 'ch', '⟧']);
 		// Inside the piece the hyphen stays with the letter after it: no line ends right after it.
 		expect([...box.querySelectorAll('[data-hyphen-glued]')].map((g) => [g.textContent, g.className])).toEqual([['-b', 'whitespace-nowrap']]);
-		expect(pieces.every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
+		expect([pieces[0]!.className, pieces.at(-1)!.className]).toEqual(['sr-only', 'sr-only']);
+		expect(pieces.slice(1, -1).every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
 		expect(box.querySelectorAll('wbr')).toHaveLength(2);
 		expect(outsidePieces(box)).toBe('');
 	});
@@ -357,14 +358,14 @@ describe('a value in the head of a confirmation', () => {
 	it('keeps the value\'s own white space between its pieces, and nothing else outside them', async () => {
 		await show(head('Quarterly report.pdf'), fourteen);
 		const box = boxes()[0]!;
-		expect(box.textContent).toBe('Quarterly report.pdf');
+		expect(box.textContent).toBe('⟦Quarterly report.pdf⟧');
 		expect(outsidePieces(box)).toBe(' ');
 	});
 
 	it('shows markup in a value as its text, never as an element', async () => {
 		await show(head('<img src=x onerror=alert(1)>&amp;'), fourteen);
 		const box = boxes()[0]!;
-		expect(box.textContent).toBe('<img src=x onerror=alert(1)>&amp;');
+		expect(box.textContent).toBe('⟦<img src=x onerror=alert(1)>&amp;⟧');
 		expect(host.querySelector('img')).toBeNull();
 	});
 
@@ -373,11 +374,11 @@ describe('a value in the head of a confirmation', () => {
 		const segments: Seg[] = [{ kind: 'frame', text: 'Copy “' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '” to “' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '” — “' }, { kind: 'value', text: 'x'.repeat(90) }, { kind: 'frame', text: '”' }];
 		const split = splitPromptHead(segments.map((g) => g.text).join(''), segments);
 		await show(split.head, split.lines);
-		expect(boxes().map((b) => b.textContent)).toEqual(['“a.txt”', '“b.txt”']);
+		expect(boxes().map((b) => b.textContent)).toEqual(['⟦“a.txt”⟧', '⟦“b.txt”⟧']);
 		const shown = host.querySelector('[data-prompt-head]')!.cloneNode(true) as Element;
 		for (const m of shown.querySelectorAll('.sr-only')) m.remove();
 		expect(shown.textContent).toBe('Copy a.txt to b.txt — ');
-		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Copy “a.txt” to “b.txt” — ');
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Copy ⟦“a.txt”⟧ to ⟦“b.txt”⟧ — ');
 	});
 });
 
@@ -447,9 +448,9 @@ describe('a value in the field of a confirmation', () => {
 	it('moves the frame\'s pair of marks into the box: not seen, but read aloud and copied', async () => {
 		await ask(guard(host_));
 		const line = host.querySelector('[data-prompt-line]')!;
-		expect(line.textContent).toBe(`⚠ Request: send data — “${host_}” — to an outside host`);
+		expect(line.textContent).toBe(`⚠ Request: send data — ⟦“${host_}”⟧ — to an outside host`);
 		expect(seen(line)).toBe(`⚠ Request: send data — ${host_} — to an outside host`);
-		expect([...boxes()[0]!.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['“', '”']);
+		expect([...boxes()[0]!.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['⟦', '“', '”', '⟧']);
 	});
 
 	it('drops the marks only as a pair: a lone mark of the frame stays where it is', async () => {
@@ -464,7 +465,7 @@ describe('a value in the field of a confirmation', () => {
 		// there too, so a mark in the value must keep its escape there, or it would end the value.
 		await ask(guard('/etc/a\\”b'));
 		expect(seen(boxes()[0]!)).toBe('/etc/a”b');
-		expect(boxes()[0]!.textContent).toBe('“/etc/a\\”b”');
+		expect(boxes()[0]!.textContent).toBe('⟦“/etc/a\\”b”⟧');
 		expect([...boxes()[0]!.querySelectorAll(`.${VALUE_PIECE_CLASS.split(' ').join('.')} .sr-only`)].map((m) => m.textContent)).toEqual(['\\']);
 	});
 
@@ -479,7 +480,7 @@ describe('a value in the field of a confirmation', () => {
 		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('⚠ File access: read sensitive path:');
 		const lines = [...host.querySelectorAll('[data-prompt-line]')];
 		expect(lines.map(seen)).toEqual([`${long}\n`, 'This path contains system files.']);
-		expect(lines[0]!.textContent).toBe(`“${long}”\n`);
+		expect(lines[0]!.textContent).toBe(`⟦“${long}”⟧\n`);
 	});
 
 	it('shows a value with markup or an entity in it as written, as text', async () => {
@@ -495,28 +496,28 @@ describe('a value in the field of a confirmation', () => {
 
 	it('keeps the frame\'s marks of a value that ends or starts with a line break', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: 'echo hi\n' }, { kind: 'frame', text: '” now.' }]);
-		expect(host.querySelector('[data-prompt-field]')!.textContent).toContain('“echo hi”');
-		expect(boxes().map((b) => b.textContent)).toEqual(['“echo hi”']);
+		expect(host.querySelector('[data-prompt-field]')!.textContent).toContain('⟦“echo hi”⟧');
+		expect(boxes().map((b) => b.textContent)).toEqual(['⟦“echo hi”⟧']);
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\necho hi' }, { kind: 'frame', text: '” now.' }]);
-		expect(boxes().slice(-1).map((b) => b.textContent)).toEqual(['“echo hi”']);
+		expect(boxes().slice(-1).map((b) => b.textContent)).toEqual(['⟦“echo hi”⟧']);
 	});
 
 	// A value of only line breaks has nothing a reader sees: it stands as the code point of each
 	// (`promptValueShown`), never as an empty box, and so on the one line it begins on.
 	it('shows a value of only line breaks as the code point of each, in one box with its marks', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
-		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['⟨U+000A⟩', '“⟨U+000A⟩”']]);
+		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['⟨U+000A⟩', '⟦“⟨U+000A⟩”⟧']]);
 	});
 
 	it('keeps a value of only line breaks on the line the value begins on', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n\n' }, { kind: 'frame', text: '” now.' }]);
 		const lines = [...host.querySelectorAll('[data-prompt-line]')];
-		expect(lines.map((l) => l.textContent)).toEqual(['“⟨U+000A⟩⟨U+000A⟩” now.']);
+		expect(lines.map((l) => l.textContent)).toEqual(['⟦“⟨U+000A⟩⟨U+000A⟩”⟧ now.']);
 		expect(lines[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(1);
 		const x = 'x'.repeat(90);
 		await ask([{ kind: 'frame', text: 'A “' }, { kind: 'value', text: x }, { kind: 'frame', text: '” and “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
 		const last = [...host.querySelectorAll('[data-prompt-line]')].slice(-1);
-		expect(last.map((l) => l.textContent)).toEqual([`“${x}” and “⟨U+000A⟩” now.`]);
+		expect(last.map((l) => l.textContent)).toEqual([`⟦“${x}”⟧ and ⟦“⟨U+000A⟩”⟧ now.`]);
 		expect(last[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(2);
 	});
 
@@ -526,7 +527,7 @@ describe('a value in the field of a confirmation', () => {
 		// A value with a line break is a long one: the frame before it is the head.
 		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Run ');
 		expect(lines.map(seen)).toEqual(['a\n', 'b\n', 'c now.']);
-		expect(boxes().map((b) => b.textContent)).toEqual(['“a', 'b', 'c”']);
+		expect(boxes().map((b) => b.textContent)).toEqual(['⟦“a⟧', '⟦b⟧', '⟦c”⟧']);
 	});
 
 	it('gives two values on one line of the field a box each', async () => {
@@ -551,7 +552,7 @@ describe('a value in the field of a confirmation', () => {
 		const last = [...lines[0]!.childNodes].filter((n) => n.nodeType !== Node.COMMENT_NODE).at(-1);
 		expect(last?.nodeType).toBe(Node.TEXT_NODE);
 		expect(last?.textContent).toBe('\n');
-		expect(lines[0]!.querySelector('[data-prompt-value]')?.textContent).toBe('“evil.example”');
+		expect(lines[0]!.querySelector('[data-prompt-value]')?.textContent).toBe('⟦“evil.example”⟧');
 	});
 
 	it('shows the question as written when the engine sends no segments in its list', async () => {
@@ -567,7 +568,7 @@ describe('a value in the field of a confirmation', () => {
 			const segments = guard(v);
 			await ask(segments);
 			const field = boxes().at(-1)!;
-			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+			const doc = new DOMParser().parseFromString(renderPromptSegments(segments, 'Value'), 'text/html');
 			const marked = doc.querySelector('bdi[data-foreign-value]')!;
 			expect(shape(field), v).toEqual(shape(marked));
 			expect(field.className).toBe(marked.className);
@@ -589,7 +590,7 @@ describe('a value in the field of a confirmation', () => {
 			host.replaceChildren();
 			await ask(segments);
 			const inField = host.querySelector('[data-value-tail]');
-			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+			const doc = new DOMParser().parseFromString(renderPromptSegments(segments, 'Value'), 'text/html');
 			const inMarkup = doc.querySelector('[data-value-tail]');
 			const label = segments.map((x) => x.text).join('');
 			if (row === null) {
@@ -638,7 +639,7 @@ describe('the engine\'s code block in the field (onBoxBlock)', () => {
 		for (const line of blockLines()) expect(line.querySelector(`[class="${VALUE_BOX_CLASS}"]`)).toBeNull();
 		// The head stays the system's words with its short values in their boxes, apart from the block.
 		const headEl = host.querySelector('[data-prompt-head]')!;
-		expect(headEl.textContent).toBe('⚠ API request: POST to httpbin.org — Allow outbound data?');
+		expect(headEl.textContent).toBe('⚠ API request: ⟦POST⟧ to ⟦httpbin.org⟧ — Allow outbound data?');
 		expect(headEl.querySelectorAll(`[class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
 	});
 

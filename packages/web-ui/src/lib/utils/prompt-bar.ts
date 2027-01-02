@@ -41,18 +41,18 @@ const lexer = new Marked({
 	},
 });
 
-export function promptBarSegments(segments: readonly BarSegment[]): BoxedSegment[] {
-	return questionAsWords(segments, blockSlots);
+export function promptBarSegments(segments: readonly BarSegment[], markOpenPrinted = false): BoxedSegment[] {
+	return questionAsWords(segments, blockSlots, markOpenPrinted);
 }
 
 /** The same reading with the blocks in it, for a line that stands without the card: a plan's steps
  *  or a command are only in one. */
-export function wholeQuestionAsWords(segments: readonly BarSegment[]): BoxedSegment[] {
-	return questionAsWords(segments, (text) => text);
+export function wholeQuestionAsWords(segments: readonly BarSegment[], markOpenPrinted = false): BoxedSegment[] {
+	return questionAsWords(segments, (text) => text, markOpenPrinted);
 }
 
-/** `block` reads the text of a quote or a code block. */
-function questionAsWords(segments: readonly BarSegment[], block: (text: string) => string): BoxedSegment[] {
+/** `block` reads the text of a quote or a code block. `markOpenPrinted`: as `boxedSegments`. */
+function questionAsWords(segments: readonly BarSegment[], block: (text: string) => string, markOpenPrinted: boolean): BoxedSegment[] {
 	// A frame is cleared of the slots. A value is not read with the frame, so it keeps them: its box
 	// shows each as its code point (`boxedSegments`), as on the card.
 	const clean = segments.map((s) => ({ kind: s.kind, text: s.kind === 'value' ? s.text : s.text.replace(SLOTS, '') }));
@@ -73,7 +73,7 @@ function questionAsWords(segments: readonly BarSegment[], block: (text: string) 
 	} else {
 		for (const s of clean) out.push(s.kind === 'frame' ? { kind: 'frame', text: plainText(block, s.text) } : s);
 	}
-	return oneLine(boxedSegments(joined(out)));
+	return oneLine(boxedSegments(joined(out), markOpenPrinted));
 }
 
 /** Frames next to each other are one frame: where a block's value was left out, the words around

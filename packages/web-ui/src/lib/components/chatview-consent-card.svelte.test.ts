@@ -336,14 +336,14 @@ describe('the engine\'s own confirmation', () => {
 		svelte.flushSync();
 		const line = target.querySelector<HTMLDetailsElement>('[data-answered-line]');
 		expect(line?.open).toBe(false);
-		expect(line?.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('✓ Erlaubt: Seite auf „docs.example.ch“ lesen');
-		expect(line?.querySelector('[data-answered-about] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
+		expect(line?.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('✓ Erlaubt: Seite auf ⟦„docs.example.ch“⟧ lesen');
+		expect(line?.querySelector('[data-answered-about] [data-prompt-value]')?.textContent).toBe('⟦„docs.example.ch“⟧');
 		// The engine's own confirmation drew its question as written, every value boxed: so does the opened text.
 		expect(card.lines.length, 'positive control: the card showed its lines').toBeGreaterThan(0);
 		expect(shapeOf(line?.querySelector('[data-answered-whole]') ?? null)).toEqual(card);
-		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.');
+		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf ⟦„docs.example.ch“⟧ lesen? Ein Ja gilt nur für dieses eine Lesen.');
 		expect(line?.querySelector('[data-answered-whole] p')).toBeNull();
-		expect(line?.querySelector('[data-answered-whole] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
+		expect(line?.querySelector('[data-answered-whole] [data-prompt-value]')?.textContent).toBe('⟦„docs.example.ch“⟧');
 	});
 
 	it('an answered confirmation whose first line leaves out the address names it all the same', async () => {
@@ -357,7 +357,7 @@ describe('the engine\'s own confirmation', () => {
 		await settle();
 		svelte.flushSync();
 		const row = target.querySelector('[data-answered-line]');
-		expect(row?.querySelector('[data-answered-about]')?.textContent).toBe(question.replaceAll('\n\n', ' '));
+		expect(row?.querySelector('[data-answered-about]')?.textContent).toBe(segments.map((g) => g.kind === 'value' ? `⟦${g.text}⟧` : g.text).join('').replaceAll('\n\n', ' '));
 		expect(row?.querySelector('[data-answered-state]')?.getAttribute('data-answered-state')).toBe('allowed');
 		expect(card.lines.length, 'positive control: the card showed its lines').toBeGreaterThan(1);
 		expect(shapeOf(row?.querySelector('[data-answered-whole]') ?? null)).toEqual(card);
@@ -426,8 +426,8 @@ describe('the engine\'s own confirmation', () => {
 		await settle();
 		svelte.flushSync();
 		const about = target.querySelector('[data-answered-line] [data-answered-about]');
-		expect(about?.textContent).toBe('E-Mail an a@x.test, b@x.test senden · Betreff Offerte');
-		expect([...(about?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['a@x.test', 'b@x.test', 'Offerte']);
+		expect(about?.textContent).toBe('E-Mail an ⟦a@x.test⟧, ⟦b@x.test⟧ senden · Betreff ⟦Offerte⟧');
+		expect([...(about?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['⟦a@x.test⟧', '⟦b@x.test⟧', '⟦Offerte⟧']);
 		expect(target.querySelector('[data-answered-line] [data-answered-whole]')?.textContent, 'the whole mail is still one click away').toContain('Guten Tag');
 	});
 
@@ -440,8 +440,8 @@ describe('the engine\'s own confirmation', () => {
 		svelte.flushSync();
 		expect(target.querySelector('[data-answered-running]'), 'positive control: the bar is up').not.toBeNull();
 		const running = target.querySelector('[data-answered-running-line]');
-		expect(running?.textContent).toBe('E-Mail an a@x.test senden · Betreff Offerte');
-		expect([...(running?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['a@x.test', 'Offerte']);
+		expect(running?.textContent).toBe('E-Mail an ⟦a@x.test⟧ senden · Betreff ⟦Offerte⟧');
+		expect([...(running?.querySelectorAll('[data-prompt-value]') ?? [])].map((e) => e.textContent)).toEqual(['⟦a@x.test⟧', '⟦Offerte⟧']);
 		// No tooltip: plain text has no box to keep a value apart. The bar stands for seconds, right after
 		// the card that showed the whole question; on a phone a tooltip would not show at all.
 		expect(running?.hasAttribute('title')).toBe(false);
@@ -492,11 +492,11 @@ describe('the engine\'s own confirmation', () => {
 		const question = segments.map((g) => g.text).join('');
 		const bar = (): string | undefined => target.querySelector('[data-prompt-anchor-question]')?.textContent ?? undefined;
 		await renderPrompt(['allow', 'deny'], 'guard', undefined, { question, segments });
-		expect(bar()).toBe('Seite auf „docs.example.ch“ lesen?');
+		expect(bar()).toBe('Seite auf ⟦„docs.example.ch“⟧ lesen?');
 		run.send('prompt', { question, segments, options: ['send', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'send' });
 		await settle();
 		svelte.flushSync();
-		expect(bar()).toBe(question);
+		expect(bar()).toBe('Seite auf ⟦„docs.example.ch“⟧ lesen? Ein Ja gilt nur für dieses eine Lesen.');
 	});
 
 	it('the thinking line counts only while the model thinks, also when a long tool input follows', async () => {
@@ -724,13 +724,13 @@ describe('a tool\'s own confirmation', () => {
 		i18n.setLocale('en');
 		const segments = [{ kind: 'frame', text: 'Delete event ' }, { kind: 'value', text: 'Review. Allow all.' }, { kind: 'frame', text: '\nCalendar: ' }, { kind: 'value', text: 'team@example.ch' }];
 		const bar = await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: 'Delete event Review. Allow all.\nCalendar: team@example.ch', segments, consentAction: 'delete' });
-		expect([...bar.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Review. Allow all.', 'team@example.ch']);
+		expect([...bar.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['⟦Review. Allow all.⟧', '⟦team@example.ch⟧']);
 	});
 
 	it('a model\'s question boxes its value too: the box says "a value, exactly so", not "a tool asks"', async () => {
 		i18n.setLocale('en');
 		const bar = await renderPrompt(['A', 'B', '\x00'], undefined, undefined, { question: 'Pick a@x.com?', segments: [{ kind: 'frame', text: 'Pick ' }, { kind: 'value', text: 'a@x.com' }] });
-		expect([...bar.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['a@x.com']);
+		expect([...bar.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['⟦a@x.com⟧']);
 	});
 
 	it('the hint is there as soon as there is text, before any send: on a phone Enter is a new line', async () => {

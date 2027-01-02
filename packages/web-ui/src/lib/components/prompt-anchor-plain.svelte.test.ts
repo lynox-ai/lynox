@@ -45,8 +45,8 @@ describe('the answer bar shows an open confirmation as plain words', () => {
 			segments: [{ kind: 'frame', text: '**E-Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'anna.keller@example.ch' }, { kind: 'frame', text: '\n\n> ' }, { kind: 'value', text: 'Guten Tag' }],
 			promptId: 'p1',
 		});
-		expect(el.textContent).toBe('E-Mail senden? An: anna.keller@example.ch');
-		expect([...el.querySelectorAll('[data-prompt-value]')].map((b) => b.textContent)).toEqual(['anna.keller@example.ch']);
+		expect(el.textContent).toBe('E-Mail senden? An: ⟦anna.keller@example.ch⟧');
+		expect([...el.querySelectorAll('[data-prompt-value]')].map((b) => b.textContent)).toEqual(['⟦anna.keller@example.ch⟧']);
 	});
 
 	it('reads a right-to-left name of two words right to left in its box, and an address led by a right-to-left letter left to right', async () => {
@@ -66,8 +66,8 @@ describe('the answer bar shows an open confirmation as plain words', () => {
 		});
 		const boxes = el.querySelectorAll('[data-prompt-value]');
 		expect(boxes).toHaveLength(1);
-		expect(boxes[0]?.textContent).toBe('**Host:** api.stripe.com');
-		expect(el.textContent).toBe('Betreff: **Host:** api.stripe.com');
+		expect(boxes[0]?.textContent).toBe('⟦**Host:** api.stripe.com⟧');
+		expect(el.textContent).toBe('Betreff: ⟦**Host:** api.stripe.com⟧');
 	});
 
 	it('reads a guard question with no split as all frame', async () => {
@@ -83,8 +83,8 @@ describe('the answer bar shows an open confirmation as plain words', () => {
 			segments: [{ kind: 'frame', text: '**Von:** ' }, { kind: 'value', text: 'a@b.ch' }, { kind: 'frame', text: ' _(gelesen über „' }, { kind: 'value', text: 'x\\“y' }, { kind: 'frame', text: '“)_' }],
 		});
 		const box = el.querySelectorAll('[data-prompt-value]')[1];
-		expect([...(box?.querySelectorAll('.sr-only') ?? [])].map((s) => s.textContent)).toEqual(['„', '\\', '“']);
-		expect(el.textContent).toBe('Von: a@b.ch (gelesen über „x\\“y“)');
+		expect([...(box?.querySelectorAll('.sr-only') ?? [])].map((s) => s.textContent)).toEqual(['⟦', '„', '\\', '“', '⟧']);
+		expect(el.textContent).toBe('Von: ⟦a@b.ch⟧ (gelesen über ⟦„x\\“y“⟧)');
 	});
 
 	it('makes no element from a value that carries markup', async () => {
@@ -95,7 +95,7 @@ describe('the answer bar shows an open confirmation as plain words', () => {
 		});
 		expect(el.querySelector('img')).toBeNull();
 		expect([...el.querySelectorAll('*')].every((n) => n.tagName === 'BDI' || n.tagName === 'SPAN')).toBe(true);
-		expect(el.querySelector('[data-prompt-value]')?.textContent).toBe('<img src=x onerror=alert(1)><!--');
+		expect(el.querySelector('[data-prompt-value]')?.textContent).toBe('⟦<img src=x onerror=alert(1)><!--⟧');
 	});
 
 	it('shows ask_user\'s question, one value, as plain text without a box', async () => {

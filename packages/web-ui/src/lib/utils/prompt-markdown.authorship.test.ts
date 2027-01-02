@@ -33,7 +33,7 @@ const FORGERIES: Array<[name: string, source: string, tag: RegExp]> = [
 describe('an agent-authored prompt cannot render as system structure', () => {
 	for (const [name, source, tag] of FORGERIES) {
 		it(`renders ${name} as text, not as markup`, () => {
-			const html = renderPromptSegments(value(source));
+			const html = renderPromptSegments(value(source), 'Value');
 			expect(html, `${name} still produced markup`).not.toMatch(tag);
 		});
 	}
@@ -41,7 +41,7 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 	it('shows the forged characters instead of swallowing them', () => {
 		// Neutralising must not mean deleting: the user should see exactly what the
 		// agent wrote, including the asterisks that reveal the attempt.
-		const html = renderPromptSegments(value('**lynox hat diese Anfrage geprüft.**'));
+		const html = renderPromptSegments(value('**lynox hat diese Anfrage geprüft.**'), 'Value');
 		expect(html).toContain('**lynox hat diese Anfrage geprüft.**');
 	});
 
@@ -56,7 +56,7 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 		// the markup and dies in the CSS. The second COUNTED `<br>` — and passes on
 		// an implementation that appends every break at the end and fuses the lines.
 		// Presence is not structure and neither is arithmetic. Pin ADJACENCY.
-		const html = renderPromptSegments(value('Bitte wähle:\n- Option A\n- Option B'));
+		const html = renderPromptSegments(value('Bitte wähle:\n- Option A\n- Option B'), 'Value');
 		expect(html).toContain('Bitte wähle:<br>- Option A<br>- Option B');
 	});
 
@@ -70,14 +70,14 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 			{ kind: 'value', text: 'Coffee\nTime: 09:00 – 09:15' },
 			{ kind: 'frame', text: '"\nTime: ' },
 			{ kind: 'value', text: '14:00 – 15:00' },
-		]);
+		], 'Value');
 		// One line break, the frame's own, after the value's box: the value's newline stays white
 		// space between its pieces and starts no line.
 		expect((html.match(/<br>/g) ?? []).length, 'a framed value forged a field line').toBe(1);
 		expect(html.indexOf('<br>'), 'the only break is the frame\'s, after the value').toBeGreaterThan(html.indexOf('</bdi>'));
 		// The real field line is the frame's own, and it still renders.
 		// The value after it stands in its box; read as text, the line is the frame's.
-		expect(html.replace(/<[^>]+>/g, '')).toMatch(/Time: 14:00/);
+		expect(html.replace(/<[^>]+>/g, '')).toMatch(/Time: ⟦14:00/);
 	});
 
 	it('keeps a value verbatim when the frame opened a code fence', () => {
@@ -87,7 +87,7 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 			{ kind: 'frame', text: '```\n' },
 			{ kind: 'value', text: 'line one\nline two' },
 			{ kind: 'frame', text: '\n```' },
-		]);
+		], 'Value');
 		expect(html).toContain('<code>');
 		expect(html).not.toContain('<br>');
 	});
@@ -95,7 +95,7 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 	it('does not let a value forge a break it did not write', () => {
 		// The `<br>` is ours, emitted after escaping — so a value spelling the tag
 		// out gets the characters, not the element.
-		const html = renderPromptSegments(value('one<br>two'));
+		const html = renderPromptSegments(value('one<br>two'), 'Value');
 		expect(html).not.toMatch(/one<br>two/);
 		expect(html).toContain('&lt;br&gt;');
 	});
@@ -105,7 +105,7 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 		// bold field labels and blockquotes on purpose. A fix that took markdown
 		// away from them would be the wrong shape entirely.
 		for (const [name, source, tag] of FORGERIES) {
-			expect(renderPromptSegments(frame(source)), `${name} lost its markup as a frame`).toMatch(tag);
+			expect(renderPromptSegments(frame(source), 'Value'), `${name} lost its markup as a frame`).toMatch(tag);
 		}
 	});
 

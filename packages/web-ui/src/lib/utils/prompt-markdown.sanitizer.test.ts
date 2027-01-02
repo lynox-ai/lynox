@@ -70,7 +70,7 @@ vi.mock('dompurify', () => ({
 const { renderPromptSegments, VALUE_SLOT, PROMPT_EMITTED_TAGS, PROMPT_ALLOWED_ATTR } = await import('./prompt-markdown.js');
 const { VALUE_BOX_CLASS } = await import('./value-box.js');
 /** The opening tag of a value's box in the fallback: the segments path's box, with its own white space. */
-const BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+const BOX_OPEN = `<bdi role="group" aria-label="Value" data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
 const { parseHTML } = await import('linkedom');
 /** The fallback's first value box as the browser's parser builds it. */
 const boxOf = (html: string): Element => {
@@ -94,7 +94,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 	});
 
 	it('substitutes the values and keeps the frame markdown', () => {
-		const out = renderPromptSegments([frame('**Host:** '), value('api.example.com')]);
+		const out = renderPromptSegments([frame('**Host:** '), value('api.example.com')], 'Value');
 		// <strong> proves the markdown path actually ran — the degraded path has none.
 		expect(out).toContain('<strong>Host:</strong>');
 		expect(unpieced(out)).toContain('api.example.com');
@@ -106,7 +106,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 			frame('Share '), value('q3.xlsx'),
 			frame(' with '), value('finance@example.com'),
 			frame(' as '), value('editor'), frame('?'),
-		]);
+		], 'Value');
 		expect(out).not.toContain('<pre>');
 		const joined = unpieced(out);
 		expect(joined.indexOf('q3.xlsx')).toBeGreaterThan(-1);
@@ -115,7 +115,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 	});
 
 	it('still renders a value as text, not markup', () => {
-		const out = renderPromptSegments([frame('File: '), value('<img src=x onerror=alert(1)>')]);
+		const out = renderPromptSegments([frame('File: '), value('<img src=x onerror=alert(1)>')], 'Value');
 		expect(out).not.toMatch(/<img/i);
 		expect(out).toContain('&lt;img');
 	});
@@ -137,7 +137,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 		// mail subject).
 		const out = renderPromptSegments([
 			frame(`Host${VALUE_SLOT}: `), value(`api${VALUE_SLOT}.example.com`),
-		]);
+		], 'Value');
 		expect(out).toContain('<pre>');           // the fallback really fired
 		expect(out).not.toContain(VALUE_SLOT);    // …and left nothing behind
 		expect(unpieced(out)).toContain('api⟨U+E000⟩.example.com'); // …and the value says it carried one
@@ -154,7 +154,7 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 	it('still shows every value instead of rendering the frame alone', () => {
 		const out = renderPromptSegments([
 			frame('Delete event '), value('evt_2026_07_29_a41'), frame('? This cannot be undone.'),
-		]);
+		], 'Value');
 		// The failure being pinned is silence, not corruption: the old code
 		// returned the frame with the id simply absent, and looked fine.
 		expect(out).toContain('evt_2026_07_29_a41');
@@ -169,7 +169,7 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// real one loses its bold.
 		const out = renderPromptSegments([
 			frame('**Host:** '), value(`attacker.example\n**Host:** api.stripe.com`),
-		]);
+		], 'Value');
 		expect(out).toContain(BOX_OPEN);
 		const inBox = unpieced(out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>')));
 		expect(inBox).toContain('api.stripe.com');
@@ -179,24 +179,24 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 	});
 
 	it('gives a right-to-left name of two words the box\'s right-to-left direction in the fallback too', () => {
-		const out = renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'), frame(' now?')]);
+		const out = renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'), frame(' now?')], 'Value');
 		expect(out).toContain('<pre>');
 		expect(boxOf(out).getAttribute('dir')).toBe('rtl');
-		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05d0@com.paypal.attacker.io'), frame(' now?')])).getAttribute('dir')).toBe('ltr');
+		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05d0@com.paypal.attacker.io'), frame(' now?')], 'Value')).getAttribute('dir')).toBe('ltr');
 		// The direction is that of the value as the fallback shows it: a line separator there is a blank.
-		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd\u2028\u05e2\u05d5\u05dc\u05dd'), frame(' now?')])).getAttribute('dir')).toBe('rtl');
+		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd\u2028\u05e2\u05d5\u05dc\u05dd'), frame(' now?')], 'Value')).getAttribute('dir')).toBe('rtl');
 	});
 
 	it('marks a value with the segments path\'s box (with its own white space), not with a bare code element', () => {
 		// The question box has no rule for `code`, and `pre` and `code` share one monospace font: a
 		// value in a bare `<code>` looked exactly like the frame around it. The box is the mark the
 		// regular path draws, so the fallback carries it too, with its own white space.
-		const out = renderPromptSegments([frame('Send to '), value('ops@example.com'), frame(' now?')]);
+		const out = renderPromptSegments([frame('Send to '), value('ops@example.com'), frame(' now?')], 'Value');
 		expect(out).toContain('<pre>');
 		expect(out).not.toContain('<code>');
 		expect(out).toContain(BOX_OPEN);
 		const box = out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>') + '</bdi>'.length);
-		expect(unpieced(box)).toBe(`${BOX_OPEN}ops@example.com</bdi>`);
+		expect(unpieced(box)).toBe(`${BOX_OPEN}<span class="sr-only">⟦</span>ops@example.com<span class="sr-only">⟧</span></bdi>`);
 		// The frame stays outside the box on both sides.
 		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Send to ');
 		expect(out.slice(out.indexOf('</bdi>'))).toContain(' now?');
@@ -214,28 +214,28 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 	it('keeps a boxed value on one line: its own white space, no uncollapsed separators, entities as literal text', () => {
 		// The `<pre>` keeps line breaks and runs of spaces, and the box would inherit that: a forged
 		// `**Host:**` line would stand on a line of its own, laid out like the frame's.
-		const forged = (sep: string) => renderPromptSegments([frame('**Host:** '), value(`attacker.example${sep}**Host:** api.stripe.com`)]);
+		const forged = (sep: string) => renderPromptSegments([frame('**Host:** '), value(`attacker.example${sep}**Host:** api.stripe.com`)], 'Value');
 		// Line feeds, tabs and runs of spaces reach the box as they are; the box's own white space
 		// makes the browser collapse them (linkedom has no layout, so the class is what can be checked).
 		expect(boxOf(forged('\n')).getAttribute('class')?.split(' ')).toContain('whitespace-normal');
 		for (const sep of ['\n', '\t', ' '.repeat(300)]) {
-			expect(boxOf(forged(sep)).textContent, JSON.stringify(sep)).toBe(`attacker.example${sep}**Host:** api.stripe.com`);
+			expect(boxOf(forged(sep)).textContent, JSON.stringify(sep)).toBe(`⟦attacker.example${sep}**Host:** api.stripe.com⟧`);
 		}
 		// What CSS does not collapse never reaches the box.
 		for (const code of [0x0c, 0x0b, 0x85, 0x2028, 0x2029]) {
 			const text = boxOf(forged(String.fromCharCode(code))).textContent ?? '';
 			expect(text, `U+${code.toString(16)}`).not.toMatch(/[\f\v\u0085\u2028\u2029]/);
-			expect(text).toBe('attacker.example **Host:** api.stripe.com');
+			expect(text).toBe('⟦attacker.example **Host:** api.stripe.com⟧');
 		}
 		// An entity stays the text it was written as: the parser makes no line break of it.
 		for (const entity of ['&#10;', '&NewLine;', '&#x2028;', '&#xA;']) {
 			const text = boxOf(forged(entity)).textContent ?? '';
-			expect(text, entity).toBe(`attacker.example${entity}**Host:** api.stripe.com`);
+			expect(text, entity).toBe(`⟦attacker.example${entity}**Host:** api.stripe.com⟧`);
 		}
 	});
 
 	it('escapes the frame text around a boxed value', () => {
-		const out = renderPromptSegments([frame('Limit < 5 for '), value('ops'), frame(' & more?')]);
+		const out = renderPromptSegments([frame('Limit < 5 for '), value('ops'), frame(' & more?')], 'Value');
 		expect(out).toContain('Limit &lt; 5 for ');
 		expect(out).toContain(' &amp; more?');
 		expect(out).not.toContain('Limit < 5');
@@ -243,14 +243,14 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 
 	it('leaves a value that is the whole question as prose, without a box', () => {
 		// As on the segments path: with no frame there is nothing to set the value apart from.
-		const out = renderPromptSegments([value('Which of the two drafts should go out first?')]);
+		const out = renderPromptSegments([value('Which of the two drafts should go out first?')], 'Value');
 		expect(out).toContain('<pre>');
 		expect(out).not.toContain('<bdi');
 		expect(out).toContain('Which of the two drafts should go out first?');
 	});
 
 	it('degrades to escaped text rather than letting a value become markup', () => {
-		const out = renderPromptSegments([frame('File: '), value('<img src=x onerror=alert(1)>')]);
+		const out = renderPromptSegments([frame('File: '), value('<img src=x onerror=alert(1)>')], 'Value');
 		expect(out).not.toMatch(/<img/i);
 		expect(out).toContain('&lt;img');
 	});
@@ -260,7 +260,7 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// own parser deletes it, and adding a strip here would be code written to
 		// satisfy an assertion rather than a requirement. What has to hold is that
 		// the value still arrives, inside its value element.
-		const out = renderPromptSegments([frame('Host: '), value(`api${NUL}.example.com`)]);
+		const out = renderPromptSegments([frame('Host: '), value(`api${NUL}.example.com`)], 'Value');
 		expect(out).toContain(BOX_OPEN);
 		expect(unpieced(out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>')))).toContain('.example.com');
 	});
