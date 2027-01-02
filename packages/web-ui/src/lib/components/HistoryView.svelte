@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
 	import { linkPolicyOfHistoryRun, NO_KNOWN_TARGETS } from '../stores/link-policy.js';
-	import { formatCost } from '../format.js';
+	import { formatCostIn, formatCountIn, formatSecondsIn } from '../format.js';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
@@ -380,6 +380,38 @@
 		});
 	}
 
+	// Words, counts, amounts and seconds in the page's language: one form for every amount on the
+	// page, the footer's (DE `0,06 $`), and counts grouped as the language groups them.
+	function lang(): 'de' | 'en' {
+		return getLocale() === 'de' ? 'de' : 'en';
+	}
+	function formatCost(usd: number | null | undefined): string {
+		return formatCostIn(usd, lang());
+	}
+	function count(n: number): string {
+		return formatCountIn(n, lang());
+	}
+	function seconds(ms: number): string {
+		return formatSecondsIn(ms, lang());
+	}
+	function runsCount(n: number): string {
+		return n === 1 ? t('history.runs_n_one') : tf('history.runs_n', { n: count(n) });
+	}
+	/** A model's share of the cost, one place, in the page's language (DE `12,3 %`, EN `12.3%`). */
+	function sharePercent(pct: number): string {
+		return new Intl.NumberFormat(lang() === 'de' ? 'de-DE' : 'en-US', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(pct / 100);
+	}
+	const STATUS_WORD: Record<string, string> = {
+		completed: 'history.status.completed',
+		failed: 'history.status.failed',
+		running: 'history.status.running',
+		aborted: 'history.status.aborted',
+	};
+	/** A run's status in words; one the view does not know stays as the engine wrote it. */
+	function statusWord(status: string): string {
+		return Object.hasOwn(STATUS_WORD, status) ? t(STATUS_WORD[status]!) : status;
+	}
+
 	function cachePercent(run: RunRecord): number {
 		const cacheRead = run.tokens_cache_read ?? 0;
 		const totalIn = run.tokens_in + cacheRead + (run.tokens_cache_write ?? 0);
@@ -397,17 +429,20 @@
 
 <div class="p-6 max-w-4xl mx-auto">
 	<!-- Header -->
-	<div class="flex items-center justify-between mb-4">
+	<!-- Wraps on a narrow screen: the figures, then the buttons, each stay inside it. -->
+	<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4" data-history-head>
 		<h1 class="text-xl font-light tracking-tight">{t('history.title')}</h1>
-		<div class="flex items-center gap-4">
+		<div class="flex flex-wrap items-center gap-x-4 gap-y-2 min-w-0">
 			{#if stats}
-				<div class="flex gap-4 text-xs text-text-muted">
-					<span title="{stats.total_runs ?? 0} total incl. voice + sub-runs">{stats.user_turn_runs ?? stats.total_runs ?? 0} {t('history.runs')}</span>
-					<span>{formatCost(stats.total_cost_usd ?? 0)} {t('history.total')}</span>
-					<span>{t('history.avg_duration')} {((stats.avg_duration_ms ?? 0) / 1000).toFixed(1)}s</span>
+				<div class="flex flex-wrap gap-x-2 gap-y-1 text-xs text-text-muted" data-history-figures>
+					<span title={tf('history.runs_all_title', { n: count(stats.total_runs ?? 0) })}>{runsCount(stats.user_turn_runs ?? stats.total_runs ?? 0)}</span>
+					<span aria-hidden="true">·</span>
+					<span>{tf('history.total_amount', { amount: formatCost(stats.total_cost_usd ?? 0) })}</span>
+					<span aria-hidden="true">·</span>
+					<span>{tf('history.avg_seconds', { s: seconds(stats.avg_duration_ms ?? 0) })}</span>
 				</div>
 			{/if}
-			<div class="flex gap-2">
+			<div class="flex flex-wrap gap-2">
 				<button
 					onclick={loadCostChart}
 					class="rounded-[var(--radius-md)] border border-border px-2.5 py-1 text-xs hover:text-text hover:border-border-hover transition-all {showCostChart ? 'bg-accent/10 text-accent-text' : 'text-text-muted'}"
@@ -421,6 +456,7 @@
 					{t('history.model_breakdown')}
 				</button>
 				<button
+					data-export-csv
 					onclick={exportCSV}
 					class="rounded-[var(--radius-md)] border border-border px-2.5 py-1 text-xs text-text-muted hover:text-text hover:border-border-hover transition-all"
 				>
@@ -445,7 +481,7 @@
 								style="height: {Math.max(pct, 1)}%"
 							></div>
 							<div class="absolute bottom-full mb-1 hidden group-hover:block z-10 rounded bg-bg border border-border px-2 py-1 text-xs text-text whitespace-nowrap shadow-lg">
-								{day.day}<br />{formatCost(day.cost_usd)} &middot; {day.run_count} runs
+								{day.day}<br />{formatCost(day.cost_usd)} &middot; <span data-day-runs>{runsCount(day.run_count)}</span>
 							</div>
 						</div>
 					{/each}
@@ -477,19 +513,19 @@
 									<span class="text-text truncate" title={m.model_id}>{pretty.label}</span>
 								</div>
 								<div class="flex items-center gap-3 text-xs text-text-muted shrink-0 font-mono">
-									<span>{m.run_count} {t('history.runs')}</span>
+									<span data-model-runs>{runsCount(m.run_count)}</span>
 									<span class="text-text">{formatCost(m.cost_usd)}</span>
-									<span class="w-10 text-right">{share.toFixed(1)}%</span>
+									<span class="w-12 text-right" data-model-share>{sharePercent(share)}</span>
 								</div>
 							</div>
 							<div class="mt-1 h-1 rounded-full bg-border overflow-hidden">
 								<div class="h-full bg-accent/60 rounded-full transition-all duration-500" style="width: {share}%"></div>
 							</div>
 							<div class="mt-1 flex gap-3 text-[10px] text-text-subtle font-mono">
-								<span title={t('history.tokens_in')}>↓ {m.tokens_in.toLocaleString()}</span>
-								<span title={t('history.tokens_out')}>↑ {m.tokens_out.toLocaleString()}</span>
+								<span title={t('history.tokens_in')}>↓ {count(m.tokens_in)}</span>
+								<span title={t('history.tokens_out')}>↑ {count(m.tokens_out)}</span>
 								{#if m.tokens_cache_read > 0}
-									<span title={t('history.tokens_cache_read')}>⚡ {m.tokens_cache_read.toLocaleString()}</span>
+									<span title={t('history.tokens_cache_read')}>⚡ {count(m.tokens_cache_read)}</span>
 								{/if}
 							</div>
 						</div>
@@ -518,9 +554,10 @@
 					class="w-full rounded-[var(--radius-md)] border border-border bg-bg px-2 py-1.5 text-xs text-text-muted focus:outline-none focus:border-accent"
 				>
 					<option value="">{t('history.all_statuses')}</option>
-					<option value="completed">completed</option>
-					<option value="failed">failed</option>
-					<option value="running">running</option>
+					<option value="completed">{statusWord('completed')}</option>
+					<option value="failed">{statusWord('failed')}</option>
+					<option value="running">{statusWord('running')}</option>
+					<option value="aborted">{statusWord('aborted')}</option>
 				</select>
 			</div>
 			{#if availableModels.length > 1}
@@ -544,6 +581,7 @@
 				<input
 					id="history-filter-from"
 					type="date"
+					lang={lang()}
 					bind:value={filterDateFrom}
 					onchange={handleFilterChange}
 					class="w-full rounded-[var(--radius-md)] border border-border bg-bg px-2 py-1.5 text-xs text-text-muted focus:outline-none focus:border-accent"
@@ -554,6 +592,7 @@
 				<input
 					id="history-filter-to"
 					type="date"
+					lang={lang()}
 					bind:value={filterDateTo}
 					onchange={handleFilterChange}
 					class="w-full rounded-[var(--radius-md)] border border-border bg-bg px-2 py-1.5 text-xs text-text-muted focus:outline-none focus:border-accent"
@@ -600,8 +639,8 @@
 									{/if}
 								</div>
 								<div class="flex gap-3 mt-0.5 text-xs text-text-muted">
-									<span>{group.runs.length} {group.runs.length === 1 ? 'Run' : 'Runs'}</span>
-									<span>{formatCost(group.totalCost)}</span>
+									<span data-group-count>{runsCount(group.runs.length)}</span>
+									<span data-group-cost>{formatCost(group.totalCost)}</span>
 									<span>{formatDateTime(group.lastActivity)}</span>
 								</div>
 							</div>
@@ -689,7 +728,7 @@
 									? 'bg-success/15 text-success'
 									: run.status === 'failed'
 										? 'bg-danger/15 text-danger font-medium'
-										: 'bg-bg-muted'}">{run.status}</span>
+										: 'bg-bg-muted'}" data-run-status={run.status}>{statusWord(run.status)}</span>
 							{#if run.run_type === 'batch_parent'}
 								<span class="rounded-[var(--radius-sm)] bg-accent/10 text-accent-text px-1.5 py-0.5"
 									>{t('history.pipeline')}</span>
@@ -701,21 +740,21 @@
 								<span class="rounded-[var(--radius-sm)] bg-accent/10 text-accent-text px-1.5 py-0.5">{tf('history.in_workflow_run', { name: run.workflow_run.name })}</span>
 							{/if}
 							<span>{run.model_id}</span>
-							<span>{formatCost(run.cost_usd)}</span>
+							<span data-run-cost>{formatCost(run.cost_usd)}</span>
 							{#if (run.user_wait_ms ?? 0) > 0}
-								<span title="AI: {((run.duration_ms - (run.user_wait_ms ?? 0)) / 1000).toFixed(1)}s / Total: {(run.duration_ms / 1000).toFixed(1)}s">{((run.duration_ms - (run.user_wait_ms ?? 0)) / 1000).toFixed(1)}s AI</span>
+								<span data-run-seconds title={tf('history.ai_seconds_title', { ai: seconds(run.duration_ms - (run.user_wait_ms ?? 0)), total: seconds(run.duration_ms) })}>{tf('history.ai_seconds', { s: seconds(run.duration_ms - (run.user_wait_ms ?? 0)) })}</span>
 							{:else}
-								<span>{(run.duration_ms / 1000).toFixed(1)}s</span>
+								<span data-run-seconds>{tf('history.seconds', { s: seconds(run.duration_ms) })}</span>
 							{/if}
-							<span
-								>{(
+							<span data-run-tokens
+								>{tf('history.tokens_n', { n: count(
 									run.tokens_in +
 									run.tokens_out +
 									(run.tokens_cache_read ?? 0) +
 									(run.tokens_cache_write ?? 0)
-								).toLocaleString()} tokens</span>
+								) })}</span>
 							{#if (run.tokens_cache_read ?? 0) > 0}
-								<span class="text-success">{cachePercent(run)}% cache</span>
+								<span class="text-success" data-run-cache>{tf('history.cache_pct', { p: String(cachePercent(run)) })}</span>
 							{/if}
 						</div>
 					</button>
@@ -749,8 +788,8 @@
 								<p class="text-xs text-danger">{t('history.load_details_failed')}</p>
 							{:else if toolCalls.length > 0}
 								<div>
-									<p class="text-xs font-medium text-text-muted mb-2">
-										{t('history.tool_calls')} ({toolCalls.length})
+									<p class="text-xs font-medium text-text-muted mb-2" data-tool-calls-head>
+										{tf('history.tool_calls_n', { n: count(toolCalls.length) })}
 									</p>
 									{#each toolCalls as tc, idx}
 										<details class="mb-1.5 md:mb-1 rounded border border-border bg-bg text-sm md:text-xs">
@@ -765,7 +804,7 @@
 														onclick={() => { expandedInputs = new Set([...expandedInputs, idx]); }}
 														class="text-accent-text text-[13px] md:text-[11px] hover:underline mt-1"
 													>
-														{t('history.show_more')} ({tc.input_json.length.toLocaleString()} chars)
+														{tf('history.show_more_chars', { n: count(tc.input_json.length) })}
 													</button>
 												{:else}
 													<pre class="whitespace-pre-wrap font-mono text-text-subtle">{tc.input_json}</pre>
