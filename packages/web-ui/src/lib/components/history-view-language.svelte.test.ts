@@ -181,6 +181,9 @@ describe('the run history in German', () => {
 		button('Kosten (30 Tage)').click();
 		await settle();
 		expect(texts('[data-day-runs]')).toEqual(['1 Lauf', '3 Läufe']);
+		expect(texts('[data-day-date]')).toEqual(['1.1.2027', '2.1.2027']);
+		expect(el('[data-chart-from]').textContent).toBe('1.1.2027');
+		expect(el('[data-chart-to]').textContent).toBe('2.1.2027');
 	});
 });
 
@@ -228,6 +231,8 @@ describe('the run history in English', () => {
 		button('Cost (30 days)').click();
 		await settle();
 		expect(texts('[data-day-runs]')).toEqual(['1 run', '3 runs']);
+		expect(texts('[data-day-date]')).toEqual(['1/1/2027', '1/2/2027']);
+		expect(el('[data-chart-to]').textContent).toBe('1/2/2027');
 		await open('th-1');
 		(runEl('r-one').querySelector('button') as HTMLButtonElement).click();
 		await settle();

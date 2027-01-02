@@ -412,6 +412,13 @@
 		return Object.hasOwn(STATUS_WORD, status) ? t(STATUS_WORD[status]!) : status;
 	}
 
+	/** A day of the cost chart (`YYYY-MM-DD`, the reader's own day) in the page's date form (DE `2.1.2027`). */
+	function formatDay(day: string): string {
+		const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+		if (!m) return day;
+		return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString(lang() === 'de' ? 'de-CH' : 'en-US', { day: 'numeric', month: 'numeric', year: 'numeric' });
+	}
+
 	function cachePercent(run: RunRecord): number {
 		const cacheRead = run.tokens_cache_read ?? 0;
 		const totalIn = run.tokens_in + cacheRead + (run.tokens_cache_write ?? 0);
@@ -481,14 +488,14 @@
 								style="height: {Math.max(pct, 1)}%"
 							></div>
 							<div class="absolute bottom-full mb-1 hidden group-hover:block z-10 rounded bg-bg border border-border px-2 py-1 text-xs text-text whitespace-nowrap shadow-lg">
-								{day.day}<br />{formatCost(day.cost_usd)} &middot; <span data-day-runs>{runsCount(day.run_count)}</span>
+								<span data-day-date>{formatDay(day.day)}</span><br />{formatCost(day.cost_usd)} &middot; <span data-day-runs>{runsCount(day.run_count)}</span>
 							</div>
 						</div>
 					{/each}
 				</div>
 				<div class="flex justify-between mt-1 text-xs md:text-[10px] text-text-subtle">
-					<span>{costData[costData.length - 1]?.day}</span>
-					<span>{costData[0]?.day}</span>
+					<span data-chart-from>{formatDay(costData[costData.length - 1]?.day ?? '')}</span>
+					<span data-chart-to>{formatDay(costData[0]?.day ?? '')}</span>
 				</div>
 			{/if}
 		</div>
