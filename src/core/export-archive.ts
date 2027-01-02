@@ -6,7 +6,7 @@ import { classifyStamp } from './data-store.js';
 import { STORE_CONNECTION_EXPORT_NOTE } from './stamp-read-rule.js';
 import { readStamp } from './containment.js';
 import {
-  anyStoreErasureOpen, readOpenStoreErasures, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
+  anyStoreErasureOpen, readOpenStoreErasures, STORE_ERASURE_MARKED_DURING_EXPORT, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
   UNKNOWN_OPEN_STORE_ERASURES, type OpenStoreErasures,
 } from './store-erasure-withhold.js';
 import { isStampedDirName } from './stamped-paths.js';
@@ -20,7 +20,7 @@ import { EXPORT_SCAN_MIN } from './secret-store.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { fdRealPath, STAGE_PREFIX } from './workspace-fd.js';
 import {
-  appendWorkspace, checkStagingDir, EXPORT_STAGING_DIR, ExportSpaceError, freeBytesAt, guardContent, hasCredentialName,
+  appendWorkspace, checkStagingDir, ERASURE_COPY_DIR_PREFIX, EXPORT_STAGING_DIR, ExportSpaceError, freeBytesAt, guardContent, hasCredentialName,
   secretInodes, SPACE_FLOOR_BYTES, SPACE_RECHECK_BYTES, type ContentGuard, type WorkspaceManifest,
 } from './workspace-export.js';
 
@@ -359,10 +359,13 @@ interface ArchiveWithhold {
   readonly counts: { threads: number; tables: number; reports: number; knowledge: number; subjects: number };
 }
 
-/** Thrown when it cannot be read what a store connection's erasure takes: nothing is exported then. */
+/**
+ * Thrown when it cannot be read what a store connection's erasure takes (`unreadable`), or when an
+ * erasure was marked while the archive was written (`marked`): nothing is exported then.
+ */
 export class StoreErasureArchiveError extends Error {
-  constructor(provisioned: boolean) {
-    super(storeErasureUnreadableRefusal(provisioned));
+  constructor(provisioned: boolean, readonly reason: 'unreadable' | 'marked' = 'unreadable') {
+    super(reason === 'marked' ? STORE_ERASURE_MARKED_DURING_EXPORT : storeErasureUnreadableRefusal(provisioned));
     this.name = 'StoreErasureArchiveError';
   }
 }
@@ -383,9 +386,12 @@ function readLiveOpenErasures(dataDir: string): OpenStoreErasures {
 }
 
 /**
- * Whether the running engine purges the legacy memories of an erased chat: its knowledge layer
- * does (`contained-knowledge-sink.ts`), and it runs unless the graph is switched off. A settings
- * file that does not read counts as on: the memories are withheld rather than carried.
+ * Whether the running engine purges the legacy memories of an erased chat. Only its knowledge layer
+ * does (`contained-knowledge-sink.ts`, `layer !== null`), and the layer never starts with the graph
+ * switched off in the settings (`initKnowledgeLayer`): then the erasure keeps them, and so does the
+ * archive. Otherwise this command cannot tell whether the layer runs (it also needs an embedding
+ * provider, and its start can fail), so it reads the case as purged: the memories are withheld,
+ * at least what the erasure takes. A settings file that does not read counts the same way.
  */
 function legacyPurged(dataDir: string): boolean {
   try {
@@ -1280,7 +1286,7 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       const after = readLiveOpenErasures(dataDir);
       const before = withhold?.open;
       if ((after.unknown && before?.unknown !== true) || [...after.connections].some((id) => before?.connections.has(id) !== true)) {
-        throw new StoreErasureArchiveError(provisioned);
+        throw new StoreErasureArchiveError(provisioned, 'marked');
       }
       const withheld: WithheldDuringStoreErasure | undefined = withhold === null ? undefined : {
         threads: withhold.counts.threads,
@@ -1335,8 +1341,8 @@ export function removeArchive(dir: string): void {
 const WORKSPACE_REQUEST_PREFIX = 'workspace-';
 
 /**
- * Every staged export that exists now: archive directories and the workspace route's request
- * directories. The erasures remove the ones whose holder is gone (`sweepStaleExports`) and refuse
+ * Every staged export that exists now: archive directories, the workspace route's request
+ * directories and the copies GET /api/export stages while an erasure is open. The erasures remove the ones whose holder is gone (`sweepStaleExports`) and refuse
  * while an export holds the slot.
  * Empty when the staging directory is missing or not this process's own.
  */
@@ -1349,7 +1355,7 @@ export function stagedExportDirs(dataDir: string): string[] {
   } catch {
     return [];
   }
-  return names.filter(n => n.startsWith(ARCHIVE_DIR_PREFIX) || n.startsWith(WORKSPACE_REQUEST_PREFIX)).map(n => join(staging, n));
+  return names.filter(n => n.startsWith(ARCHIVE_DIR_PREFIX) || n.startsWith(WORKSPACE_REQUEST_PREFIX) || n.startsWith(ERASURE_COPY_DIR_PREFIX)).map(n => join(staging, n));
 }
 
 /**

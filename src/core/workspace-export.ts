@@ -24,6 +24,11 @@ import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 export const EXPORT_STAGING_DIR = 'export-staging';
 /** Name prefix of a request's own directory inside `EXPORT_STAGING_DIR`; the sweep removes only these. */
 const REQUEST_DIR_PREFIX = 'workspace-';
+/**
+ * Name prefix of the copies of engine.db and agent-memory.db that GET /api/export stages while a
+ * store connection's erasure has not finished; swept with the request directories.
+ */
+export const ERASURE_COPY_DIR_PREFIX = 'erasure-copy-';
 /** The archive's entries sit below this directory; the manifest sits beside it. */
 export const ARCHIVE_WORKSPACE_DIR = 'workspace';
 export const ARCHIVE_MANIFEST_NAME = 'workspace-manifest.json';
@@ -308,7 +313,7 @@ export function sweepExportStaging(dataDir: string): number {
   if (!checkStagingDir(dir, false)) return 0;
   let removed = 0;
   for (const name of readdirSync(dir)) {
-    if (!name.startsWith(REQUEST_DIR_PREFIX)) continue;
+    if (!name.startsWith(REQUEST_DIR_PREFIX) && !name.startsWith(ERASURE_COPY_DIR_PREFIX)) continue;
     rmSync(join(dir, name), { recursive: true, force: true });
     removed++;
   }

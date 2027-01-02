@@ -1226,6 +1226,72 @@ describe('prepareArchive', () => {
     expect(prepared.manifest.store_connection_data?.withheld_during_store_erasure).toEqual({ threads: 1, tables: 1, reports: 2, knowledge: 2, subjects: 1, note: STORE_ERASURE_EXPORT_NOTE });
   });
 
+  /** A row of `table` with every required column filled, then `values`. */
+  const insertRow = (db: Database.Database, table: string, values: Record<string, unknown>): void => {
+    const cols = db.prepare(`SELECT name, "notnull" AS nn, dflt_value AS d, pk FROM pragma_table_info('${table}')`).all() as Array<{ name: string; nn: number; d: unknown; pk: number }>;
+    const row: Record<string, unknown> = Object.fromEntries(cols.filter((c) => c.nn === 1 && c.d === null).map((c) => [c.name, 'x']));
+    Object.assign(row, values);
+    const names = Object.keys(row);
+    db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((n) => row[n]));
+  };
+
+  it('takes what the erasure takes by its own sinks: the connection\'s keyword cards, the report\'s run notes, a subject only the purged text named, and the merge record of a subject the chat created; a question it withdraws stays, withdrawn', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-erasure-sinks-'));
+    erasureFixture(dir, 'open');
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const db = engine.getDb();
+    db.pragma('foreign_keys = OFF');
+    // Cards of the plain chat: one stamped with the connection being erased, one with another.
+    for (const [id, connectionId] of [['kc-shop', 'c1'], ['kc-other', 'c2']] as const) {
+      insertRow(db, 'keyword_cards', { id, thread_id: 'plain-chat', stamp_json: JSON.stringify([{ kind: 'api', connectionId, host: 'acme.example' }]), state: 'proposed', accepted_json: '[]', not_in_catalog_json: '[]', created_at: '2026-12-15T00:00:00.000Z' });
+    }
+    // A subject nothing holds but a remembered text the legacy purge removes (its twin here names
+    // no chat, so only that purge reaches it): the purge's own reaper takes it, as live.
+    db.prepare("INSERT INTO subjects (id, kind, name) VALUES ('sub-purge', 'organization', 'Gizmo Ltd')").run();
+    insertRow(db, 'memories', { id: 'mem-twin', source_thread_id: null, subject_id: 'sub-purge', text: 'gizmo stock low' });
+    engine.close();
+    const legacy = new AgentMemoryDb(join(dir, 'agent-memory.db'));
+    insertRow((legacy as unknown as { db: Database.Database }).db, 'memories', { id: 'mem-twin', source_thread_id: 'shop-chat', text: 'gizmo stock low' });
+    legacy.close();
+    const history = new Database(join(dir, 'history.db'));
+    insertRow(history, 'pending_prompts', { id: 'q-shop', session_id: 'shop-chat', prompt_type: 'ask_user', question: 'which catalog?', status: 'pending', expires_at: '2999-01-01T00:00:00.000Z' });
+    insertRow(history, 'artifact_run_refs', { artifact_id: 'abcdef12', version: 1, run_id: 'run-a', content_sha256: 'a'.repeat(64) });
+    insertRow(history, 'artifact_run_refs', { artifact_id: '12345678', version: 1, run_id: 'run-b', content_sha256: 'b'.repeat(64) });
+    history.close();
+    mkdirSync(join(dir, 'sweeps'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, 'sweeps', 'merge-2026-12-15T00-00-00-000Z-aaa.json'), JSON.stringify({ version: 1, phase: 'merge', subjects: ['sub-shop'] }));
+    writeFileSync(join(dir, 'sweeps', 'merge-2026-12-15T00-00-00-000Z-bbb.json'), JSON.stringify({ version: 1, phase: 'merge', subjects: ['sub-plain'] }));
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const cards = part(prepared.path, 'stores/engine.db/keyword_cards.jsonl');
+    expect(cards).not.toContain('kc-shop');
+    expect(cards).toContain('kc-other');
+    const refs = part(prepared.path, 'stores/history.db/artifact_run_refs.jsonl');
+    expect(refs).not.toContain('abcdef12');
+    expect(refs).toContain('12345678');
+    const subjects = part(prepared.path, 'stores/engine.db/subjects.jsonl');
+    expect(subjects).not.toContain('sub-purge');
+    expect(subjects).toContain('sub-plain');
+    const prompts = part(prepared.path, 'stores/history.db/pending_prompts.jsonl').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(prompts.filter((r) => r['id'] === 'q-shop').map((r) => r['status'])).toEqual(['expired']);
+    const listing = spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout;
+    expect(listing).not.toContain('merge-2026-12-15T00-00-00-000Z-aaa.json');
+    expect(listing).toContain('merge-2026-12-15T00-00-00-000Z-bbb.json');
+  });
+
+  it('keeps the remembered texts of the legacy store when the graph is switched off, as the erasure does', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-erasure-nolayer-'));
+    erasureFixture(dir, 'open');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ knowledge_graph_enabled: false }));
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    expect(part(prepared.path, 'stores/agent-memory.db/memories.jsonl')).toContain('mem-shop');
+    // Its engine.db twin stays as well: only the layer's purge reaches it (`contained-knowledge-sink.ts`).
+    expect(part(prepared.path, 'stores/engine.db/memories.jsonl')).toContain('mem-shop');
+  });
+
   it('carries and names everything as before once the erasure released its mark', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-erasure-released-'));
     const f = erasureFixture(dir, 'released');
@@ -1286,7 +1352,9 @@ describe('prepareArchive', () => {
       }
       return 1024 ** 4;
     });
-    await expect(prepareArchive(dir, opts(taken.slot))).rejects.toBeInstanceOf(StoreErasureArchiveError);
+    const refused = await prepareArchive(dir, opts(taken.slot)).then(() => null, (err: unknown) => err);
+    expect(refused).toBeInstanceOf(StoreErasureArchiveError);
+    expect((refused as Error).message).toBe('The erasure of a store connection began during the export, so nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
     expect(stagedExportDirs(dir)).toEqual([]);
   });
 
@@ -1304,12 +1372,13 @@ describe('prepareArchive', () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-stale-'));
     mkdirSync(join(dir, EXPORT_STAGING_DIR, `${ARCHIVE_DIR_PREFIX}orphan`), { recursive: true, mode: 0o700 });
     mkdirSync(join(dir, EXPORT_STAGING_DIR, 'workspace-orphan'), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dir, EXPORT_STAGING_DIR, 'erasure-copy-orphan'), { recursive: true, mode: 0o700 });
     const t0 = Date.now();
     const held = acquireSlot(dir, 'export', 'command', { now: t0 });
     if (!held.ok) throw new Error('fixture');
     expect(sweepStaleExports(dir, t0 + 1000)).toBe(0);
     // The holder's heartbeat stopped: past the TTL its staged exports are orphans.
-    expect(sweepStaleExports(dir, t0 + EXPORT_SLOT_TTL_MS + 1000)).toBe(2);
+    expect(sweepStaleExports(dir, t0 + EXPORT_SLOT_TTL_MS + 1000)).toBe(3);
     expect(stagedExportDirs(dir)).toEqual([]);
   });
 });

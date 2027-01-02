@@ -13928,7 +13928,7 @@ describe('LynoxHTTPApi', () => {
         repayRateWindow();
         const { storeErasureUnreadableRefusal } = await import('../core/store-erasure-withhold.js');
         const { status, body } = await debugExportUnder('unreadable', 't1');
-        expect({ status, error: body.error, code: body.code }).toEqual({ status: 409, error: storeErasureUnreadableRefusal(), code: 'store_erasure_open' });
+        expect({ status, error: body.error, code: body.code }).toEqual({ status: 409, error: storeErasureUnreadableRefusal(), code: 'store_erasure_unreadable' });
         expect((await debugExportUnder('unreadable', 't2')).status).toBe(200);
       });
     });
@@ -25319,7 +25319,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       engineDb.getDb().prepare("UPDATE containment_erasures SET state = 'done', released_at = 'now'").run();
       expect((await start()).code).toBe('start_not_public');
       engineDb.getDb().exec('DROP TABLE containment_erasures');
-      expect(await start()).toEqual({ status: 409, error: storeErasureUnreadableRefusal(), code: 'store_erasure_open' });
+      expect(await start()).toEqual({ status: 409, error: storeErasureUnreadableRefusal(), code: 'store_erasure_unreadable' });
     } finally {
       engineRef['getEngineDb'] = before;
       for (const [k, e] of rateCounts) e.count = windowBefore.get(k) ?? 0;
@@ -25619,7 +25619,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
 
     describe('GET /api/export while a store connection\'s erasure has not finished', () => {
       type Mark = 'none' | 'open' | 'released' | 'unreadable';
-      type Fixture = { overrides: Record<string, (...args: unknown[]) => unknown>; close: () => void };
+      type Fixture = { dir: string; engineDb: EngineDb; overrides: Record<string, (...args: unknown[]) => unknown>; close: () => void };
       /**
        * A chat contained for `shop-x` and one that is not, a table stamped with `shop-x` and a clean
        * one, knowledge from both chats (one entry both said, first in the contained chat's wording),
@@ -25672,6 +25672,8 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           getKnowledgeStore: () => null,
         };
         return {
+          dir,
+          engineDb,
           overrides,
           close: () => { ds.close(); engineDb.close(); mirrorDb.close(); rmSync(dir, { recursive: true, force: true }); },
         };
@@ -25686,19 +25688,35 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         subjects_may_be_incomplete: boolean;
         withheld_during_store_erasure?: { threads: number; tables: number; knowledge: number; subjects: number; note: string };
       };
-      async function exportUnder(mark: Mark): Promise<ErasureBody> {
+      /**
+       * GET /api/export on the fixture, with the fixture's directory as the data directory (where the
+       * copies are staged), after `patch` changed it. Also answers which copies were left staged.
+       */
+      async function exportWith(mark: Mark, patch?: (f: Fixture) => void): Promise<{ status: number; body: unknown; leftStaged: string[] }> {
         const f = await erasureFixture(mark);
-        let body: ErasureBody | undefined;
+        const before = process.env['LYNOX_DATA_DIR'];
+        process.env['LYNOX_DATA_DIR'] = f.dir;
         try {
+          patch?.(f);
+          let out: { status: number; body: unknown } | undefined;
           await swapEngine(f.overrides, async () => {
             const res = await jsonFetch('/api/export');
-            expect(res.status).toBe(200);
-            body = await res.json() as ErasureBody;
+            out = { status: res.status, body: await res.json() };
           });
+          const staging = join(f.dir, 'export-staging');
+          const leftStaged = existsSync(staging) ? readdirSync(staging).filter((n) => n.startsWith('erasure-copy-')) : [];
+          return { ...out!, leftStaged };
         } finally {
+          if (before === undefined) delete process.env['LYNOX_DATA_DIR'];
+          else process.env['LYNOX_DATA_DIR'] = before;
           f.close();
         }
-        return body!;
+      }
+      async function exportUnder(mark: Mark): Promise<ErasureBody> {
+        const r = await exportWith(mark);
+        expect(r.status).toBe(200);
+        expect(r.leftStaged).toEqual([]);
+        return r.body as ErasureBody;
       }
 
       it('withholds the chat, the stamped table, and the knowledge and subject from that chat while its mark is open, and counts them', async () => {
@@ -25723,6 +25741,84 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         expect(body.withheld_during_store_erasure).toEqual({ threads: 1, tables: 1, knowledge: 2, subjects: 1, note: STORE_ERASURE_EXPORT_NOTE });
         expect(body.withheld_during_store_erasure?.note).toBe('Data from a store connection whose erasure has not finished is left out of this export. Chats from that connection are listed without their content, and its tables and reports are missing.');
         expect([body.threads_may_be_incomplete, body.datastore_may_be_incomplete, body.durable_knowledge.may_be_incomplete, body.subjects_may_be_incomplete]).toEqual([true, true, true, true]);
+      });
+
+      it('stages the copies in the data directory and removes them once answered', async () => {
+        repayRateWindow();
+        let seen: string[] = [];
+        const r = await exportWith('open', (f) => {
+          // Seen while the export runs: the durable block asks for the store after the copies were made.
+          f.overrides['getKnowledgeStore'] = () => {
+            const staging = join(f.dir, 'export-staging');
+            if (existsSync(staging)) seen = readdirSync(staging).filter((n) => n.startsWith('erasure-copy-'));
+            return null;
+          };
+        });
+        expect(r.status).toBe(200);
+        expect(seen.length).toBe(1);
+        expect(r.leftStaged).toEqual([]);
+      });
+
+      it('withholds every write of the chat and every subject it created when the copies cannot be made', async () => {
+        repayRateWindow();
+        // Without a table store a subject cannot be checked for records: no copies, the broad form.
+        const r = await exportWith('open', (f) => { f.overrides['getDataStore'] = () => null; });
+        expect(r.status).toBe(200);
+        expect(r.leftStaged).toEqual([]);
+        const body = r.body as ErasureBody;
+        // More than the erasure takes, never less: the entry the other chat also said goes whole,
+        // and the subject the other chat anchors goes with the chat that created it.
+        expect(body.durable_knowledge.entries.map((e) => e.id)).toEqual(['k-notes']);
+        expect(body.durable_knowledge.sources.map((e) => e.text).sort()).toEqual(['both said, notes wording', 'said in notes']);
+        expect(body.subjects.map((x) => x.id)).toEqual(['sub-notes']);
+        expect(JSON.stringify(body)).not.toContain('said in shop');
+        expect(body.durable_knowledge.may_be_incomplete).toBe(true);
+      });
+
+      it('withholds, when the copies cannot be made, the legacy entities only the chat\'s remembered texts name', async () => {
+        repayRateWindow();
+        const { AgentMemoryDb } = await import('../core/agent-memory-db.js');
+        const r = await exportWith('open', (f) => {
+          f.overrides['getDataStore'] = () => null;
+          const legacy = new AgentMemoryDb(join(f.dir, 'agent-memory.db'));
+          const db = (legacy as unknown as { db: import('better-sqlite3').Database }).db;
+          const insert = (table: string, values: Record<string, unknown>): void => {
+            const cols = db.prepare(`SELECT name, "notnull" AS nn, dflt_value AS d FROM pragma_table_info('${table}')`).all() as Array<{ name: string; nn: number; d: unknown }>;
+            const row: Record<string, unknown> = Object.fromEntries(cols.filter((c) => c.nn === 1 && c.d === null).map((c) => [c.name, 'x']));
+            Object.assign(row, values);
+            const names = Object.keys(row);
+            db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((n) => row[n]));
+          };
+          insert('memories', { id: 'mem-a', source_thread_id: 'shop', text: 'gizmo stock low' });
+          insert('memories', { id: 'mem-b', source_thread_id: 'notes', text: 'gadget order' });
+          insert('entities', { id: 'e-only', canonical_name: 'Gizmo Ltd' });
+          insert('entities', { id: 'e-shared', canonical_name: 'Gadget Co' });
+          insert('mentions', { memory_id: 'mem-a', entity_id: 'e-only' });
+          insert('mentions', { memory_id: 'mem-a', entity_id: 'e-shared' });
+          insert('mentions', { memory_id: 'mem-b', entity_id: 'e-shared' });
+          legacy.close();
+        });
+        expect(r.status).toBe(200);
+        const graph = (r.body as { knowledge_graph: { entities: Array<{ id: string }> } }).knowledge_graph;
+        expect(graph.entities.map((e) => e.id)).toEqual(['e-shared']);
+      });
+
+      it('exports nothing when a store erasure is marked while the export is read', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_MARKED_DURING_EXPORT } = await import('../core/store-erasure-withhold.js');
+        const r = await exportWith('none', (f) => {
+          const store = (f.overrides['getThreadStore'] as () => Record<string, unknown>)();
+          const list = store['listThreadsForExport'] as () => unknown[];
+          f.overrides['getThreadStore'] = () => ({
+            ...store,
+            listThreadsForExport: () => {
+              f.engineDb.getDb().prepare("INSERT OR IGNORE INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e-late', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+              return list();
+            },
+          });
+        });
+        expect({ status: r.status, body: r.body }).toEqual({ status: 409, body: { error: STORE_ERASURE_MARKED_DURING_EXPORT, code: 'store_erasure_open' } });
+        expect(STORE_ERASURE_MARKED_DURING_EXPORT).toBe('The erasure of a store connection began during the export, so nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
       });
 
       it('carries everything as before without a mark', async () => {

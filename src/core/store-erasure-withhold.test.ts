@@ -7,7 +7,8 @@ import { EngineDb } from './engine-db.js';
 import { Containment } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import {
-  readOpenStoreErasures, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_EXPORT_NOTE, STORE_ERASURE_MIGRATION_REFUSAL,
+  orphanedLegacyEntities, readOpenStoreErasures, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_EXPORT_NOTE, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_MIGRATION_REFUSAL,
+  STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE,
   STORE_ERASURE_UNREADABLE_EXPORT_NOTE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
   subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts,
 } from './store-erasure-withhold.js';
@@ -21,6 +22,13 @@ describe('the texts of an export withheld during a store erasure', () => {
   });
   it('the export note when the marks cannot be read', () => {
     expect(STORE_ERASURE_UNREADABLE_EXPORT_NOTE).toBe('lynox could not read which store connections are being erased, so it left out the data of every store connection: chats from them are listed without their content, and their tables and reports are missing. Export again later to get what is not being erased.');
+  });
+  it('the refusal when an erasure was marked during the export', () => {
+    expect(STORE_ERASURE_MARKED_DURING_EXPORT).toBe('The erasure of a store connection began during the export, so nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
+  });
+  it('the codes of a refusal for an open erasure and for unreadable marks', () => {
+    expect(STORE_ERASURE_OPEN_CODE).toBe('store_erasure_open');
+    expect(STORE_ERASURE_UNREADABLE_CODE).toBe('store_erasure_unreadable');
   });
   it('the migration refusal', () => {
     expect(STORE_ERASURE_MIGRATION_REFUSAL).toBe('A store connection\'s erasure has not finished, and a migration export would carry its data to the new instance. Nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
@@ -127,7 +135,7 @@ describe('storeErasureWithhold', () => {
   });
 
   it('leaves a withheld chat\'s remembered texts out of the export block, with what links them', () => {
-    const held = { thread: (id: unknown) => id === 'shop-chat', subject: (id: unknown) => id === 's1' };
+    const held = { thread: (id: unknown) => id === 'shop-chat', subject: (id: unknown) => id === 's1', entity: () => false };
     const out = withholdMemoryTexts({
       'agent-memory.db': { memories: [{ id: 'a1', source_thread_id: 'shop-chat' }, { id: 'a2', source_thread_id: 'plain' }], mentions: [{ memory_id: 'a1' }, { memory_id: 'a2' }], supersedes: [], relations: [] },
       'engine.db': { memories: [{ id: 'm1', source_thread_id: 'shop-chat' }], memory_subjects: [{ memory_id: 'm1', subject_id: 's2' }, { memory_id: 'm9', subject_id: 's1' }, { memory_id: 'm9', subject_id: 's2' }], relationships: [], supersedes: [], subject_cooccurrences: [], subject_mints: [{ thread_id: 'shop-chat', subject_id: 's4' }, { thread_id: 'plain', subject_id: 's5' }] },
@@ -141,5 +149,39 @@ describe('storeErasureWithhold', () => {
     expect(engine.memories).toEqual([]);
     expect(engine.memory_subjects).toEqual([{ memory_id: 'm9', subject_id: 's2' }]);
     expect(engine.subject_mints.map((r) => r.subject_id)).toEqual(['s5']);
+  });
+
+  it('names the legacy entities only the chats\' memories mention, as the purge deletes them', () => {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE memories (id TEXT PRIMARY KEY, source_thread_id TEXT);
+      CREATE TABLE mentions (memory_id TEXT, entity_id TEXT);
+      INSERT INTO memories VALUES ('a1', 'shop-chat'), ('a2', 'plain'), ('a3', NULL);
+      INSERT INTO mentions VALUES ('a1', 'e-only'), ('a1', 'e-shared'), ('a2', 'e-shared'), ('a2', 'e-plain'), ('a3', 'e-none');`);
+    try {
+      expect(orphanedLegacyEntities(db, new Set(['shop-chat']))).toEqual(new Set(['e-only']));
+      expect(orphanedLegacyEntities(db, new Set())).toEqual(new Set());
+      expect(orphanedLegacyEntities(db, 'all')).toEqual(new Set(['e-only', 'e-shared', 'e-plain']));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('leaves out the legacy entities the purge deletes, with their cooccurrences and the relations on them', () => {
+    const held = { thread: (id: unknown) => id === 'shop-chat', subject: () => false, entity: (id: unknown) => id === 'e-only' };
+    const out = withholdMemoryTexts({
+      'agent-memory.db': {
+        memories: [{ id: 'a1', source_thread_id: 'shop-chat' }, { id: 'a2', source_thread_id: 'plain' }],
+        mentions: [{ memory_id: 'a2', entity_id: 'e-shared' }],
+        supersedes: [],
+        entities: [{ id: 'e-only' }, { id: 'e-shared' }],
+        cooccurrences: [{ entity_a_id: 'e-only', entity_b_id: 'e-shared' }, { entity_a_id: 'e-shared', entity_b_id: 'e-plain' }, { entity_a_id: 'e-plain', entity_b_id: 'e-only' }],
+        relations: [{ id: 'r1', from_entity_id: 'e-shared', to_entity_id: 'e-only', source_memory_id: 'a2' }, { id: 'r2', from_entity_id: 'e-only', to_entity_id: 'e-plain', source_memory_id: 'a2' }, { id: 'r3', from_entity_id: 'e-shared', to_entity_id: 'e-plain', source_memory_id: 'a2' }],
+      },
+      'engine.db': { memories: [], memory_subjects: [], relationships: [], supersedes: [], subject_cooccurrences: [], subject_mints: [] },
+    }, held);
+    const legacy = out.block['agent-memory.db'] as { entities: Array<{ id: string }>; cooccurrences: Array<{ entity_a_id: string; entity_b_id: string }>; relations: Array<{ id: string }> };
+    expect(legacy.entities.map((e) => e.id)).toEqual(['e-shared']);
+    expect(legacy.cooccurrences).toEqual([{ entity_a_id: 'e-shared', entity_b_id: 'e-plain' }]);
+    expect(legacy.relations.map((r) => r.id)).toEqual(['r3']);
   });
 });

@@ -28,6 +28,7 @@ export const MIGRATION_STOP_RETRY = {
   start_managed: 'none',
   // A store connection's erasure on this instance has not finished (HTTP 409): a bundle would carry its data.
   store_erasure_open: 'none',
+  store_erasure_unreadable: 'none',
   // Preparing the data on this instance.
   vault_key_missing: 'none',
   data_too_large: 'none',
@@ -71,7 +72,7 @@ export const MIGRATION_STOP_RETRY = {
 export type MigrationStopCode = keyof typeof MIGRATION_STOP_RETRY;
 
 /** The codes of a start request that is turned down. */
-export const MIGRATION_START_CODES = ['start_missing_input', 'start_not_https', 'start_invalid_url', 'start_not_public', 'start_managed', 'store_erasure_open'] as const satisfies readonly MigrationStopCode[];
+export const MIGRATION_START_CODES = ['start_missing_input', 'start_not_https', 'start_invalid_url', 'start_not_public', 'start_managed', 'store_erasure_open', 'store_erasure_unreadable'] as const satisfies readonly MigrationStopCode[];
 
 /**
  * The values a sentence is filled from. Numbers stay numbers (bytes, milliseconds, counts), so the

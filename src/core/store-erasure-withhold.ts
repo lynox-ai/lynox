@@ -40,6 +40,12 @@ export function storeErasureUnreadableRefusal(provisioned: boolean = isProvision
 /** The error code of an export refused by {@link StoreErasureWithhold}. */
 export const STORE_ERASURE_OPEN_CODE = 'store_erasure_open';
 
+/** The error code of an export refused because the erasure marks could not be read ({@link storeErasureUnreadableRefusal}). */
+export const STORE_ERASURE_UNREADABLE_CODE = 'store_erasure_unreadable';
+
+// owner text: an export refused because a store connection's erasure was marked while it was written.
+export const STORE_ERASURE_MARKED_DURING_EXPORT = 'The erasure of a store connection began during the export, so nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.';
+
 /**
  * Why a source's data is withheld from an export:
  * - `store_erasure_open`: it belongs to a store connection whose erasure has not finished;
@@ -195,12 +201,33 @@ export function subjectsOfThreads(db: Pick<Database.Database, 'prepare'>, thread
   return new Set(rows.map((r) => String(r.id)));
 }
 
+/**
+ * The legacy entities the erasure deletes with the chats' memories, as `purgeThreadMemoriesOn`
+ * selects them (agent-memory-db.ts:441-450): mentioned by a memory one of `threadIds` wrote and by
+ * no other memory. `all`: as if every memory that names a chat went. Throws when agent-memory.db
+ * cannot be read.
+ */
+export function orphanedLegacyEntities(db: Pick<Database.Database, 'prepare'>, threadIds: ReadonlySet<string> | 'all'): Set<string> {
+  if (threadIds !== 'all' && threadIds.size === 0) return new Set();
+  const memSub = threadIds === 'all'
+    ? 'SELECT id FROM memories WHERE source_thread_id IS NOT NULL'
+    : 'SELECT id FROM memories WHERE source_thread_id IN (SELECT value FROM json_each(@ids))';
+  const rows = db.prepare(`
+    SELECT DISTINCT m.entity_id AS id FROM mentions m
+    WHERE m.memory_id IN (${memSub})
+    AND NOT EXISTS (SELECT 1 FROM mentions m2 WHERE m2.entity_id = m.entity_id AND m2.memory_id NOT IN (${memSub}))
+  `).all(threadIds === 'all' ? {} : { ids: JSON.stringify([...threadIds]) }) as Array<{ id: unknown }>;
+  return new Set(rows.map((r) => String(r.id)));
+}
+
 type Row = Record<string, unknown>;
 
-/** Which writes are withheld: by the chat that wrote them, and by the subject they are about. */
+/** Which writes are withheld: by the chat that wrote them, the subject they are about, and the legacy entity they name. */
 export interface HeldWrites {
   thread(id: unknown): boolean;
   subject(id: unknown): boolean;
+  /** A legacy entity the erasure deletes with the chats' memories ({@link orphanedLegacyEntities}). */
+  entity(id: unknown): boolean;
 }
 
 const rowsOf = (half: unknown, key: string): Row[] => {
@@ -226,12 +253,18 @@ export function withholdMemoryTexts(block: Record<string, unknown>, held: HeldWr
       return false;
     });
     const gone = (v: unknown): boolean => dropped.has(String(v));
+    // As `purgeThreadMemoriesOn` (agent-memory-db.ts:440-469): the memories, their mentions,
+    // relations and replacements, and the entities only they mention with those entities'
+    // cooccurrences and relations.
     out['agent-memory.db'] = {
       ...(legacy as Row),
       memories,
-      mentions: rowsOf(legacy, 'mentions').filter((r) => !gone(r['memory_id'])),
+      mentions: rowsOf(legacy, 'mentions').filter((r) => !gone(r['memory_id']) && !held.entity(r['entity_id'])),
       supersedes: rowsOf(legacy, 'supersedes').filter((r) => !gone(r['new_memory_id']) && !gone(r['old_memory_id'])),
-      relations: rowsOf(legacy, 'relations').filter((r) => !gone(r['source_memory_id']) && !gone(r['origin_memory_id'])),
+      relations: rowsOf(legacy, 'relations').filter((r) => !gone(r['source_memory_id']) && !gone(r['origin_memory_id'])
+        && !held.entity(r['from_entity_id']) && !held.entity(r['to_entity_id'])),
+      entities: rowsOf(legacy, 'entities').filter((r) => !held.entity(r['id'])),
+      cooccurrences: rowsOf(legacy, 'cooccurrences').filter((r) => !held.entity(r['entity_a_id']) && !held.entity(r['entity_b_id'])),
     };
   }
   const engine = block['engine.db'];

@@ -399,6 +399,28 @@ describe('the migration wizard when this instance does not start the migration',
 		});
 	}
 
+	// Each code against the other's sentence too: a swap of the two keys fails here.
+	const ERASURE_SENTENCES = {
+		store_erasure_open: 'The erasure of store data on this instance has not finished, so nothing was exported. Start the migration once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.',
+		store_erasure_unreadable: 'lynox could not read whether store data on this instance is being erased, so nothing was exported. Try again later.',
+	} as const;
+	for (const [code, other] of [['store_erasure_open', 'store_erasure_unreadable'], ['store_erasure_unreadable', 'store_erasure_open']] as const) {
+		it(`says ${code} in its own sentence, not the one for ${other}`, async () => {
+			const before = getLocale();
+			setLocale('en');
+			try {
+				await refusedWith(() => new Response(JSON.stringify({ error: 'x', code }), { status: 409, headers: { 'Content-Type': 'application/json' } }));
+				expect(text('migration-error-title')).toBe(t('migration.error_title_not_started'));
+				expect(text('migration-error-detail')).toBe(ERASURE_SENTENCES[code]);
+				expect(text('migration-error-detail')).not.toBe(ERASURE_SENTENCES[other]);
+				expect(q('migration-error-reason')).toBeNull();
+				expect(getRetry()).toBe('none');
+			} finally {
+				setLocale(before);
+			}
+		});
+	}
+
 	for (const lang of ['de', 'en'] as const) {
 		it(`says a refusal without a code in its own words and shows its reason beside it in its own element (${lang})`, async () => {
 			const before = getLocale();
