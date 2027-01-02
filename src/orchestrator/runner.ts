@@ -1329,8 +1329,11 @@ async function executeStep(
     if (options.mockResponses !== undefined || step.runtime === 'mock') {
       r = await spawnMock(step, options.mockResponses ?? new Map());
     } else if (step.runtime === 'pipeline') {
-      r = await spawnPipeline(step, stepContext, config, options.parentTools ?? [], options.depth ?? 0, options.parentPrompt, options.userTimezone, stepCounters, options.parentMemory ?? null, options.autonomy, options.capabilityContract, options.runHistory, options.secretStore, state.runId, options.runTaint, options.parentActiveScopes, options.abortScope, options.isAcceptedParam, options.principal, options.parentToolContext, options.chatOrigin, options.parentChangeset, options.source, { stopSignal: options.stopSignal, endSignal: options.endSignal, endError: options.endError, heldQuestionWait: options.questionWait ?? options.heldQuestionWait });
+      const nested = await spawnPipeline(step, stepContext, config, options.parentTools ?? [], options.depth ?? 0, options.parentPrompt, options.userTimezone, stepCounters, options.parentMemory ?? null, options.autonomy, options.capabilityContract, options.runHistory, options.secretStore, state.runId, options.runTaint, options.parentActiveScopes, options.abortScope, options.isAcceptedParam, options.principal, options.parentToolContext, options.chatOrigin, options.parentChangeset, options.source, { stopSignal: options.stopSignal, endSignal: options.endSignal, endError: options.endError, heldQuestionWait: options.questionWait ?? options.heldQuestionWait });
+      r = nested;
       costUsd = 0; // Cost comes from sub-pipeline steps (tracked individually)
+      // …and counts toward this run's stop if a limit stops it later.
+      noteNestedSpend(state, step.id, false, nested.spentUSD);
     } else if (step.runtime === 'inline') {
       if (!options.parentTools) {
         throw new Error(`Step "${step.id}" uses inline runtime but no parentTools provided`);
@@ -1501,6 +1504,10 @@ async function executeStep(
     // (`formatResult`): under stop the step never enters `outputs`, and under continue its entry
     // there carries no spend, yet it ran and was paid for.
     (state.failedSteps ??= []).push(failedRecord);
+    // What a nested workflow a limit stopped inside this step did and spent counts toward the run's
+    // stop whichever way the run ends from here (a sibling's stop, the owner's stop, the caller's
+    // end), so a run whose nested steps did work is never read as not run and started again.
+    if (err instanceof NestedLimitStopError) noteNestedSpend(state, step.id, err.stop.stepsDone > 0, err.stop.spentUSD);
     if (stepRows && options.runHistory) {
       recordStepRow(options.runHistory, state.runId, step, failedRecord, stepRows, stepModelTier);
     }
@@ -1564,11 +1571,8 @@ async function executeStep(
     // before it kept. It carries the stop as numbers (`LimitStop`), so its readers word it from
     // those and never from the limit's message; a budget whose spend could not be checked is no
     // limit reached and keeps its message.
-    //
-    // A nested workflow that met a limit inside this step stops the run at the same limit. What its
-    // steps did and spent counts toward the run's stop whichever cause the run names (a sibling may
-    // have stopped it first), so a run whose nested steps did work is never read as not run.
-    if (err instanceof NestedLimitStopError) noteNestedStop(state, step.id, err.stop);
+    // A nested workflow that met a limit inside this step stops the run at the same limit
+    // (`NestedLimitStopError`, noted with the step's record above).
     if (err instanceof StepBudgetCapError || err instanceof StepRunLimitError || err instanceof NestedLimitStopError) {
       stoppedOnFailure.add(state);
       if (state.status === 'running') {
@@ -1649,16 +1653,23 @@ function stopAtRunLimit(stepId: string, counters: SessionCounters, estimateUSD: 
 }
 
 /**
- * The steps of a run whose nested workflow a limit stopped inside them, by step id: whether any of
- * the nested steps did work, and what they spent. The step's own record carries no spend (the
- * nested run books its own), so the run's stop reads both from here (`stepsDoneOf`, `runSpentOf`).
+ * The steps of a run that ran a nested workflow, by step id: what the nested steps spent, and, for
+ * one a limit stopped inside, whether any of them did work. The step's own record carries no spend
+ * (the nested run books its own), so the run's stop reads both from here (`stepsDoneOf`,
+ * `runSpentOf`). A nested workflow that completed counts as done through its output (`ran` false).
  */
-const nestedStops = new WeakMap<RunState, Map<string, { readonly ran: boolean; readonly spentUSD: number }>>();
+const nestedSpend = new WeakMap<RunState, Map<string, { readonly ran: boolean; readonly spentUSD: number }>>();
 
-function noteNestedStop(state: RunState, stepId: string, stop: LimitStop): void {
-  let byStep = nestedStops.get(state);
-  if (byStep === undefined) { byStep = new Map(); nestedStops.set(state, byStep); }
-  byStep.set(stepId, { ran: stop.stepsDone > 0, spentUSD: stop.spentUSD });
+function noteNestedSpend(state: RunState, stepId: string, ran: boolean, spentUSD: number): void {
+  let byStep = nestedSpend.get(state);
+  if (byStep === undefined) { byStep = new Map(); nestedSpend.set(state, byStep); }
+  byStep.set(stepId, { ran, spentUSD });
+}
+
+/** What a run's steps have cost, nested workflows' steps included: read by `spawnPipeline` for
+ *  the step that ran the nested run. */
+export function nestedRunSpentUSD(state: RunState): number {
+  return runSpentOf(state);
 }
 
 /** Which limit a step's error stopped the run at, or undefined: no limit, or a budget whose spend
@@ -1677,18 +1688,18 @@ function limitKindOf(err: unknown): LimitStopKind | undefined {
 function stepsDoneOf(state: RunState): number {
   let done = 0;
   for (const o of state.outputs.values()) if (!o.skipped && (o.error === undefined || o.error === '')) done++;
-  for (const n of nestedStops.get(state)?.values() ?? []) if (n.ran) done++;
+  for (const n of nestedSpend.get(state)?.values() ?? []) if (n.ran) done++;
   return done;
 }
 
 /** What the run's steps have cost so far: what finished and what failed, each once, and what the
- *  nested steps of a step a limit stopped inside spent. */
+ *  steps of their nested workflows spent. */
 function runSpentOf(state: RunState): number {
   let spent = 0;
   const failed = new Map((state.failedSteps ?? []).map((r) => [r.stepId, r.costUsd] as const));
   for (const [id, o] of state.outputs) spent += failed.get(id) ?? o.costUsd;
   for (const [id, cost] of failed) if (!state.outputs.has(id)) spent += cost;
-  for (const n of nestedStops.get(state)?.values() ?? []) spent += n.spentUSD;
+  for (const n of nestedSpend.get(state)?.values() ?? []) spent += n.spentUSD;
   return spent;
 }
 

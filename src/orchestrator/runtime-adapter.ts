@@ -1986,8 +1986,8 @@ export async function spawnPipeline(
    *  the holding run's question channel, so an unanswered or withdrawn question of that run starts
    *  no further sub-step either (`RunManifestOptions.heldQuestionWait`). */
   parentEnd?: { stopSignal?: AbortSignal | undefined; endSignal?: AbortSignal | undefined; endError?: string | undefined; heldQuestionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined } | undefined,
-): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number }> {
-  const { runManifest } = await import('./runner.js');
+): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number; spentUSD: number }> {
+  const { runManifest, nestedRunSpentUSD } = await import('./runner.js');
 
   const MAX_DEPTH = 3;
   if (depth + 1 > MAX_DEPTH) {
@@ -2159,5 +2159,7 @@ export async function spawnPipeline(
     tokensIn: totalTokensIn,
     tokensOut: totalTokensOut,
     durationMs: Date.now() - startTime,
+    // What the nested steps spent, theirs booked under the nested run: the holding run's stop counts it.
+    spentUSD: nestedRunSpentUSD(state),
   };
 }

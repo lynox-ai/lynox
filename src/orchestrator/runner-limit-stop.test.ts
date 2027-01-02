@@ -271,6 +271,38 @@ describe('a nested workflow that meets the limit inside its step', () => {
     expect(runRow(state.runId).status).toBe(LIMIT_STOPPED_RUN);
   });
 
+  it('a nested workflow that completed before the stop counts as done, with what its steps spent', async () => {
+    // Nested steps a then b fit; the outer run's next step meets the limit per run.
+    const cap = stepEstimate() + stepCost() * 1.5;
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: cap });
+    const manifest: Manifest = { ...nested('stop'), agents: [
+      { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b', input_from: ['a'] }] },
+      { id: 'after', agent: 'after', runtime: 'inline', task: 'Do after' },
+    ] };
+    const state = await run(manifest);
+    expect(mockSpawnInline).toHaveBeenCalledTimes(2);
+    const stop = limitStopOf(state);
+    expect(stop).toMatchObject({ limit: 'run', capUSD: cap, stepsDone: 1, stepsTotal: 2 });
+    expect(stop?.spentUSD).toBeCloseTo(stepCost() * 2, 10);
+  });
+
+  it('a nested step that did work counts although a sibling stopped the run first', async () => {
+    // Two nested workflows side by side under one limit: the first nested step to start takes the
+    // room, every other meets the limit at once, so the workflow without work stops the run first.
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 1.5 });
+    mockSpawnInline.mockReset();
+    mockSpawnInline.mockImplementation(later);
+    const manifest: Manifest = { ...nested('stop'), manifest_version: '1.1', execution: 'parallel', agents: [
+      { id: 'n1', agent: 'n1', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b' }] },
+      { id: 'n2', agent: 'n2', runtime: 'pipeline', pipeline: [{ id: 'c', task: 'Do c' }, { id: 'd', task: 'Do d' }] },
+    ] };
+    const state = await run(manifest);
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    const stop = limitStopOf(state);
+    expect(stop).toMatchObject({ limit: 'run', stepsDone: 1, stepsTotal: 2 });
+    expect(stop?.spentUSD).toBeCloseTo(stepCost(), 10);
+  });
+
   it('nothing of the nested workflow ran: the outer run stops with no step done and nothing spent', async () => {
     // The nested workflow's first step already meets the limit per run.
     configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() / 2 });

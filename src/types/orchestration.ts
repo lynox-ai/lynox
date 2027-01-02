@@ -133,7 +133,8 @@ export type LimitStopKind = 'run' | 'daily' | 'monthly';
  *
  * A step that runs a nested workflow which met the limit inside counts as done once any of the nested
  * steps did, and what they spent counts in `spentUSD` ({@link NestedLimitStopError}): their work
- * happened, and a run read as not run would be started again and repeat it.
+ * happened, and a run read as not run would be started again and repeat it. What the steps of a
+ * nested workflow that completed spent counts in `spentUSD` too.
  */
 export interface LimitStop {
   readonly limit: LimitStopKind;
