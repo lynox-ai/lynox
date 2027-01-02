@@ -541,7 +541,10 @@ function measureStaticPrefixTokens(): number {
 // its ghost icon in the web app); the remember tool's description says the same for one thing and
 // names private mode instead of promising restraint. The "forget that" rule went into the
 // durable-memory suffix, which this measurement does not include.
-const STATIC_PREFIX_BUDGET = 24369;
+// 2027-01-02: +31 (24369 → 24400, measured at this change; the api_setup description and its action
+// list the only prefix changes) — the action retry_erasure, the owner's way to start a store
+// connection's erasure that failed again, as the owner's pushes and refusals now name it.
+const STATIC_PREFIX_BUDGET = 24400;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

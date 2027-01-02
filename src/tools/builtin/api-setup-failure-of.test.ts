@@ -160,6 +160,7 @@ describe('api_setup answers the reader reads as done', () => {
       'Token exchange OK. access_token ',
       'Token exchange OK. access_token ',
       'none',
+      'none',
       'restorable',
       'x Check auth.oauth.scope against',
       'x Do not call fetch_token again ',

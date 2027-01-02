@@ -108,10 +108,10 @@ function registry(extra: readonly ContainedSink[] = []): ContainedSinkRegistry {
   return r;
 }
 
-function erasureWith(reg: ContainedSinkRegistry = registry(), apiStore: () => ErasureApiStore | null = () => store): ContainmentErasure {
+function erasureWith(reg: ContainedSinkRegistry = registry(), apiStore: () => ErasureApiStore | null = () => store, onFailed?: (id: string) => void): ContainmentErasure {
   return new ContainmentErasure({
     db: engine.getDb(), mirror, apiStore, containment: () => containment, secretStore: () => secrets(),
-    runs: () => null, waitBoundMs: 30, historyDb: () => history.getDb(), sinks: () => reg,
+    runs: () => null, waitBoundMs: 30, historyDb: () => history.getDb(), sinks: () => reg, onFailed,
   });
 }
 
@@ -255,6 +255,56 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(store.storedProfile(X)).toBeDefined();
     expect(vault.get(xAccess)).toBe(X_TOKEN);
     expect(openMarks()).toBe(1);
+  });
+
+  it('tells the owner once when a run ends failed, again when a retry ends failed, and not while it runs on', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    const refusing = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === 'deleteRefusal') return () => 'held by an unreadable entry';
+        const v: unknown = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const told: string[] = [];
+    // begin asks the store before the mark; the run asks the refusing one at step (5).
+    let asked: ErasureApiStore = store;
+    const e = erasureWith(registry(), () => asked, (id) => told.push(id));
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    asked = refusing;
+    await e.runOnce(begun.id);
+    expect(row(begun.id)).toMatchObject({ state: 'failed', failed_step: 'profile' });
+    expect(told).toEqual([begun.id]);
+    expect(e.failedOpen()).toBe(true);
+    expect(e.failedFor(X)).toBe(true);
+    expect(e.retryFor(X)).toBe('started');
+    await e.runOnce(begun.id);
+    expect(told).toEqual([begun.id, begun.id]);
+    // A listener that throws does not stop the run: nothing after it reads as a run that stopped.
+    const throwing = erasureWith(registry(), () => refusing, () => { throw new Error('push'); });
+    expect(throwing.retryFor(X)).toBe('started');
+    stderr.mockClear();
+    await throwing.runOnce(begun.id);
+    expect(row(begun.id)).toMatchObject({ state: 'failed', failed_step: 'profile' });
+    expect(stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('the run stopped'))).toEqual([]);
+  });
+
+  it('tells the owner when the last counted attempt ends a run failed', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    const told: string[] = [];
+    let asked: ErasureApiStore | null = store;
+    const e = erasureWith(registry(), () => asked, (id) => told.push(id));
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    // Without a profile store step (5) stops short; one attempt before the bound, the next one ends it.
+    asked = null;
+    await e.runOnce(begun.id);
+    engine.getDb().prepare("UPDATE containment_erasures SET attempts = ?, state = 'running', failed_step = NULL WHERE id = ?").run(E6_MAX_ATTEMPTS - 1, begun.id);
+    told.length = 0;
+    await e.runOnce(begun.id);
+    expect(row(begun.id)).toMatchObject({ state: 'failed', attempts: E6_MAX_ATTEMPTS });
+    expect(told).toEqual([begun.id]);
   });
 
   for (const [label, reshape] of [
@@ -509,13 +559,16 @@ describe('a store connection\'s erasure and the profile files from before engine
     const path = plant(X, 'old.json');
     // The file system refuses the rename: the pass cannot delete.
     fsFault.renameFrom = path;
-    const e = erasureWith();
+    const told: string[] = [];
+    const e = erasureWith(registry(), () => store, (failedId) => told.push(failedId));
     const id = await begin(e);
     expect(row(id)).toMatchObject({ state: 'running', phase: 'vault_purged' });
     expect(sink(id)).toEqual({ state: 'pending', count: 1, code: 'EACCES' });
     expect(openMarks()).toBe(1);
     for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
     expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'files' });
+    // Told too: the sweep starts it again only once the directory is empty, which may need the owner.
+    expect(told).toEqual([id]);
 
     fsFault.renameFrom = null;
     sweep(e);

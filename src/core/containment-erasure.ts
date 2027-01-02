@@ -188,6 +188,31 @@ export function storeUnreadableText(provisioned: boolean = isProvisionedInstance
 export const STORE_REMOVAL_OWNER_ONLY_TEXT =
   'Only the owner can remove a store connection, since removing it erases what lynox holds from that store. Nothing was changed.';
 
+// owner text: someone other than the owner asked to start a failed store erasure again.
+export const STORE_RETRY_OWNER_ONLY_TEXT = "Only the owner can start a store connection's erasure again. Nothing was changed.";
+
+/** The most store connections {@link failedErasureNote} names. */
+export const FAILED_ERASURE_NOTE_MAX = 5;
+/** The form an API connection's id takes; api_setup refuses any other. */
+export const CONNECTION_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * The line an owner's turn carries while store erasures failed and keep their mark: the push
+ * asks the owner to have lynox start them again, and it names none, so the model is told which
+ * and with what. Model-facing only; null when none failed. Only ids of the form a connection id
+ * takes can appear.
+ */
+export function failedErasureNote(ids: readonly string[]): string | null {
+  const named = ids.filter((id) => CONNECTION_ID_PATTERN.test(id)).slice(0, FAILED_ERASURE_NOTE_MAX);
+  if (named.length === 0) return null;
+  const when = 'When the user asks to start the erasure of store data again, or says it is stuck or has stopped,';
+  if (named.length === 1) {
+    return `Instance state: the erasure of store connection "${named[0]}" failed and has stopped. ${when} call api_setup with action "retry_erasure" and id "${named[0]}". The user need not name the store.`;
+  }
+  const list = named.map((id) => `"${id}"`).join(', ');
+  return `Instance state: the erasures of store connections ${list} failed and have stopped. ${when} call api_setup with action "retry_erasure" once for each of these ids, unless the user names only some of them. Then tell the user, for each connection by its id, what the call answered.`;
+}
+
 /**
  * Whether `id` names a store connection: its stored profile (registered or held back by the boot)
  * is of a store preset, or a container is contained for it in either record (a thread the user
@@ -454,6 +479,8 @@ export interface ContainmentErasureDeps {
   /** {@link ERASURE_WAIT_BOUND_MS} unless a test shortens it. */
   readonly waitBoundMs?: number | undefined;
   readonly now?: (() => Date) | undefined;
+  /** Told once a run ends failed and keeps its mark, so the owner can hear of it; never throws into the run. */
+  readonly onFailed?: ((id: string) => void) | undefined;
 }
 
 /** Points a test can step in at. Never set in production. */
@@ -665,6 +692,48 @@ export class ContainmentErasure {
     return containersFor(this.deps.db, this.deps.mirror, kind, connectionId);
   }
 
+  /**
+   * {@link ContainmentErasureDeps.onFailed} for a run that just ended failed, at any step; a throw
+   * there stays there. One failed at the `files` step is told too: the sweep starts it again only
+   * once the profile directory is empty, and an entry left there needs the owner.
+   */
+  private toldFailed(id: string): void {
+    try { this.deps.onFailed?.(id); } catch { /* the owner's notice must not end the run's bookkeeping */ }
+  }
+
+  /**
+   * The owner's retry of the failed erasure of `connectionId`, the way the chat reaches it: the open
+   * run of that connection, or its unreadable record (which {@link retry} answers as such).
+   */
+  retryFor(connectionId: string): 'not_found' | 'not_failed' | 'unreadable' | 'started' {
+    const id = this.openRowId('api', connectionId) ?? this.unreadableRecordId('api', connectionId);
+    return id === null ? 'not_found' : this.retry(id);
+  }
+
+  /** Whether an erasure still holds its mark after it ended failed: the one the owner has to start again. */
+  failedOpen(): boolean {
+    return this.deps.db.prepare("SELECT 1 FROM containment_erasures WHERE released_at IS NULL AND state = 'failed' LIMIT 1").get() !== undefined;
+  }
+
+  /** The connections whose erasure ended failed and keeps its mark, oldest first, at most {@link FAILED_ERASURE_NOTE_MAX}. */
+  failedIds(): string[] {
+    return (this.deps.db.prepare(
+      "SELECT connection_id FROM containment_erasures WHERE kind = 'api' AND released_at IS NULL AND state = 'failed' ORDER BY marked_at, id LIMIT ?",
+    ).all(FAILED_ERASURE_NOTE_MAX) as Array<{ connection_id: string }>).map((r) => r.connection_id);
+  }
+
+  /** Whether the erasure `id` still keeps its mark after it ended failed. */
+  failedStill(id: string): boolean {
+    const row = this.read(id);
+    return row !== undefined && row.state === 'failed' && row.releasedAt === null;
+  }
+
+  /** Whether the open run of `connectionId` ended failed. */
+  failedFor(connectionId: string): boolean {
+    const id = this.openRowId('api', connectionId);
+    return id !== null && this.read(id)?.state === 'failed';
+  }
+
   private openRowId(kind: string, connectionId: string): string | null {
     const row = this.deps.db.prepare(
       'SELECT id FROM containment_erasures WHERE kind = ? AND connection_id = ? AND released_at IS NULL',
@@ -762,13 +831,15 @@ export class ContainmentErasure {
       return;
     }
     if (end.kind === 'failed') {
-      db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id);
+      const moved = db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id).changes;
       process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step}; the mark stays until the owner retries it\n`);
+      if (moved > 0) this.toldFailed(id);
     } else {
       const r = db.prepare("UPDATE containment_erasures SET attempts = attempts + 1 WHERE id = ? AND state = 'running' RETURNING attempts").get(id) as { attempts: number } | undefined;
       if (r !== undefined && r.attempts >= E6_MAX_ATTEMPTS) {
-        db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id);
+        const moved = db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id).changes;
         process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step} after ${String(r.attempts)} attempts; the mark stays until the owner retries it\n`);
+        if (moved > 0) this.toldFailed(id);
       }
     }
     // The contents go from `own_done` on (engine.db's at `engine_done`, history.db's at
@@ -1467,17 +1538,24 @@ export function storeErasureFilesText(count: number, provisioned: boolean = isPr
 }
 
 // owner text: a migration import while a store connection is being erased.
-export function storeErasureImportRefusal(provisioned: boolean = isProvisionedInstance()): string {
+export function storeErasureImportRefusal(provisioned: boolean = isProvisionedInstance(), failed = false): string {
+  if (failed) return `${STORE_ERASURE_FAILED_HEAD}, and an import would replace that erasure's record. Nothing was imported or changed. ${STORE_ERASURE_RETRY_ASK} Once the erasure is through, import again.`;
   const head = 'lynox is erasing the data of a store connection on this instance, and an import would replace that erasure\'s record. Nothing was imported or changed. Import again once the erasure has finished.';
   return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
 }
 
 /**
- * Whether the owner can reach the retry of a failed erasure from the app. Until that way exists the
- * erasure's view names neither the day its last local backup goes nor the retry: a sentence must not
- * send the owner down a way they cannot see. The change that builds the way turns this on.
+ * Whether the owner can reach the retry of a failed erasure from the app. Until that way existed the
+ * erasure's view named neither the day its last local backup goes nor the retry: a sentence must not
+ * send the owner down a way they cannot see. The way is the chat: `api_setup` `retry_erasure`, the
+ * owner's only, as the start of the erasure is.
  */
-export const ERASURE_RETRY_REACHABLE: boolean = false;
+export const ERASURE_RETRY_REACHABLE: boolean = true;
+
+// owner text: how the texts for an erasure that failed and keeps its mark begin.
+const STORE_ERASURE_FAILED_HEAD = "A store connection's erasure on this instance failed and has stopped";
+// owner text: the way on from an erasure that failed, the same on every instance.
+const STORE_ERASURE_RETRY_ASK = 'Ask lynox in the chat to start it again.';
 
 // owner text: the last local backup goes at its age limit while a store connection's erasure stays failed.
 export function lastBackupGoesText(goesAt: Date): string {
@@ -1506,13 +1584,15 @@ export function lastBackupNotice(
 }
 
 // owner text: a backup refused while a store connection's data is being erased.
-export function storeErasureBackupRefusal(provisioned: boolean = isProvisionedInstance()): string {
+export function storeErasureBackupRefusal(provisioned: boolean = isProvisionedInstance(), failed = false): string {
+  if (failed) return `${STORE_ERASURE_FAILED_HEAD}, and a backup would carry that data on. No backup was made. ${STORE_ERASURE_RETRY_ASK} Once the erasure is through, lynox makes backups again.`;
   const head = 'lynox is erasing the data of a store connection on this instance, and a backup would carry that data on past the erasure. No backup was made. lynox makes backups again once the erasure has finished.';
   return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
 }
 
 // owner text: a backup restore refused while a store connection's data is being erased.
-export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedInstance()): string {
+export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedInstance(), failed = false): string {
+  if (failed) return `${STORE_ERASURE_FAILED_HEAD}, and a restore would replace that erasure's record. Nothing was restored or changed. ${STORE_ERASURE_RETRY_ASK} Once the erasure is through, restore again.`;
   const head = 'lynox is erasing the data of a store connection on this instance, and a restore would replace that erasure\'s record. Nothing was restored or changed. Restore again once the erasure has finished.';
   return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
 }
@@ -1540,6 +1620,24 @@ export function erasureStampInFile(path: string): string | null {
     return (row.open ?? 0) > 0 ? null : `${String(row.n)}:${String(row.last)}`;
   } catch (err) {
     return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : null;
+  } finally {
+    try { db?.close(); } catch { /* read-only handle */ }
+  }
+}
+
+/**
+ * Whether the engine.db file at `path` holds a mark whose erasure ended failed: the owner has to start
+ * it again, and a refusal says so instead of telling them to wait. Read-only; a file that is not
+ * there or cannot be read answers false, and the refusal keeps the text for an erasure under way.
+ */
+export function erasureFailedInFile(path: string): boolean {
+  if (!existsSync(path)) return false;
+  let db: Database.Database | null = null;
+  try {
+    db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
+    return db.prepare("SELECT 1 FROM containment_erasures WHERE released_at IS NULL AND state = 'failed' LIMIT 1").get() !== undefined;
+  } catch {
+    return false;
   } finally {
     try { db?.close(); } catch { /* read-only handle */ }
   }

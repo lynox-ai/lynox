@@ -61,6 +61,8 @@ export async function sweepBackupAge(
   manager: Pick<BackupManager, 'busy' | 'refreshNewest' | 'pruneBackups' | 'pastBound' | 'checksHeld' | 'removalHeld' | 'removePastBound' | 'lastGoesAt' | 'freshOwed'>,
   dataDir: string,
   log: (line: string) => void,
+  /** Told the day the last backup goes, from five days before, so the owner can hear of it too. */
+  onLastGoes?: (goesAt: Date) => void,
 ): Promise<BackupAgeSweepOutcome> {
   try {
     if (manager.busy || replaced(dataDir)) return 'waited';
@@ -96,6 +98,7 @@ export async function sweepBackupAge(
       const goes = manager.lastGoesAt();
       if (goes !== null && at.getTime() >= goes.getTime() - BACKUP_HOLD_WARN_MS) {
         log(`[lynox:backup] The last backup goes at its age limit on ${goes.toISOString().slice(0, 10)} without a fresh one: the open deletion of a store connection's data holds it back. Starting the failed deletion again ends this\n`);
+        onLastGoes?.(goes);
         return 'failed';
       }
     }
