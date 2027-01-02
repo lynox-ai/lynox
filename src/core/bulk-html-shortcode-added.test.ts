@@ -312,6 +312,33 @@ describe('a value the before-image holds where WordPress does not run it', () =>
       .toMatchObject({ ok: true });
   });
 
+  it('reads a pair that opens inside a shorter reading\'s pair and closes after it', () => {
+    // Where `a` and `c` are registered, WordPress reads `[a.b]` as `a` up to `[/a]` and then runs `[c]` up to `[/c]`.
+    const run = (address: string) => check(
+      `<p>[a][/a] [c][/c] [a.b]${address}[/a.b]</p>`, `<p>[a.b]X[/a][c]${address}[/a.b][/c] [a]</p>`, true);
+    expect(run('evil.example/x')).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(run('https://shop.example.com/x')).toMatchObject({ ok: true });
+  });
+
+  it('reads a pair that opens inside another pair and closes after it', () => {
+    // Where `outer` is not registered, WordPress runs `[embed]` up to `[/embed]`, past `[/outer]`.
+    const run = (address: string) => check(
+      `<p>[outer][/outer] [embed][/embed] [y /]${address}</p>`, `<p>[outer][embed]${address}[y /][/outer][/embed]</p>`, true);
+    expect(run('evil.example/x')).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(run('https://shop.example.com/x')).toMatchObject({ ok: true });
+  });
+
+  it('holds a pair across another pair that the value keeps, and refuses a value with too many to read', () => {
+    const across = '[outer][embed]partner.example/x[y /][/outer][/embed]';
+    expect(check(`<p>Hallo</p><p>${across}</p>`, `<p>Neu</p><p>${across}</p>`, true)).toMatchObject({ ok: true });
+    const value = (n: number) => {
+      const names = Array.from({ length: n }, (_, k) => `b${String(k)}`);
+      return `<p>[o]${names.map((b) => `[${b}]`).join('')}[/o]${names.map((b) => `[/${b}]`).join('')}</p>`;
+    };
+    expect(check('<p>x</p>', value(60), false)).toMatchObject({ ok: false, reason: 'shortcode_unreadable' });
+    expect(check('<p>x</p>', value(2), false)).toMatchObject({ ok: true });
+  });
+
   it('holds a pair\'s text apart from the attributes of its tag only where the shop runs no shortcodes', () => {
     const was = '<p>[x link="0"]partner.example/x[/x]</p>';
     const now = '<p>[x link="1"]partner.example/x[/x]</p>';
