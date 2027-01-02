@@ -201,6 +201,14 @@ describe('every value box has its own edges for a screen reader', () => {
 		expect(host.textContent?.trim()).toBe(`Öffnen: ${UNCHECKED_WORDS.bare('shop.example.ch')}?`);
 	});
 
+	it('a box in a link that took the frame\'s marks in has no edges either', () => {
+		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Öffnen: [„' }, { kind: 'value', text: 'shop.example.ch' }, { kind: 'frame', text: '“](https://shop.example.ch)?' }], 'Wert');
+		const link = host.querySelector('a');
+		expect(link?.querySelector('bdi[data-foreign-value]'), 'positive control: the box is in the link').not.toBeNull();
+		expect(link?.textContent, 'positive control: the marks moved into the box').toBe('„shop.example.ch“');
+		expect(link?.textContent).not.toMatch(/[\u27E6\u27E7]/u);
+	});
+
 	it('a confirmation\'s field names its boxes as its caller gives the name', () => {
 		app = mount(PromptParts, { target: host, props: { segs: boxedSegments([{ kind: 'frame', text: 'To „' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '“?' }]), boxName: 'Value' } });
 		flushSync();
