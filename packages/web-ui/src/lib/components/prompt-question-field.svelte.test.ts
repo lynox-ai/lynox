@@ -568,7 +568,7 @@ describe('a value in the field of a confirmation', () => {
 			const segments = guard(v);
 			await ask(segments);
 			const field = boxes().at(-1)!;
-			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+			const doc = new DOMParser().parseFromString(renderPromptSegments(segments, 'Value'), 'text/html');
 			const marked = doc.querySelector('bdi[data-foreign-value]')!;
 			expect(shape(field), v).toEqual(shape(marked));
 			expect(field.className).toBe(marked.className);
@@ -590,7 +590,7 @@ describe('a value in the field of a confirmation', () => {
 			host.replaceChildren();
 			await ask(segments);
 			const inField = host.querySelector('[data-value-tail]');
-			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+			const doc = new DOMParser().parseFromString(renderPromptSegments(segments, 'Value'), 'text/html');
 			const inMarkup = doc.querySelector('[data-value-tail]');
 			const label = segments.map((x) => x.text).join('');
 			if (row === null) {

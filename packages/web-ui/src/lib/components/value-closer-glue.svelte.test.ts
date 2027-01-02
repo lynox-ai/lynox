@@ -38,7 +38,7 @@ function heldAtEnd(el: Element): boolean {
 }
 const frame = (text: string) => ({ kind: 'frame' as const, text });
 const value = (text: string) => ({ kind: 'value' as const, text });
-const markup = (segments: Array<{ kind: 'frame' | 'value'; text: string }>): Document => new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+const markup = (segments: Array<{ kind: 'frame' | 'value'; text: string }>): Document => new DOMParser().parseFromString(renderPromptSegments(segments, 'Value'), 'text/html');
 
 describe('the @ that ends a piece of an account stays with the character before it', () => {
 	it('cuts a piece so its @ is held with the character before it, and the parts join to the piece', () => {

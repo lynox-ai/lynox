@@ -16,17 +16,17 @@ const value = (text: string): RenderablePromptSegment => ({ kind: 'value', text 
 const parse = (html: string): HTMLElement => new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html').body;
 /** What a box shows: its text without the frame's marks it holds for a screen reader and a copy only. */
 const seen = (e: Element | null): string => { if (e === null) return '(no box)'; const c = e.cloneNode(true) as Element; for (const m of c.querySelectorAll('.sr-only')) m.remove(); return c.textContent ?? ''; };
-const box = (segments: RenderablePromptSegment[]): string => seen(parse(renderPromptSegments(segments)).querySelector('bdi[data-foreign-value]'));
-const prose = (text: string): string => parse(renderPromptSegments([value(text)])).textContent ?? '';
+const box = (segments: RenderablePromptSegment[]): string => seen(parse(renderPromptSegments(segments, 'Value')).querySelector('bdi[data-foreign-value]'));
+const prose = (text: string): string => parse(renderPromptSegments([value(text)], 'Value')).textContent ?? '';
 /** A frame that carries the slot: the reading does not reconcile, so the degraded rendering runs. */
-const degraded = (segments: RenderablePromptSegment[]): string => renderPromptSegments([frame(`Host${VALUE_SLOT}: `), ...segments]);
+const degraded = (segments: RenderablePromptSegment[]): string => renderPromptSegments([frame(`Host${VALUE_SLOT}: `), ...segments], 'Value');
 const rlo = '&#x202E;moc&#x2E;knab';
 /** A character no reader sees, other than a line break the prose keeps. */
 const UNSEEN = /[\p{Cc}\p{Cf}\u2028\u2029](?<!\n)/u;
 
 describe('an entity in a value set apart from its frame is text', () => {
 	it('shows an entity in a boxed value as written, so no override turns the value around', () => {
-		const out = parse(renderPromptSegments([frame('Send to '), value(rlo), frame('?')]));
+		const out = parse(renderPromptSegments([frame('Send to '), value(rlo), frame('?')], 'Value'));
 		expect(seen(out.querySelector('bdi[data-foreign-value]'))).toBe(rlo);
 		expect(out.textContent).not.toContain('\u202E');
 	});
@@ -51,9 +51,9 @@ describe('an entity in a value set apart from its frame is text', () => {
 	});
 
 	it('keeps the entity as text where the value has no box: a quote, a code block, a tag', () => {
-		expect(parse(renderPromptSegments([frame('Note:\n\n> '), value(rlo)])).textContent).toContain(rlo);
-		expect(parse(renderPromptSegments([frame('```\n'), value(rlo), frame('\n```')])).textContent).toContain(rlo);
-		const link = parse(renderPromptSegments([frame('See [docs](https://example.com "'), value(rlo), frame('") now')])).querySelector('a');
+		expect(parse(renderPromptSegments([frame('Note:\n\n> '), value(rlo)], 'Value')).textContent).toContain(rlo);
+		expect(parse(renderPromptSegments([frame('```\n'), value(rlo), frame('\n```')], 'Value')).textContent).toContain(rlo);
+		const link = parse(renderPromptSegments([frame('See [docs](https://example.com "'), value(rlo), frame('") now')], 'Value')).querySelector('a');
 		expect(link?.getAttribute('title')).toBe(rlo);
 	});
 
@@ -113,13 +113,13 @@ describe('the model\'s own prose, a value that is the whole question', () => {
 	});
 
 	it('keeps its line breaks and a joiner real text puts between two parts of an emoji', () => {
-		const html = renderPromptSegments([value('Line one\nLine two 👩\u200D💻')]);
+		const html = renderPromptSegments([value('Line one\nLine two 👩\u200D💻')], 'Value');
 		expect(html).toContain('<br>');
 		expect(parse(html).textContent).toContain('👩\u200D💻');
 	});
 
 	it('degrades with only a visible entity read, and a raw hidden character as its code point', () => {
-		const out = renderPromptSegments([value(`Tom &amp; Jerry &#x202E;x\u200By${VALUE_SLOT}`)]);
+		const out = renderPromptSegments([value(`Tom &amp; Jerry &#x202E;x\u200By${VALUE_SLOT}`)], 'Value');
 		const text = parse(out).textContent ?? '';
 		expect(text).toContain('Tom & Jerry &#x202E;x');
 		expect(text).toContain(printCodePoint('\u200B', true));
@@ -165,7 +165,7 @@ describe('a slot character in a value stands as its code point, on every place t
 	});
 
 	it('in a quote, where a mail\'s text stands', () => {
-		const text = parse(renderPromptSegments([frame('Text:\n\n> '), value(`Hallo${VALUE_SLOT}Welt`)])).textContent ?? '';
+		const text = parse(renderPromptSegments([frame('Text:\n\n> '), value(`Hallo${VALUE_SLOT}Welt`)], 'Value')).textContent ?? '';
 		expect(text).toContain(`Hallo${mark}Welt`);
 		expect(text).not.toContain(VALUE_SLOT);
 	});
@@ -189,7 +189,7 @@ describe('a slot character in a value stands as its code point, on every place t
 		const block = buildBodyBlock('Pay 1234\u202E5678 now, x\u27E8y', 'en');
 		const engine = promptSegments(block).filter((s) => s.kind === 'value').map((s) => s.text);
 		expect(engine).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
-		const card = parse(renderPromptSegments(promptSegments(block).map((s) => ({ kind: s.kind, text: s.text }))));
+		const card = parse(renderPromptSegments(promptSegments(block).map((s) => ({ kind: s.kind, text: s.text })), 'Value'));
 		expect(card.querySelector('blockquote')?.textContent).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
 		expect(flattenPrompt(block)).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
 		expect(card.textContent).not.toContain('⟨U+27E8⟩U+');

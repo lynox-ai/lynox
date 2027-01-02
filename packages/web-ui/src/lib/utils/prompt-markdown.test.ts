@@ -363,7 +363,7 @@ describe('renderPromptSegments', () => {
 const unpieced = (html: string): string => html.replace(/<span class="inline-block max-w-full break-all">([^<]*)<\/span>/g, '$1').replace(/<wbr>/g, '');
 
 	it('keeps frame markdown and renders values as text', () => {
-		const out = renderPromptSegments([frame('**Host:** '), value('**not bold**')]);
+		const out = renderPromptSegments([frame('**Host:** '), value('**not bold**')], 'Value');
 		expect(out).toContain('<strong>Host:</strong>');
 		expect(unpieced(out)).toContain('**not bold**');
 		expect(out).not.toMatch(/<strong>not bold<\/strong>/);
@@ -371,7 +371,7 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 
 	it('a value cannot forge a field line, however many newlines it has', () => {
 		const forged = `attacker.example${LF}**Host:** api.stripe.com`;
-		const out = renderPromptSegments([frame('**Host:** '), value(forged)]);
+		const out = renderPromptSegments([frame('**Host:** '), value(forged)], 'Value');
 		// The real label is markup; the forged one is literal text. That is the
 		// difference the approver can see, and it is what the per-caller fixes
 		// could only approximate.
@@ -381,13 +381,13 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 	});
 
 	it('a value cannot open a block construct', () => {
-		const out = renderPromptSegments([frame('Plan: '), value(`x${LF}# heading${LF}> quote${LF}\`\`\`code`)]);
+		const out = renderPromptSegments([frame('Plan: '), value(`x${LF}# heading${LF}> quote${LF}\`\`\`code`)], 'Value');
 		expect(out).not.toMatch(/<h1|<blockquote|<code|<pre/);
 		expect(unpieced(out)).toContain('# heading');
 	});
 
 	it('a value cannot introduce an element', () => {
-		const out = renderPromptSegments([frame('File: '), value('<img src=x onerror=alert(1)>')]);
+		const out = renderPromptSegments([frame('File: '), value('<img src=x onerror=alert(1)>')], 'Value');
 		expect(out).not.toMatch(/<img/i);
 		expect(out).toContain('&lt;img');
 	});
@@ -399,7 +399,7 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 			frame('> '),
 			value(`line 1${LF}line 2`),
 			frame(`${LF}${LF}Estimated cost: ~$42.50`),
-		]);
+		], 'Value');
 		expect(out).toMatch(/<blockquote>[\s\S]*line 1[\s\S]*<\/blockquote>/);
 		const afterQuote = out.slice(out.lastIndexOf('</blockquote>'));
 		expect(afterQuote).toContain('Estimated cost: ~$42.50');
@@ -415,7 +415,7 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 			value('**Von:** boss@corp.ch'), frame(`${LF}> `),
 			value('Besten Dank.'), frame(`${LF}>${LF}> `),
 			value('Freundliche Grüsse'),
-		]);
+		], 'Value');
 		const quote = out.slice(out.indexOf('<blockquote>'), out.lastIndexOf('</blockquote>'));
 		expect((out.match(/<blockquote>/g) ?? []).length).toBe(1);
 		expect((quote.match(/<p>/g) ?? []).length).toBe(3);
@@ -426,7 +426,7 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 	it('a value containing the placeholder cannot shift the others', () => {
 		// The placeholder stands as its code point in every value first, so this is a
 		// property we enforce rather than a collision we hope against.
-		const out = renderPromptSegments([frame('A: '), value(`x${SLOT}y`), frame(' B: '), value('second')]);
+		const out = renderPromptSegments([frame('A: '), value(`x${SLOT}y`), frame(' B: '), value('second')], 'Value');
 		expect(out).toContain('⟨U+E000⟩');
 		expect(out).toContain('second');
 		expect(out).not.toContain(SLOT);
@@ -457,11 +457,11 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 
 	it('renders an all-frame prompt exactly like the unsegmented path', () => {
 		const text = '**Bold** and `code`';
-		expect(renderPromptSegments([frame(text)])).toBe(renderPromptMarkdown(text));
+		expect(renderPromptSegments([frame(text)], 'Value')).toBe(renderPromptMarkdown(text));
 	});
 
 	it('falls back to the missing-text notice for an empty prompt', () => {
-		expect(renderPromptSegments([])).toBe(renderPromptMarkdown(''));
+		expect(renderPromptSegments([], 'Value')).toBe(renderPromptMarkdown(''));
 	});
 });
 
@@ -483,7 +483,7 @@ describe('ChatView wiring', () => {
 		// Both branches are asserted, because the fallback is the one that stays
 		// reachable forever (an older engine sends no segments) and the segment
 		// branch is the one that carries the boundary.
-		expect(source).toMatch(/pendingPermission\.segments[\s\S]{0,120}renderPromptSegments\(\s*pendingPermission\.segments\s*,\s*t\(VALUE_BOX_NAME_KEY\)\s*\)/);
+		expect(source).toMatch(/pendingPermission\.segments[\s\S]{0,120}renderPromptSegments\(\s*pendingPermission\.segments\s*,\s*tIn\(cardLang,\s*VALUE_BOX_NAME_KEY\)\s*\)/);
 		expect(source).toMatch(/renderPromptMarkdown\(\s*pendingPermission\.question\s*\)/);
 		expect(source).toMatch(/import\s*\{[^}]*renderPromptSegments[^}]*\}\s*from\s*'\.\.\/utils\/prompt-markdown\.js'/);
 	});
@@ -559,7 +559,7 @@ describe('ChatView wiring', () => {
 		const inField = svelteNodes(field);
 		expect(inField.filter((n) => /^(HtmlTag|RenderTag|SnippetBlock|Svelte|UseDirective|AttachTag|ImportExpression)/.test(n.type))).toEqual([]);
 		// The one component is the parts' own, given the head and each line as they are, and nothing else.
-		expect(inField.filter((n) => n.type === 'Component').map((n) => code(fieldSource, n))).toEqual(['<PromptPartssegs={head}/>', '<PromptPartssegs={line}/>']);
+		expect(inField.filter((n) => n.type === 'Component').map((n) => code(fieldSource, n))).toEqual(['<PromptPartssegs={head}boxName={tIn(lang,VALUE_BOX_NAME_KEY)}/>', '<PromptPartssegs={line}boxName={tIn(lang,VALUE_BOX_NAME_KEY)}/>']);
 		// The parts: plain elements and text and no script but the prop. Three ways to reuse markup, and
 		// only these: the snippet for a segment, rendered for each part, and inside it the snippet for a
 		// value's box, rendered with the frame's mark after it or alone, and the one for the text of the
@@ -576,15 +576,15 @@ describe('ChatView wiring', () => {
 		expect(svelteNodes(snippets[1]!['body']).filter((n) => /^(HtmlTag|RenderTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
 		expect(svelteNodes(snippets[2]!['body']).filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
 		expect(svelteNodes(snippets[2]!['body']).filter((n) => n.type === 'RenderTag').map((n) => code(partsSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}']);
-		expect(inParts.filter((n) => n.type === 'VariableDeclarator').map((n) => code(partsSource, n))).toEqual(['{segs}:Props=$props()']);
-		expect(inParts.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort()).toEqual(['../i18n.svelte.js', '../utils/value-box.js', '../utils/value-breaks.js']);
+		expect(inParts.filter((n) => n.type === 'VariableDeclarator').map((n) => code(partsSource, n))).toEqual(['{segs,boxName}:Props=$props()']);
+		expect(inParts.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort()).toEqual(['../utils/value-box.js', '../utils/value-breaks.js']);
 		expect(inParts.filter((n) => n.type === 'MemberExpression' && n['computed'])).toEqual([]);
 		expect(inParts.filter((n) => n.type === 'AssignmentExpression')).toEqual([]);
 		// Its script whole: no module script, and in the instance the three imports, the props' type and
 		// the props, nothing else; the one call in it is `$props()`. Nowhere in the file, template
 		// included, is a method called by name, so no DOM call can slip in under a known one.
 		expect(parts.module ?? null).toBeNull();
-		expect((parts.instance!.content as unknown as { body: SvelteNode[] }).body.map((n) => n.type)).toEqual(['ImportDeclaration', 'ImportDeclaration', 'ImportDeclaration', 'TSInterfaceDeclaration', 'VariableDeclaration']);
+		expect((parts.instance!.content as unknown as { body: SvelteNode[] }).body.map((n) => n.type)).toEqual(['ImportDeclaration', 'ImportDeclaration', 'TSInterfaceDeclaration', 'VariableDeclaration']);
 		expect(svelteNodes(parts.instance).filter((n) => n.type === 'CallExpression').map((n) => code(partsSource, n))).toEqual(['$props()']);
 		expect(inParts.filter((n) => n.type === 'CallExpression' && (n['callee'] as SvelteNode).type === 'MemberExpression').map((n) => code(partsSource, n))).toEqual([]);
 		expect(parts.css).toBeNull();
@@ -603,8 +603,8 @@ describe('ChatView wiring', () => {
 		const markupOf = (src: string, ast: { fragment: { nodes: unknown[] } }): string => (ast.fragment.nodes as unknown as SvelteNode[])
 			.filter((n) => n.type !== 'Comment' && !(n.type === 'Text' && !String(n['data']).trim()))
 			.map((n) => code(src, n)).join('');
-		expect(markupOf(partsSource, parts)).toBe("{#snippetbox(seg:BoxedSegment)}<bdirole={VALUE_BOX_ROLE}aria-label={t(VALUE_BOX_NAME_KEY)}data-prompt-valuedata-foreign-valuedir={valueDirection(seg.text)}class={VALUE_BOX_CLASS}><spanclass={VALUE_MARK_CLASS}>{VALUE_EDGE_OPEN}</span>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}<spanclass={VALUE_MARK_CLASS}>{VALUE_EDGE_CLOSE}</span></bdi>{/snippet}{#snippetcode(seg:BoxedSegment)}<bdidata-prompt-valuedata-prompt-codedir='ltr'>{seg.text}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.block===true}{@rendercode(b.seg)}{b.tail}{:elseifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}{#eachboxedTails(segs)asb,i(i)}{@renderpart(b)}{/each}");
-		expect(markupOf(fieldSource, field)).toBe("<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'><PromptPartssegs={head}/></div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-linedata-prompt-block-line={block.at(i)===true?'':undefined}class={block.at(i)===true?BLOCK_LINE_CLASS:'block'}>{#ifline.length===0}<br/>{:else}<PromptPartssegs={line}/>{#ifi<lines.length-1}{LINE_END}{/if}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
+		expect(markupOf(partsSource, parts)).toBe("{#snippetbox(seg:BoxedSegment)}<bdirole={VALUE_BOX_ROLE}aria-label={boxName}data-prompt-valuedata-foreign-valuedir={valueDirection(seg.text)}class={VALUE_BOX_CLASS}><spanclass={VALUE_MARK_CLASS}>{VALUE_EDGE_OPEN}</span>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}<spanclass={VALUE_MARK_CLASS}>{VALUE_EDGE_CLOSE}</span></bdi>{/snippet}{#snippetcode(seg:BoxedSegment)}<bdidata-prompt-valuedata-prompt-codedir='ltr'>{seg.text}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.block===true}{@rendercode(b.seg)}{b.tail}{:elseifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}{#eachboxedTails(segs)asb,i(i)}{@renderpart(b)}{/each}");
+		expect(markupOf(fieldSource, field)).toBe("<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'><PromptPartssegs={head}boxName={tIn(lang,VALUE_BOX_NAME_KEY)}/></div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-linedata-prompt-block-line={block.at(i)===true?'':undefined}class={block.at(i)===true?BLOCK_LINE_CLASS:'block'}>{#ifline.length===0}<br/>{:else}<PromptPartssegs={line}boxName={tIn(lang,VALUE_BOX_NAME_KEY)}/>{#ifi<lines.length-1}{LINE_END}{/if}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
 		expect(field.css).toBeNull();
 		// The engine's code block: its lines on one ground with a bar, in a fixed-width font, nothing of
 		// them hidden or clipped. Pinned like the box's classes.

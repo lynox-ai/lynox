@@ -143,13 +143,13 @@ describe('a question in the question card hides nothing sideways', () => {
 	});
 
 	it('a value\'s box is one unit and stays inside the card: no text in it lies outside a piece that breaks', () => {
-		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: `${'x'.repeat(200)} tracking-beispiel.ch/a_b` }, { kind: 'frame', text: '?' }]);
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: `${'x'.repeat(200)} tracking-beispiel.ch/a_b` }, { kind: 'frame', text: '?' }], 'Value');
 		expect([...html.matchAll(/<bdi\b[^>]*\bdata-foreign-value\b[^>]*>/g)], 'the value is rendered in its box').toHaveLength(1);
 		expect(valueBoxProblems(html)).toEqual([]);
 	});
 
 	it('a box that holds the frame\'s marks passes, and hides nothing but them', () => {
-		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'tracking-beispiel.ch/a_b' }, { kind: 'frame', text: '”?' }]);
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'tracking-beispiel.ch/a_b' }, { kind: 'frame', text: '”?' }], 'Value');
 		expect(html).toContain('<span class="sr-only">“</span>');
 		expect(valueBoxProblems(html)).toEqual([]);
 		const box = (inner: string): string => `<p><bdi data-foreign-value dir="ltr" class="inline-block max-w-full [overflow-wrap:anywhere]">${inner}</bdi></p>`;
@@ -160,7 +160,7 @@ describe('a question in the question card hides nothing sideways', () => {
 	});
 
 	it('a quoted value\'s box passes with its escapes hidden, and only with an escape', () => {
-		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'a\\”b\\\\c' }, { kind: 'frame', text: '”?' }]);
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'a\\”b\\\\c' }, { kind: 'frame', text: '”?' }], 'Value');
 		expect(html).toContain('<span class="sr-only">\\</span>”');
 		expect(valueBoxProblems(html)).toEqual([]);
 		const box = (inner: string): string => `<p><bdi data-foreign-value dir="ltr" class="inline-block max-w-full [overflow-wrap:anywhere]">${inner}</bdi></p>`;

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getLocale, t, type Locale } from '../i18n.svelte.js';
+	import { getLocale, t, tIn, type Locale } from '../i18n.svelte.js';
 	import { getLinkPolicy, type PromptSegment } from '../stores/chat.svelte.js';
 	import { uncheckedWordsIn } from '../stores/link-policy.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
@@ -31,8 +31,12 @@
 	const uid = $props.id();
 	/** The summary's name: the state alone (and the word that another tab answered), never the folded
 	 *  line. A name made from the summary's content would flatten each value's box and the break's
-	 *  drawing into words that a value's text can spell; the line itself stays readable in browse mode,
-	 *  with each box its own group (FoldedLine), and the whole question when opened. */
+	 *  drawing into words that a value's text can spell. The line stays in the accessibility tree as
+	 *  the summary's content, each box its own group (FoldedLine); a screen reader that reads a summary
+	 *  as a button reads its name only, so there the folded line is not heard before the text is opened,
+	 *  where the whole question stands. That trade is on purpose: it fails safe. */
+	/** Each value box's name, in the language the question was asked in (as on the card). */
+	const boxName = $derived(tIn(lang ?? getLocale(), VALUE_BOX_NAME_KEY));
 	const summaryName = $derived(elsewhere ? `${uid}-state ${uid}-elsewhere` : `${uid}-state`);
 
 	/** A line of the engine's code block, as on the card (PromptQuestionField's BLOCK_LINE_CLASS). */
@@ -45,7 +49,7 @@
 	 *  its links checked as there. The engine's own confirmation: the card's split into head, lines and
 	 *  code block (`splitPromptHead`). Without segments it stays as written: the web UI cannot tell a
 	 *  markdown mark from a name (`__init__.py`). */
-	const rendered = $derived(markdown === true && hasSegments && segments !== undefined ? renderPromptSegments(segments, t(VALUE_BOX_NAME_KEY)) : null);
+	const rendered = $derived(markdown === true && hasSegments && segments !== undefined ? renderPromptSegments(segments, boxName) : null);
 	const split = $derived(splitPromptHead(question, segments));
 	/** A question without segments, which only an older engine sends, stands as one text, as it did
 	 *  before the card's shape came here: a line break it ends on adds no empty row. */
@@ -77,6 +81,6 @@
 	     newline, an empty one is a break), the lines of the engine's code block on one ground, each
 	     part wrapped as on the card (PromptParts). -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin [white-space:break-spaces] pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{#if split.head.length > 0}<span data-prompt-head class="block"><PromptParts segs={split.head} /></span>{/if}{#each split.lines as ln, i (i)}<span data-prompt-line data-prompt-block-line={split.block.at(i) === true ? '' : undefined} class={split.block.at(i) === true ? BLOCK_LINE_CLASS : 'block'}>{#if ln.length === 0}<br />{:else}<PromptParts segs={ln} />{#if i < split.lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</div>
+	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin [white-space:break-spaces] pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{#if split.head.length > 0}<span data-prompt-head class="block"><PromptParts segs={split.head} {boxName} /></span>{/if}{#each split.lines as ln, i (i)}<span data-prompt-line data-prompt-block-line={split.block.at(i) === true ? '' : undefined} class={split.block.at(i) === true ? BLOCK_LINE_CLASS : 'block'}>{#if ln.length === 0}<br />{:else}<PromptParts segs={ln} {boxName} />{#if i < split.lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</div>
 	{/if}
 </details>

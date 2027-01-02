@@ -17,6 +17,7 @@ const { default: PromptParts } = await import('./PromptParts.svelte');
 const { default: PromptAnchor } = await import('./PromptAnchor.svelte');
 const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 const { boxedSegments } = await import('../utils/value-box.js');
+const { answeredLine } = await import('../utils/answered-line.js');
 
 let host: HTMLElement;
 let app: Record<string, unknown> | null = null;
@@ -89,15 +90,35 @@ describe('the code point form lynox shows in the folded line', () => {
 	it('a value with the sign ↵ and a value that spells its code point as text differ in markup and in text', async () => {
 		await mountAnswered('a\u21B5b');
 		const real = host.querySelector('[data-answered-about]');
-		const realMarked = real?.querySelector('[data-value-codepoint]') !== null;
+		const realMarks = Array.from(real?.querySelectorAll('[data-value-codepoint]') ?? [], (m) => m.textContent);
 		const realText = real?.textContent;
 		unmount(app!); app = null; host.innerHTML = '';
 		await mountAnswered('a\u27E8U+21B5\u27E9b');
 		const typed = host.querySelector('[data-answered-about]');
-		expect(realMarked, 'positive control: the real sign is marked').toBe(true);
-		expect(typed?.querySelector('[data-value-codepoint]')).toBeNull();
+		expect(realMarks, 'positive control: the real sign is marked').toEqual(['\u27E8U+21B5\u27E9']);
+		// Typed text: its opening mark is lynox's code point, in the accent span; the rest is the value's.
+		expect(Array.from(typed?.querySelectorAll('[data-value-codepoint]') ?? [], (m) => m.textContent)).toEqual(['\u27E8U+27E8\u27E9']);
 		expect(typed?.textContent).toContain('\u27E8U+27E8\u27E9U+21B5\u27E9');
 		expect(typed?.textContent).not.toBe(realText);
+	});
+
+	it('a bracket that only looks like the opening mark stays in the value\'s text, lynox\'s own code point in the accent span', async () => {
+		await mountAnswered('\u2329U+21B5\u232A \u27E6');
+		const about = host.querySelector('[data-answered-about]');
+		expect(Array.from(about?.querySelectorAll('[data-value-codepoint]') ?? [], (m) => m.textContent)).toEqual(['\u27E8U+27E6\u27E9']);
+		expect(about?.textContent).toContain('\u2329U+21B5\u232A');
+	});
+
+	it('every path of the folded line prints a typed opening mark: the engine\'s own line, a kept sentence, the whole question', () => {
+		const typed = 'a\u27E8U+21B5\u27E9b';
+		const printed = 'a\u27E8U+27E8\u27E9U+21B5\u27E9b';
+		const valuesOf = (segs: readonly { kind: string; text: string }[]): string[] => segs.filter((x) => x.kind === 'value').map((x) => x.text);
+		// The engine's own line (a mail to few recipients).
+		expect(valuesOf(answeredLine('An x?', [{ kind: 'frame', text: 'An ' }, { kind: 'value', text: typed }, { kind: 'frame', text: '?' }], [{ kind: 'frame', text: 'An ' }, { kind: 'value', text: typed }]))).toEqual([printed]);
+		// A sentence the engine marked to keep.
+		expect(valuesOf(answeredLine('x', [{ kind: 'frame', text: 'Senden?\n' }, { kind: 'frame', text: 'Betreff ', shortLine: true }, { kind: 'value', text: typed, shortLine: true }]))).toContain(printed);
+		// No question mark in the first line: the whole question, read as words.
+		expect(valuesOf(answeredLine('x', [{ kind: 'frame', text: 'Datei ' }, { kind: 'value', text: typed }, { kind: 'frame', text: ' löschen' }]))).toEqual([printed]);
 	});
 });
 
@@ -114,7 +135,7 @@ describe('every value box has its own edges for a screen reader', () => {
 	});
 
 	it('in a confirmation\'s field: each box a named group with edges', async () => {
-		app = mount(PromptParts, { target: host, props: { segs: boxedSegments([{ kind: 'frame', text: 'An „' }, { kind: 'value', text: imitating }, { kind: 'frame', text: '“ und „' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '“?' }]) } });
+		app = mount(PromptParts, { target: host, props: { segs: boxedSegments([{ kind: 'frame', text: 'An „' }, { kind: 'value', text: imitating }, { kind: 'frame', text: '“ und „' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '“?' }]), boxName: 'Wert' } });
 		flushSync();
 		const all = boxes(host);
 		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([
@@ -152,6 +173,24 @@ describe('every value box has its own edges for a screen reader', () => {
 		await tick();
 		const all = boxes(host.querySelector('[data-answered-whole]')!);
 		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`]]);
+	});
+
+	it('in a link, a heading or a table cell of a card drawn as markdown, a box is no named group: the element keeps the value in its name', () => {
+		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Öffnen: [' }, { kind: 'value', text: 'shop.example.ch' }, { kind: 'frame', text: '](https://shop.example.ch) und ' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '?\n\n## An ' }, { kind: 'value', text: 'anna@example.ch' }, { kind: 'frame', text: '\n\n| A |\n|---|\n| ' }, { kind: 'value', text: 'c@x.ch' }, { kind: 'frame', text: ' |' }], 'Wert');
+		const all = boxes(host);
+		// The link's, the heading's and the cell's boxes: no group, no name, the edges still there. The box after the link: a named group.
+		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([
+			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
+			['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
+			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
+			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
+		]);
+	});
+
+	it('a confirmation\'s field names its boxes as its caller gives the name', () => {
+		app = mount(PromptParts, { target: host, props: { segs: boxedSegments([{ kind: 'frame', text: 'To „' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '“?' }]), boxName: 'Value' } });
+		flushSync();
+		expect(boxes(host).map((b) => b.name)).toEqual(['Value']);
 	});
 
 	it('a value that carries an edge shows it as its code point: each box holds one edge at each end, and only there', async () => {

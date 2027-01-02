@@ -351,11 +351,13 @@ export const VALUE_SLOT = '\uE000';
  * in reverse (`MarkedValue`, the same rule).
  */
 /** Each box its own group, named with `boxName` (the caller's `t(VALUE_BOX_NAME_KEY)`: this module
- *  stays free of the Svelte i18n store), and its edges for a copy and a screen reader (`VALUE_BOX_ROLE`). */
-const valueBoxGroup = (boxName: string): string => `role="${VALUE_BOX_ROLE}"${boxName === '' ? '' : ` aria-label="${escapeLiteral(boxName)}"`}`;
+ *  stays free of the Svelte i18n store), and its edges for a copy and a screen reader (`VALUE_BOX_ROLE`).
+ *  `''` gives no group: inside an element named from its content (`insideNamedByContent`), a named
+ *  group would put its name in the element's place, a link read as "Wert" instead of its text. */
+const valueBoxGroup = (boxName: string): string => (boxName === '' ? '' : `role="${VALUE_BOX_ROLE}" aria-label="${escapeLiteral(boxName)}" `);
 const VALUE_EDGE_OPEN_HTML = `<span class="${VALUE_MARK_CLASS}">${VALUE_EDGE_OPEN}</span>`;
 const VALUE_EDGE_CLOSE_HTML = `<span class="${VALUE_MARK_CLASS}">${VALUE_EDGE_CLOSE}</span>`;
-const valueBoxOpen = (value: string, boxName: string): string => `<bdi ${valueBoxGroup(boxName)} data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">${VALUE_EDGE_OPEN_HTML}`;
+const valueBoxOpen = (value: string, boxName: string): string => `<bdi ${valueBoxGroup(boxName)}data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">${VALUE_EDGE_OPEN_HTML}`;
 const VALUE_BOX_CLOSE = `${VALUE_EDGE_CLOSE_HTML}</bdi>`;
 const VALUE_PIECE_OPEN = `<span class="${VALUE_PIECE_CLASS}">`;
 const VALUE_PIECE_CLOSE = '</span>';
@@ -395,6 +397,12 @@ function insideQuote(html: string): boolean {
 	return (html.match(/<blockquote[\s>]/g)?.length ?? 0) > (html.match(/<\/blockquote>/g)?.length ?? 0);
 }
 
+/** Whether `html` ends inside an element a screen reader names from its content (a link, a heading,
+ *  a table cell): a value's box there is no named group, see `valueBoxGroup`. */
+function insideNamedByContent(html: string): boolean {
+	return ['a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'th', 'td'].some((tag) => (html.match(new RegExp(`<${tag}[\\s>]`, 'g'))?.length ?? 0) > (html.match(new RegExp(`</${tag}>`, 'g'))?.length ?? 0));
+}
+
 /** Whether `html` ends inside a code block a frame opened: there a value is shown verbatim, its own
  *  line breaks the only ones, so it takes no box and no break points. */
 function insideCodeBlock(html: string): boolean {
@@ -407,7 +415,7 @@ function insideTag(html: string): boolean {
 	return html.lastIndexOf('<') > html.lastIndexOf('>');
 }
 
-export function renderPromptSegments(segments: readonly RenderablePromptSegment[], boxName = ''): string {
+export function renderPromptSegments(segments: readonly RenderablePromptSegment[], boxName: string): string {
 	if (segments.length === 0) return renderPromptMarkdown('');
 
 	const values: string[] = [];
@@ -456,8 +464,8 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
 		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(valueBoxOpen(raw, boxName) + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
-		return acc.slice(0, acc.length - open.length) + withTail(valueBoxOpen(raw, boxName) + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(valueBoxOpen(raw, insideNamedByContent(acc) ? '' : boxName) + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(valueBoxOpen(raw, insideNamedByContent(acc) ? '' : boxName) + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 
@@ -537,7 +545,7 @@ function escapeProse(value: string): string {
  * With `whitespace-normal` the browser collapses line feeds, tabs and runs of spaces itself. Its
  * direction is the value's, as in the full rendering (`valueDirection`).
  */
-const fallbackBoxOpen = (value: string, boxName: string): string => `<bdi ${valueBoxGroup(boxName)} data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS} whitespace-normal">${VALUE_EDGE_OPEN_HTML}`;
+const fallbackBoxOpen = (value: string, boxName: string): string => `<bdi ${valueBoxGroup(boxName)}data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS} whitespace-normal">${VALUE_EDGE_OPEN_HTML}`;
 
 /** The breaks CSS does not collapse under `whitespace-normal`: form feed and vertical tab are not
  *  white space to CSS, and the line and paragraph separators and NEL each end a line wherever they

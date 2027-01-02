@@ -3,7 +3,7 @@
 	import { getLocale, tIn, tfIn, type Locale } from '../i18n.svelte.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { linesBelow, promptFieldTooLow } from '../utils/prompt-head.js';
-	import type { BoxedSegment } from '../utils/value-box.js';
+	import { VALUE_BOX_NAME_KEY, type BoxedSegment } from '../utils/value-box.js';
 	import PromptParts from './PromptParts.svelte';
 
 	interface Props {
@@ -112,10 +112,10 @@
      it. An empty line has none, its break is already there. -->
 <div data-prompt-question class="relative flex min-h-0 min-w-0 flex-1 flex-col text-sm text-text-muted font-sans leading-relaxed">
 	{#if head.length > 0}
-		<div data-prompt-head class="shrink-0 [white-space:break-spaces] [overflow-wrap:anywhere]"><PromptParts segs={head} /></div>
+		<div data-prompt-head class="shrink-0 [white-space:break-spaces] [overflow-wrap:anywhere]"><PromptParts segs={head} boxName={tIn(lang, VALUE_BOX_NAME_KEY)} /></div>
 	{/if}
 	<div class="relative flex min-h-0 flex-1 flex-col">
-		<pre data-prompt-field bind:this={field} onscroll={schedule} class="relative min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin [white-space:break-spaces] font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line data-prompt-block-line={block.at(i) === true ? '' : undefined} class={block.at(i) === true ? BLOCK_LINE_CLASS : 'block'}>{#if line.length === 0}<br />{:else}<PromptParts segs={line} />{#if i < lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</pre>
+		<pre data-prompt-field bind:this={field} onscroll={schedule} class="relative min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin [white-space:break-spaces] font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line data-prompt-block-line={block.at(i) === true ? '' : undefined} class={block.at(i) === true ? BLOCK_LINE_CLASS : 'block'}>{#if line.length === 0}<br />{:else}<PromptParts segs={line} boxName={tIn(lang, VALUE_BOX_NAME_KEY)} />{#if i < lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</pre>
 		{#if below > 0}
 			<div data-prompt-fade bind:this={fade} class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg-subtle to-transparent"></div>
 		{/if}

@@ -134,13 +134,13 @@ describe('a hyphen stays with its neighbours', () => {
 
 	it('holds a hyphen in a value of a confirmation together with the letter after it, as text', async () => {
 		const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
-		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'kunden-crm.example' }, { kind: 'frame', text: '?' }]);
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'kunden-crm.example' }, { kind: 'frame', text: '?' }], 'Value');
 		const box = new DOMParser().parseFromString(html, 'text/html').querySelector('bdi[data-foreign-value]')!;
 		expect(box.textContent).toBe('⟦kunden-crm.example⟧');
 		expect(glued(box)).toEqual(['-c']);
 		expect(everyHyphenHeld(box)).toBe(true);
 		// What a value carries stays text: markup in it is escaped inside the glued element too.
-		const forged = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'a-<b>x</b>' }, { kind: 'frame', text: '?' }]);
+		const forged = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'a-<b>x</b>' }, { kind: 'frame', text: '?' }], 'Value');
 		const fb = new DOMParser().parseFromString(forged, 'text/html').querySelector('bdi[data-foreign-value]')!;
 		expect(fb.textContent).toBe('⟦a-<b>x</b>⟧');
 		expect(fb.querySelector('b')).toBeNull();
