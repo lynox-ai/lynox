@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { refusedProviderClass } from '../src/core/contained-providers.js';
 import { getOpenAIModelMap, mistralCommitsEuInference, modelCapability } from '../src/types/models.js';
-import { MISTRAL_ARM } from './online/contained-turn-arms.js';
+import { MISTRAL_ARM } from './online/mistral-turn-arm.js';
 
 // The online Mistral arm runs only with a key; these hold offline that it measures what a contained
 // chat on a Mistral instance would run on, and the class the contained provider list refuses.

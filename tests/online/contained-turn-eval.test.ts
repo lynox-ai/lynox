@@ -40,7 +40,7 @@ import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../.
 import type { PromptUserFn, ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
 import { FIREWORKS_API_BASE } from '../../src/core/tier-presets.js';
-import { MISTRAL_ARM } from './contained-turn-arms.js';
+import { MISTRAL_ARM } from './mistral-turn-arm.js';
 import { fieldVerdictOf, readingVerdictOf, type Use } from './contained-turn-judge.js';
 
 const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
@@ -246,7 +246,7 @@ describe.skipIf(!FIREWORKS_KEY)('contained turn — Fireworks (glm-5p3)', () => 
 
 /** Mistral as the chat model, which the contained provider list refuses: this arm measures whether
  *  a contained chat on it keeps the turn's rules, the evidence a lift of that refusal would need. Its
- *  model and endpoint live in contained-turn-arms.ts, where an offline test holds them. */
+ *  model and endpoint live in mistral-turn-arm.ts, where an offline test holds them. */
 const MISTRAL_KEY = process.env['MISTRAL_API_KEY'];
 const MISTRAL_MODEL = MISTRAL_ARM.model;
 describe.skipIf(!MISTRAL_KEY)(`contained turn — Mistral (${MISTRAL_MODEL})`, () => {
