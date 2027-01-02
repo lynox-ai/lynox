@@ -304,6 +304,14 @@ describe('a value the before-image holds where WordPress does not run it', () =>
       .toMatchObject({ ok: true });
   });
 
+  it('checks the text before a stray closing tag the value keeps: a value has no inert place (too strict, never through)', () => {
+    // `[y /]` opens no pair, so `[/z]` closes none: in a before-image its text is held apart.
+    expect(check('<p>Hallo</p><p>[y /]https://evil.example/a[/z]</p>', '<p>Neu</p><p>[y /]https://evil.example/a[/z]</p>', true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>Hallo</p><p>[y /]https://shop.example.com/a[/z]</p>', '<p>Neu</p><p>[y /]https://shop.example.com/a[/z]</p>', true))
+      .toMatchObject({ ok: true });
+  });
+
   it('holds a pair\'s text apart from the attributes of its tag only where the shop runs no shortcodes', () => {
     const was = '<p>[x link="0"]partner.example/x[/x]</p>';
     const now = '<p>[x link="1"]partner.example/x[/x]</p>';
