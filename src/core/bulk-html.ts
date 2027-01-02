@@ -419,21 +419,19 @@ const SHORTCODE_NAME_GOES_ON = /[A-Za-z0-9_-]/;
  * (`[x /]`, a `/` right before its `]`) opens no pair, as in WordPress's pattern, so it neither
  * takes a closing tag nor hides a later opening tag of its name.
  *
- * With `links`, an opening tag inside a pair already read is read too where its own pair closes
+ * With a budget, a pair is also read where WordPress may run it by a registration the pattern
+ * does not assume. An opening tag inside a pair already read is read where its own pair closes
  * after that pair: where the outer name is not registered, or is read by a shorter start that ends
  * before the opening tag, WordPress runs it up to its own closing tag. One that closes inside is
- * read with the text of the pair around it, a level further down.
- *
- * With `shorter`, an opening tag is also read as each shorter start of its name that has a closing
- * tag after it and that WordPress ends a name at: it matches a registered name and stops it at any
- * character but a letter, a digit, `_` or `-`, so where `a` is registered it may read `[a.b]` as `a`
- * with an attribute `.b`, enclosing up to `[/a]`. Which names a store registers is not known here,
- * so each such reading is a place of its own.
- *
- * Each reading beyond the pattern's own counts its opening tag and text against the budget; once
- * it is spent, no further one is read and `over` is set.
+ * read with the text of the pair around it, a level further down. And an opening tag is read as
+ * each shorter start of its name that has a closing tag after it and that WordPress ends a name
+ * at: it matches a registered name and stops it at any character but a letter, a digit, `_` or
+ * `-`, so where `a` is registered it may read `[a.b]` as `a` with an attribute `.b`, enclosing up
+ * to `[/a]`. Which names a store registers is not known here, so each such reading is a place of
+ * its own. Each of these readings counts its opening tag and text against the budget; once it is
+ * spent, no further one is read and `over` is set.
  */
-function shortcodePairsOf(value: string, links?: { budget: ReadingBudget; shorter: boolean }): ShortcodePair[] {
+function shortcodePairsOf(value: string, links?: { budget: ReadingBudget | undefined }): ShortcodePair[] {
   const budget = links?.budget;
   // Every `[` the pairs below may open at, with the run of its name.
   const openAt: number[] = [];
@@ -533,13 +531,11 @@ function shortcodePairsOf(value: string, links?: { budget: ReadingBudget; shorte
       if (budget === undefined) continue;
       for (let k = names.length - 1; k >= 0; k--) {
         const name = names[k]!;
-        const shorter = k < names.length - 1;
-        if (shorter && (!links!.shorter || SHORTCODE_NAME_GOES_ON.test(value[i + 1 + name.length] ?? ''))) continue;
+        if (k < names.length - 1 && SHORTCODE_NAME_GOES_ON.test(value[i + 1 + name.length] ?? '')) continue;
         const end = firstAtOrAfter(closers.get(name)!, shut + 1);
         if (end === undefined || end + name.length + 3 <= next || !afford(i, end)) continue;
         const escaped = value[i - 1] === '[' && value[end + name.length + 3] === ']';
         out.push({ openAt: i, shut, end, name, escaped, primary: false });
-        if (!links!.shorter) break;
       }
       continue;
     }
@@ -554,7 +550,7 @@ function shortcodePairsOf(value: string, links?: { budget: ReadingBudget; shorte
       next = end + name.length + 3;
       break;
     }
-    if (links?.shorter !== true) continue;
+    if (budget === undefined) continue;
     for (let k = n - 1; k >= 0; k--) {
       const name = names[k]!;
       if (SHORTCODE_NAME_GOES_ON.test(value[i + 1 + name.length] ?? '')) continue;
@@ -1225,9 +1221,13 @@ type PairText = { value: string; at: number; end: number; place: string; escaped
  *  with the text — or the name alone in a shop that runs no shortcodes, where an attribute changes
  *  nothing the text is printed as. `base` is the offset of `value` in the whole value. An escaped
  *  pair also gives the span it covers, opening `[[` to closing `]]`. */
-function enclosedTextsOf(value: string, depth: number, base: number, runsShortcodes: boolean, links: { budget: ReadingBudget; shorter: boolean }, out: PairText[]): void {
-  if (depth === 0) return;
-  for (const p of shortcodePairsOf(value, links)) {
+function enclosedTextsOf(value: string, depth: number, base: number, runsShortcodes: boolean, budget: ReadingBudget | undefined, out: PairText[]): void {
+  if (depth === 0) {
+    // The value's text below the deepest level read may still hold a pair WordPress runs.
+    if (budget !== undefined && shortcodePairsOf(value, { budget: undefined }).length > 0) budget.over = true;
+    return;
+  }
+  for (const p of shortcodePairsOf(value, { budget })) {
     const enclosed = value.slice(p.shut + 1, p.end);
     const tag = runsShortcodes ? ` ${value.slice(p.openAt, p.shut + 1)}` : '';
     out.push({
@@ -1236,7 +1236,7 @@ function enclosedTextsOf(value: string, depth: number, base: number, runsShortco
     });
     // Only the pattern's own reading is read further down: the pairs a shorter start encloses
     // overlap, and reading each again would read the text once per start, not once per level.
-    if (p.primary && enclosed.includes('[')) enclosedTextsOf(enclosed, depth - 1, base + p.shut + 1, runsShortcodes, links, out);
+    if (p.primary && enclosed.includes('[')) enclosedTextsOf(enclosed, depth - 1, base + p.shut + 1, runsShortcodes, budget, out);
   }
 }
 
@@ -1257,8 +1257,8 @@ function enclosedTextsOf(value: string, depth: number, base: number, runsShortco
  *  held text out of a comment or an escaped pair, or keeps one there while changing other text,
  *  has it checked. Where the check cannot tell how WordPress reads a held text, the before-image
  *  holds nothing there, so the value's text is checked as new: a before-image is read by no
- *  shorter start of a name, and the text there before a closing tag after `[x /]`, a stray one,
- *  or one deeper than the pairs are read, is inert. */
+ *  shorter start of a name and across no pair an opening tag stands in, and the text there before
+ *  a closing tag after `[x /]`, a stray one, or one deeper than the pairs are read, is inert. */
 type LinkCandidate = { value: string; place: string; inert: boolean };
 
 /** A shortcode's name as the place of its attributes names it: as written, a long one as the hash
@@ -1270,16 +1270,16 @@ function placeName(name: string): string {
 
 /** The values a shortcode or a page may turn into a link: every attribute value of an opening
  *  shortcode tag, the text each pair encloses and the text before each closing tag, and each URL
- *  `autoembed` embeds. Each pair that opens inside another and closes after it is read too, and
- *  for the value (`beforeImage` false) each pair also by the shorter starts of its name, within a
- *  budget of four times the value's length; `overBudget` says a reading of the value was left out.
- *  A before-image past the budget holds fewer places, so it holds less. For a before-image the
- *  inert places are marked. */
+ *  `autoembed` embeds. For the value (`beforeImage` false) each pair is also read where WordPress may
+ *  run it by a registration the pattern does not assume — by the shorter starts of its name, and
+ *  across a pair it opens in — within a budget of four times the value's length; `overBudget` says
+ *  a reading was left out, or the value holds a shortcode below the deepest level read. For a
+ *  before-image the inert places are marked. */
 function linkCandidatesOf(value: string, runsShortcodes: boolean, beforeImage: boolean): { candidates: LinkCandidate[]; overBudget: boolean } {
   const out: LinkCandidate[] = [];
   const pairs: PairText[] = [];
-  const budget: ReadingBudget = { left: 4 * value.length, over: false };
-  enclosedTextsOf(value, ENCLOSED_DEPTH, 0, runsShortcodes, { budget, shorter: !beforeImage }, pairs);
+  const budget: ReadingBudget | undefined = beforeImage ? undefined : { left: 4 * value.length, over: false };
+  enclosedTextsOf(value, ENCLOSED_DEPTH, 0, runsShortcodes, budget, pairs);
   const text = beforeImage ? coverOf(storedTextRangesOf(value)) : [];
   const escaped = beforeImage ? coverOf(pairs.flatMap((p) => (p.spans === null ? [] : [p.spans]))) : [];
   const unrun = (at: number): boolean => inCover(text, at) || inCover(escaped, at);
@@ -1317,7 +1317,7 @@ function linkCandidatesOf(value: string, runsShortcodes: boolean, beforeImage: b
   // `autoembed` runs before the shortcodes, so a URL inside an escaped pair is embedded all the same.
   for (const m of value.matchAll(OWN_LINE_URL)) add(m[1]!, 'line', inCover(text, m.index));
   for (const m of value.matchAll(OWN_PARAGRAPH_URL)) add(m[1]!, 'paragraph', inCover(text, m.index));
-  return { candidates: out, overBudget: !beforeImage && budget.over };
+  return { candidates: out, overBudget: budget?.over ?? false };
 }
 
 /** WordPress's default `wp_allowed_protocols()`: a link `esc_url` prints keeps one of these schemes;
@@ -1484,8 +1484,8 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
     }
   }
   const after = linkCandidatesOf(input.after, input.runsShortcodes, false);
-  // A value whose shorter starts would read more than the budget is refused, not read in part:
-  // a reading left out would pass unchecked.
+  // A value whose readings would cost more than the budget, or that nests a shortcode below the
+  // deepest level read, is refused, not read in part: a reading left out would pass unchecked.
   if (after.overBudget) return refused('shortcode_unreadable', 'The value holds more nested shortcode names than this check reads.');
   for (const c of after.candidates) {
     const n = held.get(heldKey(c)) ?? 0;

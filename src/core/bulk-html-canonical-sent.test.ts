@@ -905,10 +905,10 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     expect(check('[link]javascript:alert(1)[/link]')).toMatchObject({ ok: false, reason: 'url_scheme' });
     // A nested pair whose text holds a shortcode: no closing tag follows its link directly.
     expect(check('[foo][embed]evil.example/[x][/embed][/foo]')).toEqual(foreign);
-    // Deeper than the whole texts are read, the text before a closing tag still is.
+    // A pair deeper than the whole texts are read is refused as a value the check cannot read.
     const wraps = Array.from({ length: 9 }, (_, i) => `w${String(i)}`);
     const deep = `${wraps.map((w) => `[${w}]`).join('')}[embed]evil.example/x[/embed]${[...wraps].reverse().map((w) => `[/${w}]`).join('')}`;
-    expect(check(deep)).toEqual(foreign);
+    expect(check(deep)).toMatchObject({ ok: false, reason: 'shortcode_unreadable' });
   });
 
   it('reads a URL WordPress embeds: alone on its line or alone in a paragraph', () => {
