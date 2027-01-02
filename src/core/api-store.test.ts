@@ -626,18 +626,21 @@ describe('ApiStore', () => {
       });
       const out = store.formatProfile(store.get('preset-search')!);
       const line = out.split('\n').find((l) => l.startsWith('Searches on this connection: ')) ?? '';
-      for (const path of preset.readPosts!) expect(line).toContain(path);
       expect(line).toContain('Content-Type: application/json');
       expect(line).toContain(preset.readPostBody!);
-      // The example the line gives is the array itself, and sent as the line says it is a read.
+      // The URLs as the line gives them, one per path, and the example body it gives: the array
+      // itself. Sent as the line says, each is a read; without the header, or with another
+      // header beside it, the same search is not.
+      const urls = [...line.matchAll(/https:\/\/[^\s,()]+/g)].map((m) => m[0]);
+      expect(urls).toHaveLength(preset.readPosts!.length);
       const example = /e\.g\. (\[.*?\]);/.exec(line)?.[1] ?? '';
       expect(Array.isArray(JSON.parse(example))).toBe(true);
-      expect(presetReadPost({
-        url: `https://${preset.apiHosts[0]!}${preset.readPosts![0]!}`,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: example,
-      })).toBe(true);
+      const json = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      for (const url of urls) {
+        expect(presetReadPost({ url, method: 'POST', headers: json, body: example })).toBe(true);
+        expect(presetReadPost({ url, method: 'POST', body: example })).toBe(false);
+        expect(presetReadPost({ url, method: 'POST', headers: { ...json, 'X-Extra': '1' }, body: example })).toBe(false);
+      }
     });
 
     it('names no search for a preset without one', () => {
