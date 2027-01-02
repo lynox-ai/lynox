@@ -114,6 +114,7 @@ const LISTED: ReadonlyArray<readonly [string, string, number, string]> = [
   ["src/server/http-api.ts", INBOUND, 1, "if (method === 'GET' && pathname === LynoxHTTPApi.PROFILE_OAUTH_CALLBACK_PATH) {"],
   ["src/server/http-api.ts", INBOUND, 1, "?? (method === 'HEAD' ? this.staticRoutes.get(`GET ${pathname}`) : undefined);"],
   ["src/server/http-api.ts", INBOUND, 1, "const dispatchMethod = method === 'HEAD' ? ['HEAD', 'GET'] : [method];"],
+  ["src/server/restore-quiet-page.ts", INBOUND, 1, "if (method !== 'GET' || accept === undefined) return false;"],
   ["src/tools/builtin/http.ts", REDIRECT, 1, "if (status === 303) return method !== 'GET' && method !== 'HEAD';"],
   ["src/tools/builtin/http.ts", REDIRECT, 1, "return (status === 301 || status === 302) && method !== 'GET' && method !== 'HEAD';"],
   ["src/tools/builtin/http.ts", REDIRECT, 1, "...(method === 'GET' ? { carried: true as const } : {}),"],
