@@ -118,7 +118,7 @@ describe('keyword_lookup', () => {
     expect(out).toContain('"term":"kerze","searchVolume":null');
     // The currency of cpc travels with the numbers, so the model does not take it from the location (2756 here).
     expect(out).toContain('"cpcCurrency":"USD"');
-    expect(out).toContain('cpc is in US dollars (cpcCurrency), whatever the location: give it in USD and do not convert it. The provider names no currency for lowTopOfPageBid and highTopOfPageBid: give them without a currency.');
+    expect(out).toContain('cpc is in US dollars (cpcCurrency), whatever the location: give it in USD and do not convert it. The provider names no currency for lowTopOfPageBid and highTopOfPageBid: give them without a currency, and say once that the provider names none.');
     expect(cards.get(card.id)!.state).toBe('consumed');
     expect(cards.get(card.id)!.consumedBy).toBe('run-1');
 

@@ -66,7 +66,7 @@ export const KEYWORD_CPC_CURRENCY = 'USD';
 
 /** The sentence every result with the numbers carries about their money fields. */
 export const KEYWORD_MONEY_NOTE =
-  'cpc is in US dollars (cpcCurrency), whatever the location: give it in USD and do not convert it. The provider names no currency for lowTopOfPageBid and highTopOfPageBid: give them without a currency.';
+  'cpc is in US dollars (cpcCurrency), whatever the location: give it in USD and do not convert it. The provider names no currency for lowTopOfPageBid and highTopOfPageBid: give them without a currency, and say once that the provider names none.';
 
 /** The numbers known for one decided form. `null` where the response held no usable number. */
 export interface KeywordNumbers {
