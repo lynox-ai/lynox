@@ -136,8 +136,10 @@ async function currencyCode(read: PresetRead, path: string): Promise<string> {
 }
 
 const DOCUMENTS = { kb_invoice: 'invoice', kb_offer: 'quote' } as const;
-/** What a refused send names, by the resource of its path. */
-const DOCUMENT_OF_SEND: Readonly<Record<string, string>> = DOCUMENTS;
+/** What a refused send names, by the resource of its path: only a resource of its own, never one the object inherits. */
+function documentOfSend(resource: string | undefined): string {
+  return resource !== undefined && Object.hasOwn(DOCUMENTS, resource) ? DOCUMENTS[resource as keyof typeof DOCUMENTS] : 'document';
+}
 const SUM_LABEL = "quantity × unit price less each position's discount, as entered; bexio applies its tax settings and rounding";
 
 function parsedBody(body: string | undefined): Record<string, unknown> | undefined {
@@ -216,7 +218,7 @@ const bexio: PresetWriteContext = {
       try {
         mailsTo = `bexio mails it to: ${JSON.stringify(bexioSendRecipient(url, body).value)}`;
       } catch {
-        throw new WriteContextRefused(`the send names no single address in "${RECIPIENT_FIELD}". Name the one address to send the ${DOCUMENT_OF_SEND[segments[1] ?? ''] ?? 'document'} to`);
+        throw new WriteContextRefused(`the send names no single address in "${RECIPIENT_FIELD}". Name the one address to send the ${documentOfSend(segments[1])} to`);
       }
     }
     if (segments[0] !== '2.0' || segments[1] === undefined) return mailsTo ?? null;
@@ -225,7 +227,7 @@ const bexio: PresetWriteContext = {
     if (resource === 'kb_invoice' || resource === 'kb_offer') {
       const kind = DOCUMENTS[resource];
       const target = segments[2];
-      if (target === 'search') return null;
+      if (target === 'search') return mailsTo ?? null;
       // Everything the write itself carries is checked before anything is read.
       if (target === undefined) {
         if (fields === undefined) throw new WriteContextRefused(`a new ${kind}'s body is not a JSON object`);
