@@ -106,6 +106,7 @@ describe('an engine held quiet after a restore (real engine)', () => {
       expect(res.status).toBe(503);
       expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
       expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('vary')).toBe('Accept, Accept-Language');
       expect(res.headers.get('content-security-policy')).toMatch(/^default-src 'none'; style-src 'sha256-/);
       expect(res.headers.getSetCookie()).toEqual([]);
       const html = await res.text();
