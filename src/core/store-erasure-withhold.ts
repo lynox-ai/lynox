@@ -22,6 +22,9 @@ import { isProvisionedInstance } from './wire-capture.js';
 // owner text: the note an export carries while a store connection's erasure has not finished.
 export const STORE_ERASURE_EXPORT_NOTE = 'Data from a store connection whose erasure has not finished is left out of this export. Chats from that connection are listed without their content, and its tables and reports are missing.';
 
+// owner text: added to the export's note when it left out the whole knowledge graph, because it could not read which of its entries come from a store connection.
+export const STORE_ERASURE_GRAPH_UNREADABLE_NOTE = 'lynox could not read which entries of the knowledge graph come from a store connection, so it left out all of the graph\'s entities and relationships. Export again later to get them.';
+
 // owner text: the note an export carries when it could not read which store connections are being erased.
 export const STORE_ERASURE_UNREADABLE_EXPORT_NOTE = 'lynox could not read which store connections are being erased, so it left out the data of every store connection: chats from them are listed without their content, and their tables and reports are missing. Export again later to get what is not being erased.';
 

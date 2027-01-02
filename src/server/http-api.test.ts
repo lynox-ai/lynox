@@ -25780,6 +25780,33 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         expect(body.durable_knowledge.may_be_incomplete).toBe(true);
       });
 
+      it('keeps the note to the store connections when engine.db reads, though the graph left an entity out', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_EXPORT_NOTE } = await import('../core/store-erasure-withhold.js');
+        const { AgentMemoryDb } = await import('../core/agent-memory-db.js');
+        const r = await exportWith('open', (f) => {
+          f.overrides['getDataStore'] = () => null;
+          const legacy = new AgentMemoryDb(join(f.dir, 'agent-memory.db'));
+          const db = (legacy as unknown as { db: import('better-sqlite3').Database }).db;
+          const insert = (table: string, values: Record<string, unknown>): void => {
+            const cols = db.prepare(`SELECT name, "notnull" AS nn, dflt_value AS d FROM pragma_table_info('${table}')`).all() as Array<{ name: string; nn: number; d: unknown }>;
+            const row: Record<string, unknown> = Object.fromEntries(cols.filter((c) => c.nn === 1 && c.d === null).map((c) => [c.name, 'x']));
+            Object.assign(row, values);
+            const names = Object.keys(row);
+            db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((n) => row[n]));
+          };
+          insert('memories', { id: 'mem-a', source_thread_id: 'shop', text: 'gizmo stock low' });
+          insert('entities', { id: 'e-only', canonical_name: 'Gizmo Ltd' });
+          insert('entities', { id: 'e-free', canonical_name: 'Gadget Co' });
+          insert('mentions', { memory_id: 'mem-a', entity_id: 'e-only' });
+          legacy.close();
+        });
+        expect(r.status).toBe(200);
+        const body = r.body as { knowledge_graph: { entities: Array<{ id: string }> }; withheld_during_store_erasure?: { note: string } };
+        expect(body.knowledge_graph.entities.map((e) => e.id)).toEqual(['e-free']);
+        expect(body.withheld_during_store_erasure?.note).toBe(STORE_ERASURE_EXPORT_NOTE);
+      });
+
       it('withholds, when the copies cannot be made, the legacy entities only the chat\'s remembered texts name', async () => {
         repayRateWindow();
         const { AgentMemoryDb } = await import('../core/agent-memory-db.js');

@@ -81,7 +81,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment, type StampAccess } from '../core/containment.js';
-import { NO_OPEN_STORE_ERASURES, readOpenStoreErasures, readStoreErasureIds, storeErasureMarkedSince, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_MIGRATION_REFUSAL, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold, orphanedLegacyEntities, subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts, type OpenStoreErasures, type StoreErasureWithhold } from '../core/store-erasure-withhold.js';
+import { NO_OPEN_STORE_ERASURES, readOpenStoreErasures, readStoreErasureIds, storeErasureMarkedSince, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_GRAPH_UNREADABLE_NOTE, STORE_ERASURE_MIGRATION_REFUSAL, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold, orphanedLegacyEntities, subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts, type OpenStoreErasures, type StoreErasureWithhold } from '../core/store-erasure-withhold.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
@@ -18785,6 +18785,9 @@ export class LynoxHTTPApi {
       // (or the chats to erase cannot be read), every write of those chats and every subject they
       // created is withheld instead: more than the erasure takes, never less.
       let erasedCopy: ErasedKnowledge | null = null;
+      // Whether the graph block left out everything it held because the subjects of the withheld
+      // chats could not be read (every subject held); the note then says so.
+      let graphLeftOutWhole = false;
       // The copies go on every path: answered, refused or thrown.
       try {
         if (withhold.active && withhold.sourceThreads !== 'all') {
@@ -18893,6 +18896,7 @@ export class LynoxHTTPApi {
             const collected = await collectGraphForExport(kg);
             const { truncated, relationCapHit } = collected;
             const { entities, relationships, held: graphHeld } = withholdGraph(await maskGraphForExport(collected, graphExportMask));
+            if (heldBroadly && heldSubjectIds === 'all' && graphHeld) graphLeftOutWhole = true;
             const stats = await kg.stats();
             exportData['knowledge_graph'] = {
               entities,
@@ -18926,6 +18930,7 @@ export class LynoxHTTPApi {
               subjectGraph: erasedCopy !== null ? subjectGraph : engine.getUserConfig().subject_graph_enabled === true,
             });
             const masked = withholdGraph(await maskGraphForExport(held, graphExportMask));
+            if (heldBroadly && heldSubjectIds === 'all' && masked.held) graphLeftOutWhole = true;
             exportData['knowledge_graph'] = {
               entities: masked.entities,
               relationships: masked.relationships,
@@ -19191,7 +19196,8 @@ export class LynoxHTTPApi {
       // What was withheld while a store connection's erasure has not finished, counted, never
       // named. Present only while a mark is open or the marks could not be read.
       if (withhold.active) {
-        exportData['withheld_during_store_erasure'] = { ...withheldCounts, note: storeErasureExportNote(withhold.open) };
+        const note = storeErasureExportNote(withhold.open);
+        exportData['withheld_during_store_erasure'] = { ...withheldCounts, note: graphLeftOutWhole ? `${note} ${STORE_ERASURE_GRAPH_UNREADABLE_NOTE}` : note };
       }
 
       // Secret names, never values: a downloaded file holding credentials would be the leak

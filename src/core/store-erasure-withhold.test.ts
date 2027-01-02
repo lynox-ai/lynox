@@ -7,7 +7,7 @@ import { EngineDb } from './engine-db.js';
 import { Containment } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import {
-  orphanedLegacyEntities, readOpenStoreErasures, readStoreErasureIds, storeErasureMarkedSince, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_EXPORT_NOTE, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_MIGRATION_REFUSAL,
+  orphanedLegacyEntities, readOpenStoreErasures, readStoreErasureIds, storeErasureMarkedSince, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_EXPORT_NOTE, STORE_ERASURE_GRAPH_UNREADABLE_NOTE, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_MIGRATION_REFUSAL,
   STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE,
   STORE_ERASURE_UNREADABLE_EXPORT_NOTE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
   subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts,
@@ -22,6 +22,9 @@ describe('the texts of an export withheld during a store erasure', () => {
   });
   it('the export note when the marks cannot be read', () => {
     expect(STORE_ERASURE_UNREADABLE_EXPORT_NOTE).toBe('lynox could not read which store connections are being erased, so it left out the data of every store connection: chats from them are listed without their content, and their tables and reports are missing. Export again later to get what is not being erased.');
+  });
+  it('the sentence added when the whole knowledge graph is left out', () => {
+    expect(STORE_ERASURE_GRAPH_UNREADABLE_NOTE).toBe('lynox could not read which entries of the knowledge graph come from a store connection, so it left out all of the graph\'s entities and relationships. Export again later to get them.');
   });
   it('the refusal when an erasure was marked during the export', () => {
     expect(STORE_ERASURE_MARKED_DURING_EXPORT).toBe('The erasure of a store connection began during the export, so nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
