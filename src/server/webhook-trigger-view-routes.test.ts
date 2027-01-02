@@ -403,7 +403,7 @@ describe('webhook trigger view routes (real engine)', () => {
   describe('an event a spending limit ended, while the same period cap is reached', () => {
     type Listed = { id: string; runs_again: boolean; held_by?: string; held_until?: string; held_way?: string };
     /** Spend recorded today, against the caps given: the budget the route reads, as the engine sets it. */
-    const spend = (todayUSD: number, monthUSD: number, caps: { daily: number; monthly: number; own?: Array<'daily' | 'monthly'>; env?: Array<'daily' | 'monthly'> }): void => {
+    const spend = (todayUSD: number, monthUSD: number, caps: { daily: number; monthly: number; own?: Array<'session' | 'daily' | 'monthly'>; env?: Array<'session' | 'daily' | 'monthly'> }): void => {
       const today = new Date().toISOString().slice(0, 10);
       // The rest of the month's spend on the 1st, or today when today is the 1st, so the day keeps its own.
       const first = `${today.slice(0, 7)}-01`;
@@ -595,6 +595,47 @@ describe('webhook trigger view routes (real engine)', () => {
       // A start by hand forgets the limit that stopped the last run, with its reason.
       expect((await run(t.id, byMonth)).status).toBe(200);
       expect((engine().getEngineDb()!.getDb().prepare('SELECT limit_kind FROM inbound_events WHERE id = ?').get(byMonth) as { limit_kind: unknown }).limit_kind).toBeNull();
+    });
+
+    it('a run the limit per run stopped, or did not let start, names the way by where that limit comes from', async () => {
+      type Shown = Listed & { reason: string | null };
+      const LEAD = 'A run for an event stopped at a spending limit after step 2. The finished steps keep their result. lynox does not make up the remaining steps of this event.';
+      const HEAD = 'the limit per run was too low for this workflow\'s first step, so it did nothing. lynox does not make up this run.';
+      const SUPPORT = 'The limit is set for this instance. To change it, write to support@lynox.ai.';
+      const HEAD_DE = 'Die Grenze pro Lauf reichte nicht für den ersten Schritt dieses Workflows, darum hat er nichts getan. lynox holt diesen Lauf nicht nach.';
+      const t = trigger('products/update');
+      const afterStep = event(t.id, 'failed', eventLimitStopped(2), 'run');
+      const notStarted = event(t.id, 'failed', EVENT_RUN_LIMIT_NOT_STARTED);
+      const reasons = async (): Promise<{ after: string | null | undefined; before: string | null | undefined }> => {
+        const shown = await list(t.id);
+        return { after: (shown.get(afterStep) as Shown | undefined)?.reason, before: (shown.get(notStarted) as Shown | undefined)?.reason };
+      };
+      process.env['LYNOX_BILLING_TIER'] = 'managed';
+      process.env['LYNOX_LANGUAGE'] = 'en';
+      reloadConfig();
+      try {
+        // Hosted, the plan's limit per run: support, also when the daily budget is the owner's own.
+        spend(1, 1, { daily: 5, monthly: 500, own: ['daily'], env: ['session', 'daily', 'monthly'] });
+        expect(await reasons()).toEqual({ after: `${LEAD} ${SUPPORT} The trigger stays on.`, before: `${HEAD} ${SUPPORT}` });
+        process.env['LYNOX_LANGUAGE'] = 'de';
+        reloadConfig();
+        expect((await reasons()).before).toBe(`${HEAD_DE} Das Limit ist für diese Instanz festgelegt. Willst du es ändern, schreib an support@lynox.ai.`);
+        process.env['LYNOX_LANGUAGE'] = 'en';
+        reloadConfig();
+        // Hosted, the owner's own limit per run below the plan's: the settings.
+        spend(1, 1, { daily: 5, monthly: 500, own: ['session'], env: ['session', 'daily', 'monthly'] });
+        expect(await reasons()).toEqual({
+          after: `${LEAD} You can change the limits under Settings → Limits. The trigger stays on.`,
+          before: `${HEAD} You can change the limit under Settings → Limits, in the field “Per conversation or run”.`,
+        });
+      } finally {
+        delete process.env['LYNOX_BILLING_TIER'];
+        delete process.env['LYNOX_LANGUAGE'];
+        reloadConfig();
+      }
+      // Self-hosted, the limit per run set through the environment: no way out.
+      spend(1, 1, { daily: 5, monthly: 500, env: ['session'] });
+      expect(await reasons()).toEqual({ after: `${LEAD} The trigger stays on.`, before: HEAD });
     });
 
     it('raising the cap lifts the hold at once: the check reads the limit as it is now', async () => {

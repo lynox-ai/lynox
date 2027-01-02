@@ -1,4 +1,5 @@
 import type { NotRunCause } from './worker-notices.js';
+import type { CapWay } from './session-budget.js';
 
 /**
  * Why a trigger's run never started, as stored with the run (`last_run_cause`) for the Triggers
@@ -15,7 +16,8 @@ export type StoredNotRunCause =
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
   | { readonly kind: 'content'; readonly watch: boolean }
-  | { readonly kind: 'run_limit'; readonly limitUSD: number; readonly needUSD: number };
+  // `way`: where the owner changes the limit per run (`capWay`); absent in a row stored before it was kept.
+  | { readonly kind: 'run_limit'; readonly limitUSD: number; readonly needUSD: number; readonly way?: CapWay };
 
 /**
  * What became of a one-shot that never started inside its run, as its notice says after the
@@ -58,7 +60,7 @@ export function storedNotRunCause(cause: NotRunCause, ctx: { readonly managed: b
       case 'hook': return { kind: 'hook' };
       case 'hold': return { kind: 'hold' };
       case 'content': return { kind: 'content', watch: ctx.watch };
-      case 'run_limit': return { kind: 'run_limit', limitUSD: cause.limitUSD, needUSD: cause.needUSD };
+      case 'run_limit': return { kind: 'run_limit', limitUSD: cause.limitUSD, needUSD: cause.needUSD, ...(cause.way === undefined ? {} : { way: cause.way }) };
     }
   })();
   return { kind: 'not_run', cause: stored, managed: ctx.managed, selfHosted: ctx.selfHosted };
@@ -83,6 +85,10 @@ function exactKeys(value: object, keys: readonly string[]): boolean {
 
 function capName(value: unknown): 'daily' | 'monthly' | null {
   return value === 'daily' || value === 'monthly' ? value : null;
+}
+
+function capWayOf(value: unknown): CapWay | null {
+  return value === 'settings' || value === 'support' || value === 'none' ? value : null;
 }
 
 /** A stored next step read back, or null when it is not one lynox writes. */
@@ -138,7 +144,10 @@ export function parseStoredNotRunCause(value: unknown): StoredNotRunCause | null
     case 'run_limit': {
       const limitUSD = boundedAmount(v['limitUSD']);
       const needUSD = boundedAmount(v['needUSD']);
-      return limitUSD !== null && needUSD !== null && exactKeys(v, ['kind', 'limitUSD', 'needUSD']) ? { kind: 'run_limit', limitUSD, needUSD } : null;
+      if (limitUSD === null || needUSD === null) return null;
+      if (exactKeys(v, ['kind', 'limitUSD', 'needUSD'])) return { kind: 'run_limit', limitUSD, needUSD };
+      const way = capWayOf(v['way']);
+      return way !== null && exactKeys(v, ['kind', 'limitUSD', 'needUSD', 'way']) ? { kind: 'run_limit', limitUSD, needUSD, way } : null;
     }
     default: return null;
   }
@@ -163,6 +172,8 @@ export interface LimitStopRunCause {
   readonly selfHosted: boolean;
   /** The daily or monthly budget only. */
   readonly resetAtMs?: number;
+  /** The limit per run only: where the owner changes it (`capWay`); absent in a row stored before it was kept. */
+  readonly way?: CapWay;
 }
 
 /** The most steps a stored stop may count; one past it is no stop lynox recorded. */
@@ -187,7 +198,12 @@ export function parseLimitStopRunCause(value: unknown): LimitStopRunCause | null
   if (stepsDone < 1 || stepsDone > stepsTotal || typeof v['own'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
   const base = ['kind', 'limit', 'capUSD', 'spentUSD', 'stepsDone', 'stepsTotal', 'own', 'selfHosted'];
   const stop: LimitStopRunCause = { kind: 'limit_stop', limit, capUSD, spentUSD, stepsDone, stepsTotal, own: v['own'], selfHosted: v['selfHosted'] };
-  if (limit === 'run') return exactKeys(v, base) && v['own'] === false ? stop : null;
+  if (limit === 'run') {
+    if (v['own'] !== false) return null;
+    if (exactKeys(v, base)) return stop;
+    const way = capWayOf(v['way']);
+    return way !== null && exactKeys(v, [...base, 'way']) ? { ...stop, way } : null;
+  }
   const resetAtMs = boundedMoment(v['resetAtMs']);
   return resetAtMs !== null && exactKeys(v, [...base, 'resetAtMs']) ? { ...stop, resetAtMs } : null;
 }

@@ -1143,9 +1143,32 @@ describe('the webhook drain', () => {
     const trigger = tm.getTrigger(t)!;
     expect(trigger.last_run_status).toBe('not_run');
     const en = WORKER_NOTICES.en;
-    expect(trigger.last_run_result).toBe(`${en.runLimitTooLow('$0.10', '$0.12')} ${en.notRunEventNotAgain}`);
+    expect(trigger.last_run_result).toBe(`${en.runLimitTooLow('$0.10', '$0.12')} ${en.limitStopRunNext} ${en.notRunEventNotAgain}`);
     expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([en.eventsNotRun(1, EVENT_RUN_LIMIT_NOT_STARTED)]);
     expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it('pushes such an event with support as the way out where the plan of a hosted instance sets the limit per run', async () => {
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    configurePersistentBudget({ costProvider: { getCostByDay: () => [] }, setByEnv: ['session', 'daily', 'monthly'] });
+    try {
+      runner.run.mockResolvedValue({
+        ok: true, status: 'failed', runId: 'r-limit0-hosted', error: LIMIT_STOP_ERRORS.run,
+        limitStop: { limit: 'run', capUSD: 0.1, stepsDone: 0, stepsTotal: 2, spentUSD: 0, nextStepUSD: 0.12 },
+      } as never);
+      const t = sharedTrigger();
+      const id = deliver(t);
+      vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      await loop.tick();
+      await settled(t, id, 'failed');
+      await loop.tick();
+      // A hosted instance speaks German unless told otherwise.
+      expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([
+        'Ein Ereignis wurde nicht ausgeführt: Die Grenze pro Lauf reichte nicht für den ersten Schritt dieses Workflows, darum hat er nichts getan. lynox holt diesen Lauf nicht nach. Das Limit ist für diese Instanz festgelegt. Willst du es ändern, schreib an support@lynox.ai.',
+      ]);
+    } finally {
+      resetPersistentBudget();
+    }
   });
 
   it.each([

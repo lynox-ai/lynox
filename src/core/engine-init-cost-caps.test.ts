@@ -115,8 +115,8 @@ describe('the spending cap that applies', () => {
       expect(costCapState({ max_daily_cost_usd: 10 }, 'daily')).toEqual({ ceilingUSD: 25, ownUSD: 10, appliesUSD: 10, ownHolds: true });
       const caps = budgetCapsFromConfig({ max_daily_cost_usd: 10 });
       expect(caps.dailyCapUSD).toBe(10);
-      // The monthly cap has its ceiling too: the plan's fixed default, where no variable sets one.
-      expect(caps.setByEnv).toEqual(['daily', 'monthly']);
+      // The monthly cap and the limit per run have their ceiling too: the plan's fixed default, where no variable sets one.
+      expect(caps.setByEnv).toEqual(['session', 'daily', 'monthly']);
       expect(caps.ownCaps).toEqual(['daily']);
     });
 
@@ -179,8 +179,8 @@ describe('the spending cap that applies', () => {
       sessionCapUSD: 2,
       dailyCapUSD: 10,
       monthlyCapUSD: 100,
-      setByEnv: ['daily', 'monthly'],
-      ownCaps: ['daily'],
+      setByEnv: ['session', 'daily', 'monthly'],
+      ownCaps: ['session', 'daily'],
     });
   });
 

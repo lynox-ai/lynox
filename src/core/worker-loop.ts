@@ -21,7 +21,7 @@ import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { CHAT_DELETED_RESULT, isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
+import { CHAT_DELETED_RESULT, isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED, eventReasonSaid } from './worker-notices.js';
 import { QUEUE_FULL_REASON } from '../server/webhook-receiver.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
@@ -71,7 +71,7 @@ import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { WORKER_PROMPT_SUFFIX } from './prompts.js';
-import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget, budgetNoteRef, admissionShortfall, budgetCapsToWaitFor, budgetCapSetByEnv, budgetCapIsOwn, type BudgetCapName } from './session-budget.js';
+import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget, budgetNoteRef, admissionShortfall, budgetCapsToWaitFor, budgetCapSetByEnv, budgetCapIsOwn, capWay, type BudgetCapName, type CapWay } from './session-budget.js';
 // Pure budget arithmetic, no I/O. It lives under src/server/ because the HTTP
 // handler was its first consumer; src/core/ is the better home now that there
 // are two. `src/core/config.ts` already imports across the same seam, so this
@@ -409,6 +409,11 @@ const WORKER_MAX_ITERATIONS = 30; // cap agent loops per background task (cost c
 // unattended run. $15 is generous for a legitimate multi-step task yet well under
 // the $50 interactive session ceiling. Doubles as the reservation estimate below.
 const WORKER_MAX_COST_USD = 15;
+
+/** Where the owner changes the limit per run on this instance (`capWay`). */
+function runLimitWayHere(): CapWay {
+  return capWay('session', isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER')));
+}
 
 /**
  * Whether the owner can raise these caps under Settings → Limits: where the owner's own value is
@@ -1495,7 +1500,7 @@ export class WorkerLoop {
     const slot = this.#runSlotOf(task.id);
     if (stop.stepsDone === 0) {
       const cause: NotRunCause = stop.limit === 'run'
-        ? { kind: 'run_limit', limitUSD: stop.capUSD, needUSD: stop.nextStepUSD ?? 0 }
+        ? { kind: 'run_limit', limitUSD: stop.capUSD, needUSD: stop.nextStepUSD ?? 0, way: runLimitWayHere() }
         : { kind: 'cap', ref: { cap: stop.limit, limitUSD: stop.capUSD, spentUSD: stop.periodSpentUSD ?? 0, ...(stop.own === true ? { own: true } : {}) } };
       endEvent(slot, { state: 'failed', reason: stop.limit === 'run' ? EVENT_RUN_LIMIT_NOT_STARTED : EVENT_CAP_NOT_STARTED, runId });
       this.#logDidNotRun(task, `stopped by the ${stop.limit === 'run' ? 'limit per run' : `${stop.limit} budget`} before its first step`);
@@ -1509,7 +1514,7 @@ export class WorkerLoop {
       kind: 'limit_stop', limit: stop.limit, capUSD: stop.capUSD, spentUSD: stop.spentUSD,
       stepsDone: stop.stepsDone, stepsTotal: stop.stepsTotal, own: stop.limit !== 'run' && stop.own === true,
       selfHosted: !isHostedInstance(tier),
-      ...(stop.limit === 'run' ? {} : { resetAtMs: capResetAt(stop.limit, now).getTime() }),
+      ...(stop.limit === 'run' ? { way: runLimitWayHere() } : { resetAtMs: capResetAt(stop.limit, now).getTime() }),
     };
     // A webhook event's stop is told here, with the run's push, and not again by the drain.
     endEvent(slot, { state: 'failed', reason: eventLimitStopped(stop.stepsDone), runId, limitKind: stop.limit });
@@ -2899,7 +2904,7 @@ export class WorkerLoop {
         } finally {
           for (const [why, count] of dropped) {
             const n = this.#notices();
-            this.#sayEvent(triggerId, title, n.eventsNotRun(count, why === WITHHELD_REASON ? n.eventReasonWithheld : n.eventReason(why)), record);
+            this.#sayEvent(triggerId, title, n.eventsNotRun(count, why === WITHHELD_REASON ? n.eventReasonWithheld : eventReasonSaid(n, why, runLimitWayHere())), record);
           }
         }
         if (this.activeTasks.has(triggerId)) continue;

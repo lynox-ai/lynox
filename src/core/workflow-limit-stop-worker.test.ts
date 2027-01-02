@@ -9,6 +9,7 @@ import { TaskManager, storedRunCause } from './task-manager.js';
 import { WORKER_NOTICES, capResetAt, limitStopCard, limitStopPush, usd } from './worker-notices.js';
 import { LIMIT_STOP_ERRORS, type LimitStop } from '../types/orchestration.js';
 import type { LimitStopRunCause } from './not-run-cause.js';
+import { resetPersistentBudget, setPersistentCaps } from './session-budget.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
 import type { RequestPrincipal } from './request-principal.js';
@@ -118,7 +119,7 @@ describe('a scheduled workflow a spending limit stopped after step 1', () => {
       }
       // The stored cause is the stop's numbers, read back for the Triggers view.
       expect(storedRunCause({ last_run_status: r.last_run_status ?? undefined, last_run_cause: r.last_run_cause ?? undefined })).toEqual({
-        kind: 'limit_stop', limit: 'run', capUSD: 0.1205, spentUSD: 0.0035, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true,
+        kind: 'limit_stop', limit: 'run', capUSD: 0.1205, spentUSD: 0.0035, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true, way: 'settings',
       });
       expect(p.notify).toHaveBeenCalledTimes(1);
       const pushed = p.notify.mock.calls[0]![0] as { title: string; body: string; priority: string; audience: string };
@@ -287,9 +288,43 @@ describe('a scheduled workflow a limit stopped before its first step', () => {
     await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
     const en = WORKER_NOTICES.en;
     expect(row(p).last_run_status).toBe('not_run');
-    expect(row(p).last_run_result).toBe(`${en.runLimitTooLow('$0.10', '$0.12')} ${en.notRunSkipped}`);
+    expect(row(p).last_run_result).toBe(`${en.runLimitTooLow('$0.10', '$0.12')} ${en.limitStopRunNext} ${en.notRunSkipped}`);
     expect(p.notify).toHaveBeenCalledWith(expect.objectContaining({ title: `\u26A0 ${en.notRunTitle('Weekly report')}`, priority: 'normal' }));
     expect(p.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it('the limit per run the plan sets on a hosted instance: the way out is support, kept with the cause', async () => {
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    setPersistentCaps({ setByEnv: ['session', 'daily', 'monthly'] });
+    try {
+      const p = boot();
+      runner.run = stopped({ limit: 'run', capUSD: 0.1, stepsDone: 0, stepsTotal: 2, spentUSD: 0, nextStepUSD: 0.12 });
+      vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      await p.loop.tick();
+      await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+      expect(row(p).last_run_result).toBe('The limit per run of $0.10 is too low for the first step of this workflow (up to $0.12). The limit is set for this instance. To change it, write to support@lynox.ai. This time is skipped; the next one runs as scheduled.');
+      expect(storedRunCause({ last_run_status: row(p).last_run_status ?? undefined, last_run_cause: row(p).last_run_cause ?? undefined })).toMatchObject({ kind: 'not_run', cause: { kind: 'run_limit', way: 'support' } });
+    } finally {
+      vi.unstubAllEnvs();
+      resetPersistentBudget();
+    }
+  });
+
+  it('the limit per run an environment variable sets on a self-hosted instance: no way out, kept with the stop', async () => {
+    setPersistentCaps({ setByEnv: ['session'] });
+    try {
+      const p = boot({ scheduleCron: '0 9 * * 1', language: 'de' });
+      runner.run = stopped({ limit: 'run', capUSD: 0.1205, stepsDone: 1, stepsTotal: 2, spentUSD: 0.0035 });
+      vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      await p.loop.tick();
+      await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+      expect(row(p).last_run_result).toBe('Nach Schritt 1 von 2 angehalten: Der nächste Schritt hätte die Grenze pro Lauf von $0.12 überschritten. Bis dahin hat der Lauf unter $0.01 gekostet. Das Ergebnis von Schritt 1 bleibt erhalten, die übrigen Schritte holt lynox nicht nach.');
+      expect(storedRunCause({ last_run_status: row(p).last_run_status ?? undefined, last_run_cause: row(p).last_run_cause ?? undefined })).toEqual({
+        kind: 'limit_stop', limit: 'run', capUSD: 0.1205, spentUSD: 0.0035, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true, way: 'none',
+      });
+    } finally {
+      resetPersistentBudget();
+    }
   });
 
   it('the daily budget: told as the budget reached, as the refusal before the start is', async () => {

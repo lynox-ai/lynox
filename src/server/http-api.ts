@@ -141,7 +141,7 @@ import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, runEndAs } from '../core/member
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf, type NoticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, capResetAt, eventRerunHeldBy, eventRetryLimit, eventRerunRepeatsSteps, eventRunsAgain, eventRunsAgainAfterChange, endForMandates, shownEventReason } from '../core/worker-notices.js';
-import { budgetCapIsOwn, budgetCapSetByEnv, periodCapsReached } from '../core/session-budget.js';
+import { capWay, periodCapsReached, type CapOriginName } from '../core/session-budget.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources, type TrailImage } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
@@ -2064,27 +2064,22 @@ function keyInputRefused(res: ServerResponse, err: unknown): boolean {
 const MIGRATION_SESSION_ACTIVE = 'Migration session already active';
 
 /**
- * Where a held start by hand can come sooner: under Settings → Limits where the owner's own value
- * is the cap that holds, or where nothing above it does (a self-hosted instance without a ceiling
- * holds the default until the owner sets a value); through support on an instance lynox hosts,
- * whose plan sets the cap; and nowhere to say on a self-hosted one whose owner set a ceiling
- * through the environment.
+ * Where a held start by hand can come sooner, or where the owner can change the cap that stopped a
+ * run: the settings, support or nowhere to say, by where the cap comes from ({@link capWay}).
  */
-function heldWay(cap: 'daily' | 'monthly'): 'settings' | 'support' | 'none' {
-  if (budgetCapIsOwn(cap)) return 'settings';
-  if (isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER'))) return 'support';
-  return budgetCapSetByEnv(cap) ? 'none' : 'settings';
+function heldWay(cap: CapOriginName): 'settings' | 'support' | 'none' {
+  return capWay(cap, isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER')));
 }
 
 /**
  * The way out an ended event's limit-stop reason names: none while the event is held, since the line
- * under it names the way; for the daily or monthly budget that stopped it, where that budget comes
- * from ({@link heldWay}); the settings, as the stored sentence says, for the limit per run and for an
- * event from before the stopping limit was kept.
+ * under it names the way; for the limit that stopped it, where that limit comes from ({@link heldWay});
+ * the settings, as the stored sentence says, for an event from before the stopping limit was kept.
  */
 function eventReasonLimitsWay(held: 'daily' | 'monthly' | null, stoppedBy: EventLimitKind | null): 'settings' | 'support' | 'none' {
   if (held !== null) return 'none';
-  return stoppedBy === 'daily' || stoppedBy === 'monthly' ? heldWay(stoppedBy) : 'settings';
+  if (stoppedBy === null) return 'settings';
+  return heldWay(stoppedBy === 'run' ? 'session' : stoppedBy);
 }
 
 function errorResponse(
@@ -12702,7 +12697,8 @@ export class LynoxHTTPApi {
           const retryLimit = eventRetryLimit(e.reason, e.limitKind);
           return {
             id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
-            reason: shownEventReason(notices, e.state, e.reason, { limitsWay: eventReasonLimitsWay(held, e.limitKind) }),
+            // A run the limit per run did not let start keeps no limit kind; its reason names it (`eventRetryLimit`).
+            reason: shownEventReason(notices, e.state, e.reason, { limitsWay: eventReasonLimitsWay(held, retryLimit === 'run' ? 'run' : e.limitKind) }),
             runs_again: offered && held === null,
             after_change: eventRunsAgainAfterChange(e.reason),
             // Which line stands under a limit's reason, and whether a start by hand repeats finished steps.
