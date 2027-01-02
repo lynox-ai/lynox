@@ -617,7 +617,7 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * unless it was read with an older parser ({@link MARKUP_PARSER_RULE_VERSION}).
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 6;
+export const MARKUP_RULE_VERSION = 7;
 
 /**
  * The first rule version whose values were read with the HTML parser this engine holds (parse5
@@ -1220,7 +1220,8 @@ function enclosedTextsOf(value: string, depth: number, base: number, runsShortco
  *  by the name it is read by and its opening tag as written, the text before a closing tag by
  *  that tag's name, a URL on its own line or alone in a paragraph. A shortcode's handler decides
  *  what it prints at each place, so a value the before-image holds passes unchecked only where it
- *  held it.
+ *  held it. The place does not see a running pair that encloses it: a pair moved out of a parent
+ *  whose handler prints its text as it stands keeps its place.
  *
  *  `inert` is read in a before-image only: a place there that WordPress prints as it stands —
  *  inside an HTML comment or a CDATA section, an escaped pair (`[[…]]`) and all inside it, or the
@@ -1228,7 +1229,9 @@ function enclosedTextsOf(value: string, depth: number, base: number, runsShortco
  *  own, which no place of the value shares, and a full address there lends no domain. So inert
  *  can only hold and lend less: a value's own places are never inert, and a value that moves a
  *  held text out of a comment or an escaped pair, or keeps one there while changing other text,
- *  has it checked. */
+ *  has it checked. Where the check cannot tell how WordPress reads a held text, it refuses: a
+ *  before-image is read by no shorter start of a name, and the text there before a closing tag
+ *  after `[x /]`, a stray one, or one deeper than the pairs are read, is inert. */
 type LinkCandidate = { value: string; place: string; inert: boolean };
 
 /** A shortcode's name as the place of its attributes names it: as written, a long one as the hash

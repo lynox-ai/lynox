@@ -302,6 +302,22 @@ describe('a value the before-image holds where WordPress does not run it', () =>
     expect(check(was, now, true)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
   });
 
+  it('holds a pair apart by the name it is read by, also where the shop runs no shortcodes', () => {
+    // The text of `[a.b]` read as `a` is not the text of `[a.b]` read as `a.b`.
+    const was = '<p>[a.b]partner.example/x[y /][/a.b] [a.b]partner.example/x[y /][/a][/a.b]</p>';
+    expect(check(was, '<p>[a.b]partner.example/x[y /][/a][/a.b]</p>', false))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+  });
+
+  it('holds an attribute and an embedded line in a comment of the before-image apart', () => {
+    const shop = '[embed]https://shop.example.com/v[/embed]';
+    const evil = '[embed]https://evil.example/b[/embed]';
+    for (const held of ['<!-- [embed url="https://evil.example/a"] -->', '<!--\nhttps://evil.example/a\n-->']) {
+      expect(check(`<p>A</p>${held} ${shop}`, `<p>A</p>${held} ${evil}`, true))
+        .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    }
+  });
+
   it('lends no domain from a full address WordPress prints as text', () => {
     const shop = '[embed]https://shop.example.com/v[/embed]';
     const evil = '[embed]https://evil.example/b[/embed]';

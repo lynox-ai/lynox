@@ -2992,6 +2992,18 @@ describe('applying a Shopify run', () => {
         expect(s.requests).toEqual([]);
       });
 
+      it('halts a run previewed before shorter shortcode starts were read at a value that rule let through', async () => {
+        const name = (n: number) => Array.from({ length: n }, () => 'a').join('.');
+        const closers = Array.from({ length: 30 }, (_, k) => `[/${name(k + 1)}]`).join('');
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: `<p>x [${name(31)}]x[/${name(31)}]${closers}</p>` });
+        // Refused by the current rule as more than its check reads; version 6 read no shorter start.
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+        setRuleVersion(id, 6);
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+      });
+
       it('does not name a value the run already wrote as the cause of a halt', async () => {
         fill(1);
         const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
