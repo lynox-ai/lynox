@@ -989,6 +989,22 @@ describe('the line an owner\'s turn carries while a store erasure failed', () =>
     ).run();
     expect(e.failedIds()).toEqual(['shop-a', 'shop-b']);
   });
+
+  it('an erasure whose mark is released no longer counts as failed, whatever its state says', () => {
+    const e = erasureWith();
+    const ins = (id: string, released: string | null): void => {
+      engine.getDb().prepare(
+        "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline) VALUES (?, 'api', ?, 'owner_remove', 'enumerated', 2, 'failed', '2026-01-01', ?, 'later')",
+      ).run(id, `shop-${id}`, released);
+    };
+    ins('d1', '2026-01-03');
+    expect(e.failedOpen()).toBe(false);
+    expect(e.failedStill('d1')).toBe(false);
+    ins('f1', null);
+    expect(e.failedOpen()).toBe(true);
+    expect(e.failedStill('f1')).toBe(true);
+    expect(e.failedStill('d1')).toBe(false);
+  });
 });
 
 describe('api_setup retry_erasure', () => {
