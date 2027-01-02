@@ -296,8 +296,10 @@ export function withholdMemoryTexts(block: Record<string, unknown>, held: HeldWr
     out['agent-memory.db'] = {
       ...(legacy as Row),
       memories,
-      // A held entity's mentions are all by dropped memories ({@link orphanedLegacyEntities}), so they go with them.
-      mentions: rowsOf(legacy, 'mentions').filter((r) => !gone(r['memory_id'])),
+      // The mentions of a held entity go too. With the held entities read, they are all by dropped
+      // memories ({@link orphanedLegacyEntities}) and go with them anyway; when they could not be
+      // read (every entity held), this keeps a kept memory's mention from naming an entity left out.
+      mentions: rowsOf(legacy, 'mentions').filter((r) => !gone(r['memory_id']) && !held.entity(r['entity_id'])),
       supersedes: rowsOf(legacy, 'supersedes').filter((r) => !gone(r['new_memory_id']) && !gone(r['old_memory_id'])),
       relations: rowsOf(legacy, 'relations').filter((r) => !gone(r['source_memory_id']) && !gone(r['origin_memory_id'])
         && !held.entity(r['from_entity_id']) && !held.entity(r['to_entity_id'])),

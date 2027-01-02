@@ -169,6 +169,11 @@ vi.mock('../core/capture-telemetry.js', async (orig) => {
     },
   };
 });
+// The real function, as a mock a test can make throw once (the legacy store then reads as unreadable).
+vi.mock('../core/store-erasure-withhold.js', async (orig) => {
+  const actual = await orig<typeof import('../core/store-erasure-withhold.js')>();
+  return { ...actual, orphanedLegacyEntities: vi.fn(actual.orphanedLegacyEntities) };
+});
 // v1.5.2: hoisted so tests can pin "all BYOK slots trigger reloadCredentials".
 // reloadCredentials is the vault-only hot-reload path; reloadUserConfig is
 // the config.json path. Mocked separately for clarity.
@@ -25801,6 +25806,43 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         expect(r.status).toBe(200);
         const graph = (r.body as { knowledge_graph: { entities: Array<{ id: string }> } }).knowledge_graph;
         expect(graph.entities.map((e) => e.id)).toEqual(['e-shared']);
+      });
+
+      it('leaves out every mention of a left-out entity when the legacy entities the erasure takes cannot be read', async () => {
+        repayRateWindow();
+        const withholdModule = await import('../core/store-erasure-withhold.js');
+        vi.mocked(withholdModule.orphanedLegacyEntities).mockImplementationOnce(() => { throw new Error('agent-memory.db does not read'); });
+        const { AgentMemoryDb } = await import('../core/agent-memory-db.js');
+        const r = await exportWith('open', (f) => {
+          f.overrides['getDataStore'] = () => null;
+          const legacy = new AgentMemoryDb(join(f.dir, 'agent-memory.db'));
+          const db = (legacy as unknown as { db: import('better-sqlite3').Database }).db;
+          const insert = (table: string, values: Record<string, unknown>): void => {
+            const cols = db.prepare(`SELECT name, "notnull" AS nn, dflt_value AS d FROM pragma_table_info('${table}')`).all() as Array<{ name: string; nn: number; d: unknown }>;
+            const row: Record<string, unknown> = Object.fromEntries(cols.filter((c) => c.nn === 1 && c.d === null).map((c) => [c.name, 'x']));
+            Object.assign(row, values);
+            const names = Object.keys(row);
+            db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((n) => row[n]));
+          };
+          insert('memories', { id: 'mem-a', source_thread_id: 'shop', text: 'gizmo stock low' });
+          insert('memories', { id: 'mem-b', source_thread_id: 'notes', text: 'gadget order' });
+          insert('entities', { id: 'e-only', canonical_name: 'Gizmo Ltd' });
+          insert('entities', { id: 'e-shared', canonical_name: 'Gadget Co' });
+          insert('mentions', { memory_id: 'mem-a', entity_id: 'e-only' });
+          insert('mentions', { memory_id: 'mem-a', entity_id: 'e-shared' });
+          insert('mentions', { memory_id: 'mem-b', entity_id: 'e-shared' });
+          legacy.close();
+        });
+        expect(vi.mocked(withholdModule.orphanedLegacyEntities)).toHaveBeenCalled();
+        expect(r.status).toBe(200);
+        const graph = (r.body as { knowledge_graph: { entities: Array<{ id: string }>; memories: Record<string, { memories: Array<{ id: string }>; mentions: Array<{ memory_id: string; entity_id: string }> }> } }).knowledge_graph;
+        // Which entities the erasure takes cannot be told: all are left out, and no mention of a
+        // kept memory points to one.
+        const shown = new Set(graph.entities.map((e) => e.id));
+        expect(shown).toEqual(new Set());
+        const legacy = graph.memories['agent-memory.db']!;
+        expect(legacy.memories.map((m) => m.id)).toEqual(['mem-b']);
+        expect(legacy.mentions.filter((m) => !shown.has(m.entity_id))).toEqual([]);
       });
 
       it('exports nothing when a store erasure is marked while the export is read', async () => {

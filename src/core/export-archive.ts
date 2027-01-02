@@ -370,8 +370,7 @@ export class StoreErasureArchiveError extends Error {
   }
 }
 
-/** The open marks of the live engine.db: none without the file, `unknown` when it cannot be read. */
-/** {@link readStoreErasureIds} of the live engine.db, read only; `null` when it cannot be read. */
+/** {@link readStoreErasureIds} of the live engine.db, read only: none without the file, `null` when it cannot be read. */
 function readLiveErasureIds(dataDir: string): ReadonlySet<string> | null {
   const path = join(dataDir, 'engine.db');
   if (!existsSync(path)) return readStoreErasureIds(null);
@@ -386,6 +385,7 @@ function readLiveErasureIds(dataDir: string): ReadonlySet<string> | null {
   }
 }
 
+/** The open marks of the live engine.db: none without the file, `unknown` when it cannot be read. */
 function readLiveOpenErasures(dataDir: string): OpenStoreErasures {
   const path = join(dataDir, 'engine.db');
   if (!existsSync(path)) return readOpenStoreErasures(null);
