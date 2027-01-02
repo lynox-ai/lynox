@@ -2448,9 +2448,9 @@ async function retryStoreErasure(agent: IAgent, id: unknown): Promise<string> {
   if (!erasure) return `Error: the erasure of store connection "${id}" was not started again: this engine has no database that records erasures. Nothing was changed.`;
   switch (erasure.retryFor(id)) {
     case 'not_found': return `Error: no erasure of store connection "${id}" is open. Nothing was started.`;
-    case 'not_failed': return `Error: the erasure of store connection "${id}" is still under way; only one that failed can be started again. Nothing was changed.`;
+    case 'not_failed': return `Error: the erasure of store connection "${id}" is still under way. Only one that failed can be started again. Nothing was changed.`;
     case 'unreadable': return `Error: ${storeUnreadableText()}`;
-    case 'started': return `Started the erasure of store connection "${id}" again: it goes on from where it stopped, and the connection goes once that is done. Tell the user the erasure has started again.`;
+    case 'started': return `Started the erasure of store connection "${id}" again. It goes on from where it stopped, and the connection is removed once that is done. Tell the user, naming the connection "${id}", that its erasure has started again.`;
   }
 }
 

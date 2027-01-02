@@ -1017,7 +1017,7 @@ describe('api_setup retry_erasure', () => {
     // The instance the tool starts the run on is the one waited for: one runner on the row.
     const e = erasureWith();
     const out = await retry({ erasure: e });
-    expect(out).toBe(`Started the erasure of store connection "${X}" again: it goes on from where it stopped, and the connection goes once that is done. Tell the user the erasure has started again.`);
+    expect(out).toBe(`Started the erasure of store connection "${X}" again. It goes on from where it stopped, and the connection is removed once that is done. Tell the user, naming the connection "${X}", that its erasure has started again.`);
     expect(state(id)).toBe('running');
     await e.runOnce(id);
   });
@@ -1036,7 +1036,7 @@ describe('api_setup retry_erasure', () => {
     expect(await retry({ id: 'Bad Id' })).toMatch(/^Error: retry_erasure needs `id`/);
     expect(await retry({ id: undefined })).toMatch(/^Error: retry_erasure needs `id`/);
     const id = await begun();
-    expect(await retry()).toBe(`Error: the erasure of store connection "${X}" is still under way; only one that failed can be started again. Nothing was changed.`);
+    expect(await retry()).toBe(`Error: the erasure of store connection "${X}" is still under way. Only one that failed can be started again. Nothing was changed.`);
     expect(state(id)).toBe('running');
     engine.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, deadline) VALUES ('u-1', 'api', 'shop-unread', 'owner_remove', 'marked', 0, 'failed', 'profile_unreadable', '2026-01-01', '2026-01-01', 'later')").run();
     expect(await retry({ id: 'shop-unread' })).toBe(`Error: ${storeUnreadableText()}`);
