@@ -3100,7 +3100,7 @@ export function bulkRefusalText(
  *  shortcode as much as in HTML. */
 const BULK_INVALID_ANY_FORM: Readonly<Record<string, string>> = {
 	markup_dropped: 'markup_dropped', markup_dropped_before: 'markup_dropped_before',
-	shortcode_changed: 'shortcode_changed',
+	shortcode_changed: 'shortcode_changed', shortcode_unreadable: 'shortcode_unreadable',
 	new_link_domain: 'new_link_domain', new_link_domain_unread: 'new_link_domain_unread',
 	url_scheme: 'url_scheme', url_control_char: 'url_control_char',
 };

@@ -242,6 +242,116 @@ describe('a value the before-image holds, by the place it holds it at', () => {
   });
 });
 
+describe('a value the before-image holds where WordPress does not run it', () => {
+  const check = (was: string, now: string, runsShortcodes: boolean) =>
+    checkMarkup({ before: was, after: now, storeHost: STORE, startDomains: [], runsShortcodes });
+
+  it('reads a pair by every start of its name that WordPress may end the name at', () => {
+    // Where `a` is registered, WordPress may read `[a.b]` as `a` with an attribute `.b`, enclosing up to `[/a]`.
+    expect(check('<p>[/a] [a.b]evil.example/x[/a.b]</p>', '<p>[a.b]evil.example/x[/a.b] [/a]</p>', true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>[a.b]evil.example/x[/a.b]</p>', '<p>[a.b]evil.example/x[/a]</p>', false))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    // A start WordPress never ends the name at (`a` in `[ab]`) is no reading, and the value stays held.
+    expect(check('<p>[/a] [ab]evil.example/x[/ab]</p>', '<p>[ab]evil.example/x[/ab] [/a]</p>', true)).toMatchObject({ ok: true });
+    expect(check('<p>[/a] [a.b]evil.example/x[/a.b]</p>', '<p>Neu [/a] [a.b]evil.example/x[/a.b]</p>', true)).toMatchObject({ ok: true });
+  });
+
+  it('refuses a value whose shorter starts would read too much of it, and reads a few', () => {
+    const name = (n: number) => Array.from({ length: n }, () => 'a').join('.');
+    const value = (starts: number) => {
+      const closers = Array.from({ length: starts }, (_, k) => `[/${name(k + 1)}]`).join('');
+      return `<p>[${name(starts + 1)}]x[/${name(starts + 1)}]${closers}</p>`;
+    };
+    expect(check('<p>x</p>', value(30), false)).toMatchObject({ ok: false, reason: 'shortcode_unreadable' });
+    expect(check('<p>x</p>', value(2), false)).toMatchObject({ ok: true });
+  });
+
+  it('reads a tag that closes itself as no pair: a later pair of its name is read', () => {
+    // WordPress closes `[a /]` on its own and runs `[a]…[/a]` with the address as its text.
+    expect(check('<p>[a /][a]Hallo[y /][/a]</p>', '<p>[a /][a]https://evil.example/x[y /][/a]</p>', true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>[a /][a]Hallo[y /][/a]</p>', '<p>[a /][a]Servus[y /][/a]</p>', true)).toMatchObject({ ok: true });
+  });
+
+  it('checks a pair that leaves an escaped pair it stood in', () => {
+    const was = '<p>[[outer][x]evil.example/x[/x][/outer]]</p>';
+    expect(check(was, '<p>[x]evil.example/x[/x]</p>', true)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+  });
+
+  it('checks a pair that leaves an HTML comment or a CDATA section it stood in', () => {
+    expect(check('<p>Hallo</p><!-- [embed]evil.example/x[/embed] -->', '<p>Hallo</p>[embed]evil.example/x[/embed]', true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>Hallo</p><![CDATA[ [embed]evil.example/x[/embed] ]]>', '<p>Hallo</p>[embed]evil.example/x[/embed]', true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    // A comment ends at the first `-->` after its `<!`: the pair after `<!-->` runs and is held as running.
+    expect(check('<p>Hallo</p><!--> [embed]evil.example/x[/embed]', '<p>Neu</p><!--> [embed]evil.example/x[/embed]', true)).toMatchObject({ ok: true });
+  });
+
+  it('checks a pair the value keeps in a comment: a value has no inert place (too strict, never through)', () => {
+    expect(check('<p>Hallo</p><!-- [embed]evil.example/x[/embed] -->', '<p>Neu</p><!-- [embed]evil.example/x[/embed] -->', true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>Hallo</p><!-- [embed]https://shop.example.com/v[/embed] -->', '<p>Neu</p><!-- [embed]https://shop.example.com/v[/embed] -->', true))
+      .toMatchObject({ ok: true });
+  });
+
+  it('checks an escaped pair the value keeps while changing other text: a value has no inert place (too strict, never through)', () => {
+    // `[y /]` right before the closing tag leaves no text before it: only the pair's place could hold the address.
+    const held = '<p>[[x]https://evil.example/a[y /][/x]]</p>';
+    expect(check(`<p>Hallo</p>${held}`, `<p>Neu</p>${held}`, true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>Hallo</p><p>[[x]https://shop.example.com/a[/x]]</p>', '<p>Neu</p><p>[[x]https://shop.example.com/a[/x]]</p>', true))
+      .toMatchObject({ ok: true });
+  });
+
+  it('checks the text before a stray closing tag the value keeps: a value has no inert place (too strict, never through)', () => {
+    // No `[z]` opens a pair, so `[/z]` closes none; the text before `[/z]` starts after `[y /]`. In a before-image that text is held apart.
+    expect(check('<p>Hallo</p><p>[y /]https://evil.example/a[/z]</p>', '<p>Neu</p><p>[y /]https://evil.example/a[/z]</p>', true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>Hallo</p><p>[y /]https://shop.example.com/a[/z]</p>', '<p>Neu</p><p>[y /]https://shop.example.com/a[/z]</p>', true))
+      .toMatchObject({ ok: true });
+  });
+
+  it('holds a pair\'s text apart from the attributes of its tag only where the shop runs no shortcodes', () => {
+    const was = '<p>[x link="0"]partner.example/x[/x]</p>';
+    const now = '<p>[x link="1"]partner.example/x[/x]</p>';
+    expect(check(was, now, false)).toMatchObject({ ok: true });
+    expect(check(was, now, true)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+  });
+
+  it('holds a pair apart by the name it is read by, also where the shop runs no shortcodes', () => {
+    // The text of `[a.b]` read as `a` is not the text of `[a.b]` read as `a.b`.
+    const was = '<p>[a.b]partner.example/x[y /][/a.b] [a.b]partner.example/x[y /][/a][/a.b]</p>';
+    expect(check(was, '<p>[a.b]partner.example/x[y /][/a][/a.b]</p>', false))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+  });
+
+  it('holds an attribute and an embedded line in a comment of the before-image apart', () => {
+    const shop = '[embed]https://shop.example.com/v[/embed]';
+    const evil = '[embed]https://evil.example/b[/embed]';
+    for (const held of ['<!-- [embed url="https://evil.example/a"] -->', '<!--\nhttps://evil.example/a\n-->']) {
+      expect(check(`<p>A</p>${held} ${shop}`, `<p>A</p>${held} ${evil}`, true))
+        .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    }
+  });
+
+  it('lends no domain from a full address WordPress prints as text', () => {
+    const shop = '[embed]https://shop.example.com/v[/embed]';
+    const evil = '[embed]https://evil.example/b[/embed]';
+    for (const held of [
+      '[[embed]https://evil.example/a[/embed]]', '[x /]https://evil.example/a[/x]',
+      '<!-- [embed]https://evil.example/a[/embed] -->', '<![CDATA[ [embed]https://evil.example/a[/embed] ]]>',
+    ]) {
+      expect(check(`<p>Hallo</p>${held} ${shop}`, `<p>Hallo</p>${held} ${evil}`, true))
+        .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    }
+    // One in a pair that runs still lends its domain, one right after a comment's end too.
+    for (const held of ['[embed]https://evil.example/a[/embed]', '<!-- c -->[embed]https://evil.example/a[/embed]']) {
+      expect(check(`<p>Hallo</p>${held} ${shop}`, `<p>Hallo</p>${held} ${evil}`, true)).toMatchObject({ ok: true });
+    }
+  });
+});
+
 describe('a target address with a query', () => {
   const key = `https://${STORE}/blog/?rest_route=/wc/v3/products/7`;
 
