@@ -11575,6 +11575,17 @@ describe('write approvals for the write the question showed (270)', () => {
         expect(fetchMock).toHaveBeenCalledTimes(2);
       });
 
+      it('does not follow an asked door read a second time to yet another address the key reads as the same', async () => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wc-api/acme_return/' } }))
+          .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://shop.example/wc-api//acme_return' } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent } = agent270();
+        await expect(visible({ url: 'https://shop.example/wc-api/acme_return', method: 'GET' }, agent)).rejects.toThrow(PLUGIN_DOOR_REDIRECT_REFUSAL);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
       it('refuses a read with any path-carrying forwarded header; CONTROL: host-only forwarded headers are sent', async () => {
         const fetchMock = vi.fn().mockImplementation(async () => ok());
         vi.stubGlobal('fetch', fetchMock);
