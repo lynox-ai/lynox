@@ -218,24 +218,76 @@ describe('a parallel phase the limit stops', () => {
 });
 
 describe('a nested workflow that meets the limit inside its step', () => {
-  it('ends the outer step as an ordinary failure: the outer run ends failed, never stopped at the limit or not run', async () => {
-    // The outer run's first step runs a nested workflow whose own first step meets the limit per run.
-    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() / 2 });
-    const manifest: Manifest = {
-      ...inlineManifest(['outer']),
-      agents: [
-        { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b' }] },
-        { id: 'after', agent: 'after', runtime: 'inline', task: 'Do after' },
-      ],
-    };
+  /** The outer run: a first step that runs a nested workflow of three steps, then one more step. */
+  const nested = (onFailure: Manifest['on_failure']): Manifest => ({
+    ...inlineManifest(['outer'], { on_failure: onFailure }),
+    agents: [
+      { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b' }, { id: 'c', task: 'Do c' }] },
+      { id: 'after', agent: 'after', runtime: 'inline', task: 'Do after' },
+    ],
+  });
+  /** A nested step that answers once its sibling had its turn at the limit. */
+  const later = () => new Promise((resolve) => { setTimeout(() => resolve(SPENT), 20); });
+
+  for (const onFailure of ['stop', 'continue'] as const) {
+    it(`under ${onFailure}: a nested first step that did work stops the outer run at the limit, with that work and its spend counted`, async () => {
+      // Room for one step's estimate: nested step a starts, its siblings meet the limit per run.
+      const cap = stepEstimate() * 1.5;
+      configurePersistentBudget({ costProvider: h, sessionCapUSD: cap });
+      mockSpawnInline.mockReset();
+      mockSpawnInline.mockImplementation(later);
+      const state = await run(nested(onFailure));
+      // Only nested step a ran; the outer run's next step did not start.
+      expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+      expect(state.outputs.has('after')).toBe(false);
+      const stop = limitStopOf(state);
+      expect(stop).toEqual({ limit: 'run', capUSD: cap, stepsDone: 1, stepsTotal: 2, spentUSD: stepCost(), nextStepUSD: stepEstimate() });
+      expect(state.error).toBe(LIMIT_STOP_ERRORS.run);
+      expect(runRow(state.runId)).toEqual({ status: LIMIT_STOPPED_RUN, error: LIMIT_STOP_ERRORS.run });
+      // The outer step's record says the stop in the fixed sentence, not as a nested failure.
+      const outer = stepRows(state.runId).find((r) => r.step_id === 'outer');
+      expect(outer?.status).toBe('failed');
+      expect(outer?.error).toBe(LIMIT_STOP_ERRORS.run);
+      // The calling model reads it as stopped after step 1 of 2, not as failed.
+      const read = JSON.parse(formatResult(state, 'Report')) as { status: string; stoppedAtLimit?: string };
+      expect(read.status).toBe('stopped_at_limit');
+      expect(read.stoppedAtLimit).toContain('after step 1 of 2');
+      expect(workflowRunOutcome(state, false)).toBe('limit_stopped');
+    });
+  }
+
+  it('the daily budget, used up inside the nested step, stops the outer run with the nested spend counted', async () => {
+    configurePersistentBudget({ costProvider: h, dailyCapUSD: stepCost() / 2 });
+    const manifest: Manifest = { ...nested('stop'), agents: [
+      { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b', input_from: ['a'] }] },
+      { id: 'after', agent: 'after', runtime: 'inline', task: 'Do after' },
+    ] };
     const state = await run(manifest);
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    const stop = limitStopOf(state);
+    expect(stop).toMatchObject({ limit: 'daily', capUSD: stepCost() / 2, stepsDone: 1, stepsTotal: 2 });
+    expect(stop?.spentUSD).toBeCloseTo(stepCost(), 10);
+    expect(stop?.periodSpentUSD).toBeCloseTo(stepCost(), 10);
+    expect(runRow(state.runId).status).toBe(LIMIT_STOPPED_RUN);
+  });
+
+  it('nothing of the nested workflow ran: the outer run stops with no step done and nothing spent', async () => {
+    // The nested workflow's first step already meets the limit per run.
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() / 2 });
+    const state = await run(nested('stop'));
     expect(mockSpawnInline).not.toHaveBeenCalled();
+    expect(limitStopOf(state)).toEqual({ limit: 'run', capUSD: stepEstimate() / 2, stepsDone: 0, stepsTotal: 2, spentUSD: 0, nextStepUSD: stepEstimate() });
+    expect(runRow(state.runId).status).toBe(LIMIT_STOPPED_RUN);
+  });
+
+  it('a nested step that failed beside the stop: the outer run ends failed, as a nested failure', async () => {
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 1.5 });
+    mockSpawnInline.mockReset();
+    mockSpawnInline.mockImplementation(() => new Promise((_, reject) => { setTimeout(() => reject(new Error('HTTP 500 from the shop')), 20); }));
+    const state = await run(nested('stop'));
     expect(state.status).toBe('failed');
     expect(limitStopOf(state)).toBeUndefined();
-    expect(state.limitStop).toBeUndefined();
     expect(runRow(state.runId).status).toBe('failed');
-    const outer = stepRows(state.runId).find((r) => r.step_id === 'outer');
-    expect(outer?.status).toBe('failed');
-    expect(outer?.error).toMatch(/^Nested pipeline "outer" /);
+    expect(stepRows(state.runId).find((r) => r.step_id === 'outer')?.error).toMatch(/^Nested pipeline "outer" /);
   });
 });
