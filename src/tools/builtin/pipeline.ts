@@ -13,7 +13,9 @@ import { failedOnlyOnRefusedReads, limitStopOf, reportedErrorStep, reportedFailu
 import type { RunHistory } from '../../core/run-history.js';
 import type { BudgetNoteRef } from '../../core/render-projection.js';
 import { formatUsdAmount, getErrorMessage } from '../../core/utils.js';
-import { getSessionCostCeiling } from '../../core/session-budget.js';
+import { capWay, getSessionCostCeiling, type CapWay } from '../../core/session-budget.js';
+import { isHostedInstance } from '../../contract/vocab.js';
+import { readEnvAlias } from '../../core/env.js';
 import { asksOnlyViaAskUser, isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
 import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState, workflowStepHosts } from '../../core/workflow-stamp.js';
 import { bindWorkflowParameters } from '../../orchestrator/workflow-params.js';
@@ -394,19 +396,30 @@ function callerUsd(amount: number): string {
 }
 
 /**
+ * How the calling model is told where the limit per run changes, by where it comes from (`capWay`):
+ * nothing where the environment of a self-hosted instance sets it, as the owner's notices say nothing.
+ */
+const RUN_LIMIT_WAY_FOR_CALLER: Readonly<Record<CapWay, string | null>> = {
+  settings: 'that the limit can be changed under Settings → Limits',
+  support: 'that the limit is set for this instance and can be changed by writing to support@lynox.ai',
+  none: null,
+};
+
+/**
  * What the calling model reads for a run a spending limit stopped: after which step of how many,
- * which limit and its amount, what the run cost, and that it is not a failure to run again.
+ * which limit and its amount, what the run cost, and that it is not a failure to run again. The
+ * limit per run's field and way out follow where that limit comes from (`runWay`).
  * @internal exported for tests.
  */
-export function limitStopForCaller(stop: LimitStop): string {
-  const which = stop.limit === 'run' ? 'the limit per run (the field "Per conversation or run")'
+export function limitStopForCaller(stop: LimitStop, runWay: CapWay = capWay('session', isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER')))): string {
+  const which = stop.limit === 'run' ? (runWay === 'settings' ? 'the limit per run (the field "Per conversation or run")' : 'the limit per run')
     : stop.limit === 'daily' ? 'the daily budget' : 'the monthly budget';
   const where = stop.stepsDone === 0 ? 'before its first step' : `after step ${String(stop.stepsDone)} of ${String(stop.stepsTotal)}`;
-  const way = stop.limit === 'run' ? 'that the limit can be changed under Settings → Limits'
+  const way = stop.limit === 'run' ? RUN_LIMIT_WAY_FOR_CALLER[runWay]
     : `that the budget starts anew ${stop.limit === 'daily' ? 'the next day' : 'next month'} or can be changed under Settings → Limits`;
   return `Stopped at a spending limit ${where}. This is not a failure: the next step would have gone over ${which} of ${callerUsd(stop.capUSD)}. `
     + `Up to then the run cost ${callerUsd(stop.spentUSD)}. The steps that finished keep their results; lynox did not run the others and does not catch up on them. `
-    + `Do not run the workflow again now, it would stop at the same limit. Tell the user, and ${way}.`;
+    + `Do not run the workflow again now, it would stop at the same limit. ${way === null ? 'Tell the user.' : `Tell the user, and ${way}.`}`;
 }
 
 /** @internal exported for tests: the run's result as the calling model reads it. */

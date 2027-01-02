@@ -38,6 +38,10 @@ const CAUSES: readonly EngineCause[] = [
   // Below a cent, said as such and not as $0.00.
   { kind: 'too_small', cap: 'daily', limitUSD: 0.001, spentUSD: 0, needUSD: 50, atLeast: false },
   { kind: 'run_limit', limitUSD: 0.004, needUSD: 0.12 },
+  // Where the limit per run changes, by where it comes from.
+  { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'settings' },
+  { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'support' },
+  { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'none' },
 ];
 
 const INSTANCES = [
@@ -223,6 +227,10 @@ describe('the card says a run a spending limit stopped as the engine\'s card doe
     { kind: 'limit_stop', limit: 'daily', capUSD: 5, spentUSD: 0.42, stepsDone: 2, stepsTotal: 4, own: false, selfHosted: true, resetAtMs: capResetAt('daily', NOW).getTime() },
     { kind: 'limit_stop', limit: 'monthly', capUSD: 100, spentUSD: 1.5, stepsDone: 1, stepsTotal: 3, own: false, selfHosted: false, resetAtMs: capResetAt('monthly', NOW).getTime() },
     { kind: 'limit_stop', limit: 'monthly', capUSD: 0.004, spentUSD: 0.003, stepsDone: 1, stepsTotal: 2, own: true, selfHosted: true, resetAtMs: capResetAt('monthly', NOW).getTime() },
+    // Where the limit per run changes, by where it comes from.
+    { kind: 'limit_stop', limit: 'run', capUSD: 12.5, spentUSD: 3.2, stepsDone: 3, stepsTotal: 7, own: false, selfHosted: true, way: 'settings' },
+    { kind: 'limit_stop', limit: 'run', capUSD: 12.5, spentUSD: 3.2, stepsDone: 3, stepsTotal: 7, own: false, selfHosted: false, way: 'support' },
+    { kind: 'limit_stop', limit: 'run', capUSD: 12.5, spentUSD: 3.2, stepsDone: 3, stepsTotal: 7, own: false, selfHosted: true, way: 'none' },
   ];
   for (const lang of ['de', 'en'] as const) {
     it.each(STOPS)(`${lang}: %j`, (stop) => {
@@ -234,6 +242,22 @@ describe('the card says a run a spending limit stopped as the engine\'s card doe
       expect(blockedReasonParts(view, tr, clock)).toEqual({ before: engine, hosts: [], after: '' });
     });
   }
+
+  it('says where the limit per run changes by where it comes from, verbatim', () => {
+    const lead = { de: 'Nach Schritt 3 von 7 angehalten: Der nächste Schritt hätte die Grenze pro Lauf von $12.50 überschritten. Bis dahin hat der Lauf $3.20 gekostet. Das Ergebnis von Schritt 3 bleibt erhalten, die übrigen Schritte holt lynox nicht nach.', en: 'Stopped after step 3 of 7: the next step would have gone over the limit per run of $12.50. Up to then the run cost $3.20. The result of step 3 is kept, lynox does not catch up on the other steps.' };
+    const support = STOPS.find((stop) => stop.way === 'support')! as LimitStopCause;
+    const none = STOPS.find((stop) => stop.way === 'none')! as LimitStopCause;
+    setLocale('de');
+    expect(limitStopReason(support, tr, { now: NOW, lang: 'de', timeZone: ZONE })).toBe(`${lead.de} Das Limit ist für diese Instanz festgelegt. Willst du es ändern, schreib an support@lynox.ai.`);
+    expect(limitStopReason(none, tr, { now: NOW, lang: 'de', timeZone: ZONE })).toBe(lead.de);
+    expect(notRunReason({ cause: { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'none' }, managed: false, selfHosted: true }, tr, { now: NOW, lang: 'de' }))
+      .toBe('Die Grenze pro Lauf von $0.10 reicht nicht für den ersten Schritt dieses Workflows (bis zu $0.12).');
+    setLocale('en');
+    expect(limitStopReason(support, tr, { now: NOW, lang: 'en', timeZone: ZONE })).toBe(`${lead.en} The limit is set for this instance. To change it, write to support@lynox.ai.`);
+    expect(limitStopReason(none, tr, { now: NOW, lang: 'en', timeZone: ZONE })).toBe(lead.en);
+    expect(notRunReason({ cause: { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'support' }, managed: true, selfHosted: false }, tr, { now: NOW, lang: 'en' }))
+      .toBe('The limit per run of $0.10 is too low for the first step of this workflow (up to $0.12). The limit is set for this instance. To change it, write to support@lynox.ai.');
+  });
 
   it('says the wording the owner reads, verbatim', () => {
     setLocale('de');

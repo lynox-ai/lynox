@@ -36,7 +36,7 @@ import { ifReturned, ifStored, InstanceWriteUnrecorded, withInstanceWriteAs, typ
 import { ALL_NAMESPACES } from '../types/index.js';
 import { INSTANCE_WRITE_SITES } from './mandate-tool-lock.js';
 import type { KnowledgeStoreResult } from '../types/index.js';
-import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, defaultCapUSD, type BudgetCapName, type PersistentCaps } from './session-budget.js';
+import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, defaultCapUSD, type BudgetCapName, type CapOriginName, type PersistentCaps } from './session-budget.js';
 import { describeConnectionTokens } from './profile-secret-view.js';
 import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { readEnvAlias } from './env.js';
@@ -158,10 +158,12 @@ export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCap
   const session = costCapState(userConfig, 'session');
   const daily = costCapState(userConfig, 'daily');
   const monthly = costCapState(userConfig, 'monthly');
-  const setByEnv: BudgetCapName[] = [];
+  const setByEnv: CapOriginName[] = [];
+  if (session.ceilingUSD !== undefined) setByEnv.push('session');
   if (daily.ceilingUSD !== undefined) setByEnv.push('daily');
   if (monthly.ceilingUSD !== undefined) setByEnv.push('monthly');
-  const ownCaps: BudgetCapName[] = [];
+  const ownCaps: CapOriginName[] = [];
+  if (session.ownHolds) ownCaps.push('session');
   if (daily.ownHolds) ownCaps.push('daily');
   if (monthly.ownHolds) ownCaps.push('monthly');
   return {

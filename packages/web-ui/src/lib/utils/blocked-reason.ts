@@ -26,7 +26,11 @@ export type NotRunCause =
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
   | { readonly kind: 'content'; readonly watch: boolean }
-  | { readonly kind: 'run_limit'; readonly limitUSD: number; readonly needUSD: number };
+  // `way`: where the owner changes the limit per run, as the engine kept it; absent in an older row.
+  | { readonly kind: 'run_limit'; readonly limitUSD: number; readonly needUSD: number; readonly way?: RunLimitWay };
+
+/** Where the owner changes the limit per run: the settings field, support, or nowhere to say (`capWay`). */
+export type RunLimitWay = 'settings' | 'support' | 'none';
 
 /**
  * A workflow run a spending limit stopped after some of its steps, as the engine stored it with the
@@ -43,6 +47,8 @@ export interface LimitStopCause {
   readonly own: boolean;
   readonly selfHosted: boolean;
   readonly resetAtMs?: number;
+  /** The limit per run only; absent in an older row. */
+  readonly way?: RunLimitWay;
 }
 
 /** What became of a one-shot that never started inside its run: due again at a moment, or ended. */
@@ -94,7 +100,7 @@ export type BlockedReasonKey =
   | 'triggers.not_run.ends_answer' | 'triggers.not_run.ends_content'
   | 'triggers.not_run.run_limit' | 'triggers.amount_below_cent'
   | 'triggers.limit_stop.lead_run' | 'triggers.limit_stop.lead_daily' | 'triggers.limit_stop.lead_monthly'
-  | 'triggers.limit_stop.kept' | 'triggers.limit_stop.run_next';
+  | 'triggers.limit_stop.kept' | 'triggers.limit_stop.run_next' | 'triggers.limit_stop.run_support';
 
 const KEYS: Readonly<Record<PolicyKind, BlockedReasonKey>> = {
   watch_allow_list: 'triggers.blocked_reason.watch_allow_list',
@@ -226,7 +232,11 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
   switch (cause.kind) {
     case 'hook': return managed ? `${t('triggers.not_run.hook')} ${t('triggers.not_run.support')}` : `${t('triggers.not_run.hook')} ${t('triggers.not_run.log')}`;
     case 'hold': return t('triggers.not_run.hold');
-    case 'run_limit': return fill(t('triggers.not_run.run_limit'), { limit: usd(cause.limitUSD, t), need: usd(cause.needUSD, t) });
+    case 'run_limit': {
+      const lead = fill(t('triggers.not_run.run_limit'), { limit: usd(cause.limitUSD, t), need: usd(cause.needUSD, t) });
+      const way = runLimitWay(cause.way, t);
+      return way === '' ? lead : `${lead} ${way}`;
+    }
     case 'content': return `${t('triggers.not_run.content')} ${t(cause.watch ? 'triggers.not_run.content_watch' : 'triggers.not_run.content_task')}${selfHosted ? ` ${t('triggers.not_run.log')}` : ''}`;
     case 'waiting':
       return `${fill(t('triggers.not_run.waiting'), { since: moment(new Date(cause.sinceMs), clock.now, clock.lang, clock.timeZone, t, 'since') })} ${t('triggers.not_run.waiting_next')}`;
@@ -262,9 +272,19 @@ export function limitStopReason(stop: LimitStopCause, t: (key: BlockedReasonKey)
   return [lead, kept, limitStopWayOut(stop, t, clock)].filter((part) => part !== '').join(' ');
 }
 
-/** The way out of such a run: the field of the limit per run, or when the budget starts anew and where to change it. */
+/**
+ * Where the owner changes the limit per run, as the engine's notice says it (`runLimitWay`): the
+ * field, support, or nothing; a row from before the way was kept names the field, as it did.
+ */
+function runLimitWay(way: unknown, t: (key: BlockedReasonKey) => string): string {
+  if (way === 'support') return t('triggers.limit_stop.run_support');
+  if (way === 'none') return '';
+  return t('triggers.limit_stop.run_next');
+}
+
+/** The way out of such a run: where the limit per run changes, or when the budget starts anew and where to change it. */
 function limitStopWayOut(stop: LimitStopCause, t: (key: BlockedReasonKey) => string, clock: ReasonClock): string {
-  if (stop.limit === 'run') return t('triggers.limit_stop.run_next');
+  if (stop.limit === 'run') return runLimitWay(stop.way, t);
   const cap = stop.limit;
   const starts = isAmount(stop.resetAtMs) && stop.resetAtMs! > clock.now.getTime()
     ? fill(t(`triggers.not_run.starts_${cap}`), { at: moment(new Date(stop.resetAtMs!), clock.now, clock.lang, clock.timeZone, t, 'lead') }) : '';

@@ -128,19 +128,25 @@ export function configurePersistentBudget(opts: { costProvider: CostQueryProvide
 /** The persistent caps a run's headroom can come from. */
 export type BudgetCapName = 'daily' | 'monthly';
 
+/** A cap whose origin is recorded: the persistent ones, and the limit per run (`session`). */
+export type CapOriginName = BudgetCapName | 'session';
+
+/** Where the owner can change a cap that stopped or held a run: the settings, support, or nowhere to say. */
+export type CapWay = 'settings' | 'support' | 'none';
+
 /** The caps {@link setPersistentCaps} takes; an absent cap falls back to its default. */
 export interface PersistentCaps {
   sessionCapUSD?: number | undefined;
   dailyCapUSD?: number | undefined;
   monthlyCapUSD?: number | undefined;
   /** The caps with a ceiling an environment variable sets (on a managed plan without one, its fixed default). */
-  setByEnv?: readonly BudgetCapName[] | undefined;
+  setByEnv?: readonly CapOriginName[] | undefined;
   /** The caps where the owner's own value, below any ceiling, is the one that holds. */
-  ownCaps?: readonly BudgetCapName[] | undefined;
+  ownCaps?: readonly CapOriginName[] | undefined;
 }
 
-let _capsSetByEnv: readonly BudgetCapName[] = [];
-let _ownCaps: readonly BudgetCapName[] = [];
+let _capsSetByEnv: readonly CapOriginName[] = [];
+let _ownCaps: readonly CapOriginName[] = [];
 
 /**
  * Set the caps without touching the cost provider or the runs in flight. Boot sets them
@@ -156,13 +162,26 @@ export function setPersistentCaps(caps: PersistentCaps): void {
 }
 
 /** True when an environment variable sets a ceiling for this cap: no own value goes above it. */
-export function budgetCapSetByEnv(cap: BudgetCapName): boolean {
+export function budgetCapSetByEnv(cap: CapOriginName): boolean {
   return _capsSetByEnv.includes(cap);
 }
 
 /** True when the owner's own value is the cap that holds: the owner can change it in the settings. */
-export function budgetCapIsOwn(cap: BudgetCapName): boolean {
+export function budgetCapIsOwn(cap: CapOriginName): boolean {
   return _ownCaps.includes(cap);
+}
+
+/**
+ * Where the owner can change a cap: under Settings → Limits where the owner's own value is the cap
+ * that holds, or where nothing above it does (a self-hosted instance without a ceiling holds the
+ * default until the owner sets a value); through support on an instance lynox hosts (`hosted`),
+ * whose plan sets the cap; and nowhere to say on a self-hosted one whose operator set a ceiling
+ * through the environment.
+ */
+export function capWay(cap: CapOriginName, hosted: boolean): CapWay {
+  if (budgetCapIsOwn(cap)) return 'settings';
+  if (hosted) return 'support';
+  return budgetCapSetByEnv(cap) ? 'none' : 'settings';
 }
 
 /**
