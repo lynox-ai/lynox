@@ -1414,7 +1414,7 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; agentRunId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
     // start of the run that holds the trigger's lease) books STORE_ERASED_RESULT, without its cause
@@ -1433,7 +1433,7 @@ export class TaskManager {
 
   #bookTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; agentRunId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1450,7 +1450,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; scheduleFrom?: string | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; agentRunId?: string | undefined; scheduleFrom?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1506,6 +1506,7 @@ export class TaskManager {
         lastRunRefused: opts?.refused,
         lastRunOf,
         lastRunId: opts?.runId,
+        lastAgentRunId: opts?.agentRunId,
         nextRunAt: !scheduleKept && oneShotNotRun ? (ends ? null : opts?.retryAt) : undefined,
         retryCount: undefined,
       });
@@ -1609,6 +1610,7 @@ export class TaskManager {
       lastRunRefused: opts?.refused,
       lastRunOf,
       lastRunId: opts?.runId,
+      lastAgentRunId: opts?.agentRunId,
       nextRunAt,
       retryCount,
     });

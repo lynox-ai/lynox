@@ -395,6 +395,10 @@ export interface TriggerRecord {
    *  other effect and a run refused before it started. Leaves the engine only as `last_run_link`,
    *  for a reader who may read that run (`GET /api/triggers`). */
   last_run_id?: string | undefined;
+  /** The run history id (`runs.id`) of the model run a `run_agent` or watch trigger's last run was;
+   *  absent for every other run. Leaves the engine only as `last_run_link`, for a reader who may
+   *  read that run (`GET /api/triggers`). */
+  last_agent_run_id?: string | undefined;
   /** When a parked trigger stops waiting (ISO-8601). Set only while `status` is
    *  `waiting`; undefined otherwise. Written by the park, read by the expiry
    *  sweep — see {@link TriggerStatus}. */

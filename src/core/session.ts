@@ -639,6 +639,13 @@ export class Session {
   get lastRunPrincipal(): RequestPrincipal {
     return this._principal;
   }
+
+  /** The run history id of the last run of this session that was not internal (`runs.id`), the
+   *  run in flight included; null before any, or when its row could not be written. A trigger's
+   *  run names it on the trigger (`last_agent_run_id`). */
+  get lastRunId(): string | null {
+    return this._lastRunId;
+  }
   /** Per-run hook fired right after each eager-persist checkpoint so the HTTP
    *  layer can record the run buffer's high-water seq as `last_persisted_seq`
    *  (Tier-2 resumable re-attach uses it as the replay `?since=`). Stashed for
