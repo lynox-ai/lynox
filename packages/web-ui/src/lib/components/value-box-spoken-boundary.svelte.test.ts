@@ -18,6 +18,8 @@ const { default: PromptAnchor } = await import('./PromptAnchor.svelte');
 const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 const { boxedSegments } = await import('../utils/value-box.js');
 const { answeredLine } = await import('../utils/answered-line.js');
+const { checkLinks } = await import('../utils/allowed-targets.js');
+const { NO_KNOWN_TARGETS, UNCHECKED_WORDS } = await import('../stores/link-policy.js');
 
 let host: HTMLElement;
 let app: Record<string, unknown> | null = null;
@@ -179,16 +181,24 @@ describe('every value box has its own edges for a screen reader', () => {
 		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Öffnen: [' }, { kind: 'value', text: 'shop.example.ch' }, { kind: 'frame', text: '](https://shop.example.ch) und ' }, { kind: 'value', text: 'b@x.ch' }, { kind: 'frame', text: '?\n\n## An ' }, { kind: 'value', text: 'anna@example.ch' }, { kind: 'frame', text: '\n\n| ' }, { kind: 'value', text: 'head@x.ch' }, { kind: 'frame', text: ' |\n|---|\n| ' }, { kind: 'value', text: 'c@x.ch' }, { kind: 'frame', text: ' |\n\nDanach ' }, { kind: 'value', text: 'd@x.ch' }, { kind: 'frame', text: '?' }], 'Wert');
 		const all = boxes(host);
 		expect(host.querySelector('th bdi[data-foreign-value]'), 'positive control: a box in a header cell').not.toBeNull();
-		// The link's, the heading's, the header cell's and the cell's boxes: no group, no name, the
-		// edges still there. The box after the link and the box after the table: named groups.
+		// The heading's, the header cell's and the cell's boxes: no group, no name, the edges still
+		// there. The link's: no edges either. The box after the link and the box after the table: named groups.
 		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([
-			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
+			[null, null, 'inline-block max-w-full break-all:shop.', 'inline-block max-w-full break-all:ch'],
 			['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 			[null, null, `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 			['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`],
 		]);
+	});
+
+	it('a link lynox does not allow, replaced by its text, shows the value bare, without edges', () => {
+		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Öffnen: [' }, { kind: 'value', text: 'shop.example.ch' }, { kind: 'frame', text: '](https://shop.example.ch)?' }], 'Wert');
+		expect(host.querySelector('a')?.textContent, 'positive control: the link is there').toBe('shop.example.ch');
+		checkLinks(host, NO_KNOWN_TARGETS, UNCHECKED_WORDS);
+		expect(host.querySelector('a'), 'the link is replaced').toBeNull();
+		expect(host.textContent?.trim()).toBe(`Öffnen: ${UNCHECKED_WORDS.bare('shop.example.ch')}?`);
 	});
 
 	it('a confirmation\'s field names its boxes as its caller gives the name', () => {

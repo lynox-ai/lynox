@@ -353,12 +353,16 @@ export const VALUE_SLOT = '\uE000';
 /** Each box its own group, named with `boxName` (the caller's `tIn(<the question's language>, VALUE_BOX_NAME_KEY)`: this module
  *  stays free of the Svelte i18n store), and its edges for a copy and a screen reader (`VALUE_BOX_ROLE`).
  *  `''` gives no group: inside an element named from its content (`insideNamedByContent`), a named
- *  group would put its name in the element's place, a link read as "Wert" instead of its text. */
+ *  group would put its name in the element's place, a link read as "Wert" instead of its text. In a
+ *  link the box has no edges either (`insideLink`): a link lynox does not allow is replaced by its
+ *  text (`checkLinks`), and the edges would then stand in that text, seen by everyone. */
 const valueBoxGroup = (boxName: string): string => (boxName === '' ? '' : `role="${VALUE_BOX_ROLE}" aria-label="${escapeLiteral(boxName)}" `);
 const VALUE_EDGE_OPEN_HTML = `<span class="${VALUE_MARK_CLASS}">${VALUE_EDGE_OPEN}</span>`;
 const VALUE_EDGE_CLOSE_HTML = `<span class="${VALUE_MARK_CLASS}">${VALUE_EDGE_CLOSE}</span>`;
-const valueBoxOpen = (value: string, boxName: string): string => `<bdi ${valueBoxGroup(boxName)}data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">${VALUE_EDGE_OPEN_HTML}`;
+const valueBoxOpen = (value: string, boxName: string, edges = true): string => `<bdi ${valueBoxGroup(boxName)}data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">${edges ? VALUE_EDGE_OPEN_HTML : ''}`;
 const VALUE_BOX_CLOSE = `${VALUE_EDGE_CLOSE_HTML}</bdi>`;
+/** A box in a link: no edges (`valueBoxGroup`). */
+const LINK_BOX_CLOSE = '</bdi>';
 const VALUE_PIECE_OPEN = `<span class="${VALUE_PIECE_CLASS}">`;
 const VALUE_PIECE_CLOSE = '</span>';
 /** A frame's mark in the box, as the markup carries it (`&quot;` or a mark of a language). */
@@ -400,7 +404,17 @@ function insideQuote(html: string): boolean {
 /** Whether `html` ends inside an element a screen reader names from its content (a link, a heading,
  *  a table cell): a value's box there is no named group, see `valueBoxGroup`. */
 function insideNamedByContent(html: string): boolean {
-	return ['a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'th', 'td'].some((tag) => (html.match(new RegExp(`<${tag}[\\s>]`, 'g'))?.length ?? 0) > (html.match(new RegExp(`</${tag}>`, 'g'))?.length ?? 0));
+	return ['a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'th', 'td'].some((tag) => insideElement(html, tag));
+}
+
+/** Whether `html` ends inside a link: a value's box there has no edges, see `valueBoxGroup`. */
+function insideLink(html: string): boolean {
+	return insideElement(html, 'a');
+}
+
+/** Whether `html` ends inside a `tag` element: more opened than closed. */
+function insideElement(html: string, tag: string): boolean {
+	return (html.match(new RegExp(`<${tag}[\\s>]`, 'g'))?.length ?? 0) > (html.match(new RegExp(`</${tag}>`, 'g'))?.length ?? 0);
 }
 
 /** Whether `html` ends inside a code block a frame opened: there a value is shown verbatim, its own
@@ -464,8 +478,11 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
 		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(valueBoxOpen(raw, insideNamedByContent(acc) ? '' : boxName) + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
-		return acc.slice(0, acc.length - open.length) + withTail(valueBoxOpen(raw, insideNamedByContent(acc) ? '' : boxName) + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
+		const name = insideNamedByContent(acc) ? '' : boxName;
+		const edges = !insideLink(acc);
+		const boxClose = edges ? VALUE_BOX_CLOSE : LINK_BOX_CLOSE;
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(valueBoxOpen(raw, name, edges) + boxedPieces(raw, isQuoted) + boxClose, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(valueBoxOpen(raw, name, edges) + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + boxClose, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 
