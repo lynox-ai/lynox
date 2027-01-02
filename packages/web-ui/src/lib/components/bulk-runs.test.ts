@@ -2927,6 +2927,14 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 		}
 	});
 
+	it('words a value whose shortcodes nest past what lynox checks the same on Shopify and WooCommerce, asking to plan without that nesting', () => {
+		for (const [shopify, listForm] of [[true, 'shopify'], [false, 'woocommerce']] as const) {
+			const run = ctx({ listForm, host: shopify ? 'acme.myshopify.com' : 'shop.example.com' });
+			expect(bulkInvalidText('shortcode_unreadable', shopify, true, DE, run)).toBe('Der neue Text verschachtelt so viele Shortcodes, dass lynox nicht prüfen kann, was die Website daraus macht. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf ohne diese Verschachtelung neu zu planen.');
+			expect(bulkInvalidText('shortcode_unreadable', shopify, true, EN, run)).toBe('The new text nests so many shortcodes that lynox cannot check what the website makes of them. lynox does not write it. Ask lynox in the chat to plan the run again without this nesting.');
+		}
+	});
+
 	it('words a WooCommerce field lynox cannot read as stored, with or without a list, never as a code', () => {
 		for (const listForm of ['woocommerce', null]) {
 			const site = ctx({ listForm, host: 'shop.example.com' });

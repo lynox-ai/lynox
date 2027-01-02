@@ -331,7 +331,9 @@ export type BulkInvalidReason =
   /** an HTML value holds a shortcode whose text the canonical form the run sends would change */
   | 'shortcode_changed'
   /** an HTML value of a shop that runs shortcodes adds one its field does not hold as often */
-  | 'shortcode_added';
+  | 'shortcode_added'
+  /** a value nests more shortcode names than the link check reads, so what the shop makes of them is not checked */
+  | 'shortcode_unreadable';
 
 /** The rule kinds a schema refusal names. */
 const BULK_REFUSAL_KINDS: ReadonlySet<string> = new Set(SCHEMA_REFUSAL_KINDS);

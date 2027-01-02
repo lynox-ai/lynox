@@ -292,7 +292,8 @@ export type MarkupRefusal =
   | 'markup_dropped'
   | 'markup_dropped_before'
   | 'shortcode_changed'
-  | 'shortcode_added';
+  | 'shortcode_added'
+  | 'shortcode_unreadable';
 
 export interface MarkupCheckInput {
   /** The field's before-image; null where the target has none. */
@@ -1458,7 +1459,7 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const after = linkCandidatesOf(input.after, input.runsShortcodes, false);
   // A value whose shorter starts would read more than the budget is refused, not read in part:
   // a reading left out would pass unchecked.
-  if (after.overBudget) return refused('not_canonical', 'The value holds more nested shortcode names than this check reads.');
+  if (after.overBudget) return refused('shortcode_unreadable', 'The value holds more nested shortcode names than this check reads.');
   for (const c of after.candidates) {
     const n = held.get(heldKey(c)) ?? 0;
     if (n > 0) { held.set(heldKey(c), n - 1); continue; }

@@ -263,7 +263,7 @@ describe('a value the before-image holds where WordPress does not run it', () =>
       const closers = Array.from({ length: starts }, (_, k) => `[/${name(k + 1)}]`).join('');
       return `<p>[${name(starts + 1)}]x[/${name(starts + 1)}]${closers}</p>`;
     };
-    expect(check('<p>x</p>', value(30), false)).toMatchObject({ ok: false, reason: 'not_canonical' });
+    expect(check('<p>x</p>', value(30), false)).toMatchObject({ ok: false, reason: 'shortcode_unreadable' });
     expect(check('<p>x</p>', value(2), false)).toMatchObject({ ok: true });
   });
 
