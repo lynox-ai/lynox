@@ -205,7 +205,7 @@ describe('every value box has its own edges for a screen reader', () => {
 		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Öffnen: [„' }, { kind: 'value', text: 'shop.example.ch' }, { kind: 'frame', text: '“](https://shop.example.ch)?' }], 'Wert');
 		const link = host.querySelector('a');
 		expect(link?.querySelector('bdi[data-foreign-value]'), 'positive control: the box is in the link').not.toBeNull();
-		expect(link?.textContent, 'positive control: the marks moved into the box').toBe('„shop.example.ch“');
+		expect(link?.querySelector('bdi[data-foreign-value]')?.textContent, 'positive control: the marks moved into the box').toBe('„shop.example.ch“');
 		expect(link?.textContent).not.toMatch(/[\u27E6\u27E7]/u);
 	});
 
