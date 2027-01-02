@@ -115,13 +115,14 @@ describe('the run history in German', () => {
 		expect(figures[0]).toBe('1 Lauf');
 		expect(figures[1]).toBe(`0,05${NB}$ gesamt`);
 		expect(figures[2]).toBe('Ø 2,4 s');
-		expect(el('[data-history-figures] > span').getAttribute('title')).toBe('7 insgesamt, mit Sprach- und Unterläufen');
+		expect(el('[data-history-figures] > span').getAttribute('title')).toBe('7 beendete Läufe, mit Sprach- und Unterläufen. Laufende zählen erst am Ende mit.');
 	});
 
 	it('counts many runs in the plural, grouped the German way', async () => {
-		stats = { ...STATS, user_turn_runs: 1234 };
+		stats = { ...STATS, user_turn_runs: 1234, total_runs: 1 };
 		await render('de');
 		expect(texts('[data-history-figures] > span:not([aria-hidden])')[0]).toBe('1.234 Läufe');
+		expect(el('[data-history-figures] > span').getAttribute('title')).toBe('1 beendeter Lauf, mit Sprach- und Unterläufen. Laufende zählen erst am Ende mit.');
 	});
 
 	it('names the groups and counts their runs', async () => {
@@ -194,13 +195,14 @@ describe('the run history in English', () => {
 		expect(figures[0]).toBe('1 run');
 		expect(figures[1]).toBe('$0.05 total');
 		expect(figures[2]).toBe('avg 2.4 s');
-		expect(el('[data-history-figures] > span').getAttribute('title')).toBe('7 in all, incl. voice and sub-runs');
+		expect(el('[data-history-figures] > span').getAttribute('title')).toBe('7 finished runs, incl. voice and sub-runs. Running ones count once they end.');
 	});
 
 	it('counts many runs in the plural', async () => {
-		stats = { ...STATS, user_turn_runs: 1234 };
+		stats = { ...STATS, user_turn_runs: 1234, total_runs: 1 };
 		await render('en');
 		expect(texts('[data-history-figures] > span:not([aria-hidden])')[0]).toBe('1,234 runs');
+		expect(el('[data-history-figures] > span').getAttribute('title')).toBe('1 finished run, incl. voice and sub-runs. Running ones count once they end.');
 	});
 
 	it('names the groups, the statuses and a run\'s figures in English', async () => {

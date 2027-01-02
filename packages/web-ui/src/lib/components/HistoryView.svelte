@@ -487,7 +487,7 @@
 		<div class="flex flex-wrap items-center gap-x-4 gap-y-2 min-w-0">
 			{#if stats}
 				<div class="flex flex-wrap gap-x-2 gap-y-1 text-xs text-text-muted" data-history-figures>
-					<span title={tf('history.runs_all_title', { n: count(stats.total_runs ?? 0) })}>{runsCount(stats.user_turn_runs ?? stats.total_runs ?? 0)}</span>
+					<span title={(stats.total_runs ?? 0) === 1 ? t('history.runs_all_title_one') : tf('history.runs_all_title', { n: count(stats.total_runs ?? 0) })}>{runsCount(stats.user_turn_runs ?? stats.total_runs ?? 0)}</span>
 					<span aria-hidden="true">·</span>
 					<span>{tf('history.total_amount', { amount: formatCost(stats.total_cost_usd ?? 0) })}</span>
 					<span aria-hidden="true">·</span>
