@@ -1292,6 +1292,25 @@ describe('prepareArchive', () => {
     expect(part(prepared.path, 'stores/engine.db/memories.jsonl')).toContain('mem-shop');
   });
 
+  it('takes only what the open erasure takes, not again what a finished erasure of another connection named', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-erasure-two-'));
+    erasureFixture(dir, 'open');
+    // A finished erasure of c2 whose record names the plain chat, which exists again.
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    engine.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, released_at, containers_json) VALUES ('e-c2', 'api', 'c2', 'owner_remove', 'done', 0, 'done', 'now', 'later', 'now', ?)")
+      .run(JSON.stringify({ threads: ['plain-chat'], bulkRuns: [] }));
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const threads = part(prepared.path, 'stores/history.db/threads.jsonl');
+    expect(threads).toContain(JSON.stringify({ id: 'shop-chat', content_withheld: true }));
+    expect(threads).not.toContain(JSON.stringify({ id: 'plain-chat', content_withheld: true }));
+    expect(part(prepared.path, 'stores/history.db/runs.jsonl')).toContain('hello');
+    expect(part(prepared.path, 'stores/engine.db/subjects.jsonl')).toContain('sub-plain');
+    expect(prepared.manifest.store_connection_data?.withheld_during_store_erasure?.threads).toBe(1);
+  });
+
   it('carries and names everything as before once the erasure released its mark', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-erasure-released-'));
     const f = erasureFixture(dir, 'released');
@@ -1355,6 +1374,43 @@ describe('prepareArchive', () => {
     const refused = await prepareArchive(dir, opts(taken.slot)).then(() => null, (err: unknown) => err);
     expect(refused).toBeInstanceOf(StoreErasureArchiveError);
     expect((refused as Error).message).toBe('The erasure of a store connection began during the export, so nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
+    expect(stagedExportDirs(dir)).toEqual([]);
+  });
+
+  it('exports nothing when a store erasure is marked and finished while the archive is written', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-erasure-done-'));
+    erasureFixture(dir, null);
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    let marked = false;
+    // Released before the end: its data is gone, but the stores were read before.
+    _setFreeBytesForTesting(() => {
+      if (!marked) {
+        marked = true;
+        const engine = new EngineDb(join(dir, 'engine.db'));
+        engine.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, released_at) VALUES ('e-done', 'api', 'c1', 'owner_remove', 'done', 0, 'done', 'now', 'later', 'now')").run();
+        engine.close();
+      }
+      return 1024 ** 4;
+    });
+    const refused = await prepareArchive(dir, opts(taken.slot)).then(() => null, (err: unknown) => err);
+    expect(refused).toBeInstanceOf(StoreErasureArchiveError);
+    expect((refused as StoreErasureArchiveError).reason).toBe('marked');
+    expect(stagedExportDirs(dir)).toEqual([]);
+  });
+
+  it('checks the space before it copies the stores an open erasure changes, and copies none without it', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-erasure-space-'));
+    erasureFixture(dir, 'open');
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    let copied = false;
+    _setFreeBytesForTesting((path) => {
+      try { if (readdirSync(path).some((n) => n.endsWith('.snapshot'))) copied = true; } catch { /* not a directory */ }
+      return 0;
+    });
+    await expect(prepareArchive(dir, opts(taken.slot))).rejects.toBeInstanceOf(ExportSpaceError);
+    expect(copied).toBe(false);
     expect(stagedExportDirs(dir)).toEqual([]);
   });
 

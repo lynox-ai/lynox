@@ -79,6 +79,43 @@ export function readOpenStoreErasures(db: Pick<Database.Database, 'prepare'> | n
   }
 }
 
+/**
+ * The ids of every store erasure row, released or not; `null` when they could not be read. Read
+ * before {@link readOpenStoreErasures} at the start of an export, so a mark written between the two
+ * reads counts as new at the end.
+ */
+export function readStoreErasureIds(db: Pick<Database.Database, 'prepare'> | null): ReadonlySet<string> | null {
+  if (db === null) return new Set();
+  try {
+    const rows = db.prepare("SELECT id FROM containment_erasures WHERE kind = 'api'").all() as Array<{ id: unknown }>;
+    return new Set(rows.map((r) => String(r.id)));
+  } catch {
+    return null;
+  }
+}
+
+/** The erasure marks as an export read them: the open ones and the ids of all rows. */
+export interface StoreErasureMarks {
+  readonly open: OpenStoreErasures;
+  readonly ids: ReadonlySet<string> | null;
+}
+
+/**
+ * Whether an erasure began while an export was read, so the export may carry data it removes: a
+ * mark that opened or became unreadable, or a row that was not there at the start, released or
+ * not (an erasure that finished during the export removed data the export had already read).
+ * With the ids unreadable at the start, only marks read as unknown then (everything withheld)
+ * count as covered.
+ */
+export function storeErasureMarkedSince(before: StoreErasureMarks, after: StoreErasureMarks): boolean {
+  if (after.open.unknown && !before.open.unknown) return true;
+  if ([...after.open.connections].some((id) => !before.open.connections.has(id))) return true;
+  if (before.ids === null) return !before.open.unknown;
+  if (after.ids === null) return true;
+  for (const id of after.ids) if (!before.ids.has(id)) return true;
+  return false;
+}
+
 /** Whether any mark is open, or the marks could not be read. */
 export function anyStoreErasureOpen(open: OpenStoreErasures): boolean {
   return open.unknown || open.connections.size > 0;
@@ -210,7 +247,7 @@ export function subjectsOfThreads(db: Pick<Database.Database, 'prepare'>, thread
 export function orphanedLegacyEntities(db: Pick<Database.Database, 'prepare'>, threadIds: ReadonlySet<string> | 'all'): Set<string> {
   if (threadIds !== 'all' && threadIds.size === 0) return new Set();
   const memSub = threadIds === 'all'
-    ? 'SELECT id FROM memories WHERE source_thread_id IS NOT NULL'
+    ? "SELECT id FROM memories WHERE source_thread_id IS NOT NULL AND source_thread_id != ''"
     : 'SELECT id FROM memories WHERE source_thread_id IN (SELECT value FROM json_each(@ids))';
   const rows = db.prepare(`
     SELECT DISTINCT m.entity_id AS id FROM mentions m
@@ -259,7 +296,8 @@ export function withholdMemoryTexts(block: Record<string, unknown>, held: HeldWr
     out['agent-memory.db'] = {
       ...(legacy as Row),
       memories,
-      mentions: rowsOf(legacy, 'mentions').filter((r) => !gone(r['memory_id']) && !held.entity(r['entity_id'])),
+      // A held entity's mentions are all by dropped memories ({@link orphanedLegacyEntities}), so they go with them.
+      mentions: rowsOf(legacy, 'mentions').filter((r) => !gone(r['memory_id'])),
       supersedes: rowsOf(legacy, 'supersedes').filter((r) => !gone(r['new_memory_id']) && !gone(r['old_memory_id'])),
       relations: rowsOf(legacy, 'relations').filter((r) => !gone(r['source_memory_id']) && !gone(r['origin_memory_id'])
         && !held.entity(r['from_entity_id']) && !held.entity(r['to_entity_id'])),

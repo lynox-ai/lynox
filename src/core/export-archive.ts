@@ -6,8 +6,8 @@ import { classifyStamp } from './data-store.js';
 import { STORE_CONNECTION_EXPORT_NOTE } from './stamp-read-rule.js';
 import { readStamp } from './containment.js';
 import {
-  anyStoreErasureOpen, readOpenStoreErasures, STORE_ERASURE_MARKED_DURING_EXPORT, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
-  UNKNOWN_OPEN_STORE_ERASURES, type OpenStoreErasures,
+  anyStoreErasureOpen, readOpenStoreErasures, readStoreErasureIds, STORE_ERASURE_MARKED_DURING_EXPORT, storeErasureMarkedSince, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
+  NO_OPEN_STORE_ERASURES, UNKNOWN_OPEN_STORE_ERASURES, type OpenStoreErasures,
 } from './store-erasure-withhold.js';
 import { isStampedDirName } from './stamped-paths.js';
 import { DATASTORE_EXPORT, DIR_JSON_STRIP, EXPORT_TABLES, type ExportedStore, type ExportTable } from './export-tables.js';
@@ -371,6 +371,21 @@ export class StoreErasureArchiveError extends Error {
 }
 
 /** The open marks of the live engine.db: none without the file, `unknown` when it cannot be read. */
+/** {@link readStoreErasureIds} of the live engine.db, read only; `null` when it cannot be read. */
+function readLiveErasureIds(dataDir: string): ReadonlySet<string> | null {
+  const path = join(dataDir, 'engine.db');
+  if (!existsSync(path)) return readStoreErasureIds(null);
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(path, { readonly: true, fileMustExist: true });
+    return readStoreErasureIds(db);
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
 function readLiveOpenErasures(dataDir: string): OpenStoreErasures {
   const path = join(dataDir, 'engine.db');
   if (!existsSync(path)) return readOpenStoreErasures(null);
@@ -1184,7 +1199,9 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
   const provisioned = opts.provisioned ?? isProvisionedInstance();
   const now = opts.now ?? Date.now;
   // Read before anything is staged: a store connection's erasure that has not finished keeps its
-  // data out of the archive, and one whose data cannot be told apart stops the export here.
+  // data out of the archive, and one whose data cannot be told apart stops the export here. The
+  // rows' ids first: a mark written after them is new at the end, even if it was released by then.
+  const idsBefore = readLiveErasureIds(dataDir);
   const withhold = await readArchiveWithhold(dataDir, provisioned);
   const staging = join(dataDir, EXPORT_STAGING_DIR);
   checkStagingDir(staging, true);
@@ -1283,9 +1300,10 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       tar.addBuffer(SECRET_NAMES_PART, Buffer.from(JSON.stringify([...opts.secretNames].sort(), null, 2), 'utf8'), mtime);
       const notIncluded = DATA_DIR_INVENTORY.flatMap(e => (e.export.by === 'name' ? [{ entry: e.name, why: e.export.why }] : []));
       // An erasure marked while the archive was written may have data in it: nothing goes out then.
+      // That includes one that finished: its data was read before it was removed.
+      const idsAfter = readLiveErasureIds(dataDir);
       const after = readLiveOpenErasures(dataDir);
-      const before = withhold?.open;
-      if ((after.unknown && before?.unknown !== true) || [...after.connections].some((id) => before?.connections.has(id) !== true)) {
+      if (storeErasureMarkedSince({ open: withhold?.open ?? NO_OPEN_STORE_ERASURES, ids: idsBefore }, { open: after, ids: idsAfter })) {
         throw new StoreErasureArchiveError(provisioned, 'marked');
       }
       const withheld: WithheldDuringStoreErasure | undefined = withhold === null ? undefined : {

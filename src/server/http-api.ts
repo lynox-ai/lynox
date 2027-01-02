@@ -81,7 +81,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment, type StampAccess } from '../core/containment.js';
-import { NO_OPEN_STORE_ERASURES, readOpenStoreErasures, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_MIGRATION_REFUSAL, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold, orphanedLegacyEntities, subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts, type OpenStoreErasures, type StoreErasureWithhold } from '../core/store-erasure-withhold.js';
+import { NO_OPEN_STORE_ERASURES, readOpenStoreErasures, readStoreErasureIds, storeErasureMarkedSince, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_MIGRATION_REFUSAL, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold, orphanedLegacyEntities, subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts, type OpenStoreErasures, type StoreErasureWithhold } from '../core/store-erasure-withhold.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
@@ -1026,6 +1026,17 @@ async function eraseKnowledgeForExport(engine: Engine, withhold: StoreErasureWit
   } catch (err) {
     close();
     throw err;
+  }
+}
+
+/** The ids of engine.db's store erasure rows ({@link readStoreErasureIds}), `null` when they cannot be read. */
+function storeErasureIdsOf(engine: Engine): ReadonlySet<string> | null {
+  try {
+    const engineDb = engine.getEngineDb();
+    if (engineDb !== null) return readStoreErasureIds(engineDb.getDb());
+    return existsSync(join(getLynoxDir(), 'engine.db')) ? null : new Set();
+  } catch {
+    return null;
   }
 }
 
@@ -18601,7 +18612,9 @@ export class LynoxHTTPApi {
         exported_at: new Date().toISOString(),
         version: PKG_VERSION,
       };
-      // Read once for the whole export: every block below withholds by the same marks.
+      // Read once for the whole export: every block below withholds by the same marks. The rows'
+      // ids first: a mark written after them is new at the end, even if it was released by then.
+      const erasureIdsBefore = storeErasureIdsOf(engine);
       const withhold = storeErasureWithholdOf(engine);
       const withheldCounts = { threads: 0, tables: 0, knowledge: 0, subjects: 0 };
 
@@ -19271,8 +19284,10 @@ export class LynoxHTTPApi {
 
       // An erasure marked while this export was read may have its data in it: nothing goes out
       // then, as the archive refuses (`export-archive.ts`).
+      // That includes one that finished: its data was read before it was removed.
+      const erasureIdsAfter = storeErasureIdsOf(engine);
       const marksAfter = openStoreErasuresOf(engine);
-      if ((marksAfter.unknown && !withhold.open.unknown) || [...marksAfter.connections].some((id) => !withhold.open.connections.has(id))) {
+      if (storeErasureMarkedSince({ open: withhold.open, ids: erasureIdsBefore }, { open: marksAfter, ids: erasureIdsAfter })) {
         errorResponse(res, 409, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_OPEN_CODE);
         return;
       }

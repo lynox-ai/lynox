@@ -25821,6 +25821,83 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         expect(STORE_ERASURE_MARKED_DURING_EXPORT).toBe('The erasure of a store connection began during the export, so nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
       });
 
+      it('refuses an erasure that was marked and finished while the export was read', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_MARKED_DURING_EXPORT } = await import('../core/store-erasure-withhold.js');
+        const r = await exportWith('none', (f) => {
+          const store = (f.overrides['getThreadStore'] as () => Record<string, unknown>)();
+          const list = store['listThreadsForExport'] as () => unknown[];
+          f.overrides['getThreadStore'] = () => ({
+            ...store,
+            listThreadsForExport: () => {
+              // Its data is gone by the answer, but the chats were read before.
+              f.engineDb.getDb().prepare("INSERT OR IGNORE INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, released_at) VALUES ('e-done', 'api', 'shop-x', 'owner_remove', 'done', 0, 'done', 'now', 'later', 'now')").run();
+              return list();
+            },
+          });
+        });
+        expect({ status: r.status, body: r.body }).toEqual({ status: 409, body: { error: STORE_ERASURE_MARKED_DURING_EXPORT, code: 'store_erasure_open' } });
+      });
+
+      it('removes the copies when the export fails after they were made', async () => {
+        repayRateWindow();
+        let seen: string[] = [];
+        const r = await exportWith('open', (f) => {
+          f.overrides['getKnowledgeStore'] = () => {
+            const staging = join(f.dir, 'export-staging');
+            if (existsSync(staging)) seen = readdirSync(staging).filter((n) => n.startsWith('erasure-copy-'));
+            throw new Error('the knowledge store broke');
+          };
+        });
+        expect(r.status).toBe(500);
+        expect(seen.length).toBe(1);
+        expect(r.leftStaged).toEqual([]);
+      });
+
+      it('removes the copies when it refuses an erasure marked while the export was read', async () => {
+        repayRateWindow();
+        let seen: string[] = [];
+        const r = await exportWith('open', (f) => {
+          f.overrides['getKnowledgeStore'] = () => {
+            const staging = join(f.dir, 'export-staging');
+            if (existsSync(staging)) seen = readdirSync(staging).filter((n) => n.startsWith('erasure-copy-'));
+            f.engineDb.getDb().prepare("INSERT OR IGNORE INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e-other', 'api', 'other-z', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+            return null;
+          };
+        });
+        expect(r.status).toBe(409);
+        expect(seen.length).toBe(1);
+        expect(r.leftStaged).toEqual([]);
+      });
+
+      it('withholds broadly, and makes no copies, when the disk cannot hold them', async () => {
+        repayRateWindow();
+        const { _setFreeBytesForTesting } = await import('../core/workspace-export.js');
+        _setFreeBytesForTesting(() => 0);
+        try {
+          const r = await exportWith('open');
+          expect(r.status).toBe(200);
+          expect(r.leftStaged).toEqual([]);
+          const body = r.body as ErasureBody;
+          expect(body.durable_knowledge.entries.map((e) => e.id)).toEqual(['k-notes']);
+          expect(body.subjects.map((x) => x.id)).toEqual(['sub-notes']);
+        } finally {
+          _setFreeBytesForTesting(null);
+        }
+      });
+
+      it('withholds and refuses nothing for an open erasure row that is not a store connection\'s', async () => {
+        repayRateWindow();
+        const r = await exportWith('none', (f) => {
+          f.engineDb.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e-mail', 'mail', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+        });
+        expect(r.status).toBe(200);
+        const body = r.body as ErasureBody;
+        expect(body.withheld_during_store_erasure).toBeUndefined();
+        expect(body.threads.find((t) => t.id === 'shop')?.messages.map((m) => m.content)).toEqual(['text of shop']);
+        expect(Object.keys(body.datastore).sort()).toEqual(['clean_list', 'shop_report']);
+      });
+
       it('carries everything as before without a mark', async () => {
         repayRateWindow();
         const body = await exportUnder('none');

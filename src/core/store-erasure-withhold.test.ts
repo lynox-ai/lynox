@@ -7,7 +7,7 @@ import { EngineDb } from './engine-db.js';
 import { Containment } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import {
-  orphanedLegacyEntities, readOpenStoreErasures, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_EXPORT_NOTE, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_MIGRATION_REFUSAL,
+  orphanedLegacyEntities, readOpenStoreErasures, readStoreErasureIds, storeErasureMarkedSince, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_EXPORT_NOTE, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_MIGRATION_REFUSAL,
   STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE,
   STORE_ERASURE_UNREADABLE_EXPORT_NOTE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
   subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts,
@@ -155,11 +155,12 @@ describe('storeErasureWithhold', () => {
     const db = new Database(':memory:');
     db.exec(`CREATE TABLE memories (id TEXT PRIMARY KEY, source_thread_id TEXT);
       CREATE TABLE mentions (memory_id TEXT, entity_id TEXT);
-      INSERT INTO memories VALUES ('a1', 'shop-chat'), ('a2', 'plain'), ('a3', NULL);
-      INSERT INTO mentions VALUES ('a1', 'e-only'), ('a1', 'e-shared'), ('a2', 'e-shared'), ('a2', 'e-plain'), ('a3', 'e-none');`);
+      INSERT INTO memories VALUES ('a1', 'shop-chat'), ('a2', 'plain'), ('a3', NULL), ('a4', '');
+      INSERT INTO mentions VALUES ('a1', 'e-only'), ('a1', 'e-shared'), ('a2', 'e-shared'), ('a2', 'e-plain'), ('a3', 'e-none'), ('a4', 'e-empty');`);
     try {
       expect(orphanedLegacyEntities(db, new Set(['shop-chat']))).toEqual(new Set(['e-only']));
       expect(orphanedLegacyEntities(db, new Set())).toEqual(new Set());
+      // An empty chat id names no chat, as for the memories an export holds back.
       expect(orphanedLegacyEntities(db, 'all')).toEqual(new Set(['e-only', 'e-shared', 'e-plain']));
     } finally {
       db.close();
@@ -183,5 +184,49 @@ describe('storeErasureWithhold', () => {
     expect(legacy.entities.map((e) => e.id)).toEqual(['e-shared']);
     expect(legacy.cooccurrences).toEqual([{ entity_a_id: 'e-shared', entity_b_id: 'e-plain' }]);
     expect(legacy.relations.map((r) => r.id)).toEqual(['r3']);
+  });
+});
+
+describe('storeErasureMarkedSince', () => {
+  const open = (ids: string[], unknown = false) => ({ connections: new Set(ids), unknown });
+  const marks = (o: ReturnType<typeof open>, ids: string[] | null) => ({ open: o, ids: ids === null ? null : new Set(ids) });
+
+  it('reads as open only the marks of a store connection (kind api), not an open row of another kind', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec("CREATE TABLE containment_erasures (id TEXT, kind TEXT, connection_id TEXT, released_at TEXT); INSERT INTO containment_erasures VALUES ('e1', 'mail', 'shop-x', NULL), ('e2', 'api', 'other-y', 'now');");
+      expect(readOpenStoreErasures(db)).toEqual({ connections: new Set(), unknown: false });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reads the ids of every store erasure row, released ones included, and null when they cannot be read', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec("CREATE TABLE containment_erasures (id TEXT, kind TEXT, released_at TEXT); INSERT INTO containment_erasures VALUES ('e1', 'api', NULL), ('e2', 'api', 'now'), ('e3', 'file', NULL);");
+      expect(readStoreErasureIds(db)).toEqual(new Set(['e1', 'e2']));
+      db.exec('DROP TABLE containment_erasures');
+      expect(readStoreErasureIds(db)).toBeNull();
+      expect(readStoreErasureIds(null)).toEqual(new Set());
+    } finally {
+      db.close();
+    }
+  });
+
+  it('says nothing changed when nothing did, an open mark and a released one included', () => {
+    expect(storeErasureMarkedSince(marks(open(['shop-x']), ['e1', 'e2']), marks(open(['shop-x']), ['e1', 'e2']))).toBe(false);
+    // A mark released during the export that was open at its start: its data was held back.
+    expect(storeErasureMarkedSince(marks(open(['shop-x']), ['e1']), marks(open([]), ['e1']))).toBe(false);
+    expect(storeErasureMarkedSince(marks(open([], true), null), marks(open([], true), null))).toBe(false);
+  });
+
+  it('says an erasure began for a new row, released or not, a newly open mark, and marks that became unreadable', () => {
+    expect(storeErasureMarkedSince(marks(open([]), ['e1']), marks(open([]), ['e1', 'e2']))).toBe(true);
+    expect(storeErasureMarkedSince(marks(open([]), ['e1']), marks(open(['shop-x']), ['e1']))).toBe(true);
+    expect(storeErasureMarkedSince(marks(open([]), ['e1']), marks(open([], true), ['e1']))).toBe(true);
+    expect(storeErasureMarkedSince(marks(open([]), ['e1']), marks(open([]), null))).toBe(true);
+    // Ids unreadable at the start with marks read as known: a new row could not be told.
+    expect(storeErasureMarkedSince(marks(open([]), null), marks(open([]), ['e1']))).toBe(true);
   });
 });
