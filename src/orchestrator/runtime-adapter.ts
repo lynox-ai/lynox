@@ -13,7 +13,7 @@ import type { IMemory } from '../types/memory.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import type { ManifestStep, AgentDef, AgentTool, GateAdapter, Manifest } from '../types/orchestration.js';
 import { isRefusedRead, type OriginRefusal } from '../core/origin-notices.js';
-import { GateRejectedError, StepReadRefusedError, type ReplayRefusal, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
+import { GateRejectedError, NestedLimitStopError, StepReadRefusedError, type ReplayRefusal, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep, limitStopOf } from '../types/orchestration.js';
 import { getRole, getRoleNames, roleToolProfile, statedToolGrant } from '../core/roles.js';
 import { resolveRunModel, resolveCrossProviderSlotCreds } from '../core/tier-resolver.js';
 import { resolveProviderApiKey } from '../core/llm/provider-keys.js';
@@ -1986,8 +1986,8 @@ export async function spawnPipeline(
    *  the holding run's question channel, so an unanswered or withdrawn question of that run starts
    *  no further sub-step either (`RunManifestOptions.heldQuestionWait`). */
   parentEnd?: { stopSignal?: AbortSignal | undefined; endSignal?: AbortSignal | undefined; endError?: string | undefined; heldQuestionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined } | undefined,
-): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number }> {
-  const { runManifest } = await import('./runner.js');
+): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number; spentUSD: number }> {
+  const { runManifest, nestedRunSpentUSD } = await import('./runner.js');
 
   const MAX_DEPTH = 3;
   if (depth + 1 > MAX_DEPTH) {
@@ -2115,6 +2115,11 @@ export async function spawnPipeline(
   // nested run keeps a failed step out of `state.outputs`). A rejected nested run stays
   // rejected, since readers of the outer run's status tell the two apart.
   if (state.status === 'rejected') throw new GateRejectedError(step.id, state.error);
+  // A nested run a spending limit stopped stops the run that holds it at the same limit, with what
+  // the nested steps did and spent: as a plain failure, a first step whose nested steps already did
+  // work left a run with nothing done, read as not run, and started again (`NestedLimitStopError`).
+  const innerStop = limitStopOf(state);
+  if (innerStop !== undefined) throw new NestedLimitStopError(step.id, innerStop);
   // A sub-step that reported its own failure fails this step the same way, so the reason stays
   // marked as model text one level up (kept out of the escalation thread, `reportedFailureNotice`).
   if (state.status === 'failed' && reportedErrorStep(state) !== undefined) {
@@ -2154,5 +2159,7 @@ export async function spawnPipeline(
     tokensIn: totalTokensIn,
     tokensOut: totalTokensOut,
     durationMs: Date.now() - startTime,
+    // What the nested steps spent, theirs booked under the nested run: the holding run's stop counts it.
+    spentUSD: nestedRunSpentUSD(state),
   };
 }

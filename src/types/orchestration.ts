@@ -130,6 +130,11 @@ export type LimitStopKind = 'run' | 'daily' | 'monthly';
  * `on_failure: continue`, or a sibling in a parallel phase). A run that also failed ends failed, with
  * its failed steps named, and only its error is the fixed sentence. `stepsDone` 0 then means no step
  * started at all: nothing of the run ran.
+ *
+ * A step that runs a nested workflow which met the limit inside counts as done once any of the nested
+ * steps did, and what they spent counts in `spentUSD` ({@link NestedLimitStopError}): their work
+ * happened, and a run read as not run would be started again and repeat it. What the steps of a
+ * nested workflow that completed spent counts in `spentUSD` too.
  */
 export interface LimitStop {
   readonly limit: LimitStopKind;
@@ -291,6 +296,19 @@ export class StepRunLimitError extends Error {
   constructor(public readonly stepId: string, public readonly capUSD: number, public readonly estimateUSD: number) {
     super(LIMIT_STOP_ERRORS.run);
     this.name = 'StepRunLimitError';
+  }
+}
+
+/**
+ * A nested workflow's run met a spending limit inside the step that runs it (`spawnPipeline`):
+ * the run that holds the step ends stopped at the same limit, as if it had met it itself. `stop` is
+ * the nested run's own stop, as it settled: what its steps did and spent counts toward the holding
+ * run's, so a nested step whose steps did work is never read as a run in which nothing ran.
+ */
+export class NestedLimitStopError extends Error {
+  constructor(public readonly stepId: string, public readonly stop: LimitStop) {
+    super(LIMIT_STOP_ERRORS[stop.limit]);
+    this.name = 'NestedLimitStopError';
   }
 }
 
