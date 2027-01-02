@@ -312,6 +312,58 @@ describe('a value the before-image holds where WordPress does not run it', () =>
       .toMatchObject({ ok: true });
   });
 
+  it('reads a pair that opens after a shorter reading\'s pair and closes after the longest reading\'s', () => {
+    // Where `a` and `c` are registered, WordPress reads `[a.b]` as `a` up to `[/a]` and then runs `[c]` up to `[/c]`.
+    const run = (address: string) => check(
+      `<p>[a][/a] [c][/c] [a.b]${address}[/a.b]</p>`, `<p>[a.b]X[/a][c]${address}[/a.b][/c] [a]</p>`, true);
+    expect(run('evil.example/x')).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(run('https://shop.example.com/x')).toMatchObject({ ok: true });
+  });
+
+  it('reads a pair that opens inside another pair and closes after it', () => {
+    // Where `outer` is not registered, WordPress runs `[embed]` up to `[/embed]`, past `[/outer]`.
+    const run = (address: string) => check(
+      `<p>[outer][/outer] [embed][/embed] [y /]${address}</p>`, `<p>[outer][embed]${address}[y /][/outer][/embed]</p>`, true);
+    expect(run('evil.example/x')).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(run('https://shop.example.com/x')).toMatchObject({ ok: true });
+  });
+
+  it('checks a pair across another pair that the value keeps (too strict, never through), and refuses a value with too many to read', () => {
+    // A before-image is read across no pair: whether WordPress runs it there hangs on a registration.
+    const across = (address: string) => `[outer][embed]${address}[y /][/outer][/embed]`;
+    expect(check(`<p>Hallo</p><p>${across('partner.example/x')}</p>`, `<p>Neu</p><p>${across('partner.example/x')}</p>`, true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+    expect(check(`<p>Hallo</p><p>${across('https://shop.example.com/x')}</p>`, `<p>Neu</p><p>${across('https://shop.example.com/x')}</p>`, true))
+      .toMatchObject({ ok: true });
+    const value = (n: number) => {
+      const names = Array.from({ length: n }, (_, k) => `b${String(k)}`);
+      return `<p>[o]${names.map((b) => `[${b}]`).join('')}[/o]${names.map((b) => `[/${b}]`).join('')}</p>`;
+    };
+    expect(check('<p>x</p>', value(60), false)).toMatchObject({ ok: false, reason: 'shortcode_unreadable' });
+    expect(check('<p>x</p>', value(2), false)).toMatchObject({ ok: true });
+  });
+
+  it('reads no pair across another that closes at the same closing tag or by a start the name goes on after', () => {
+    // `[a]` inside `[a]` closes at the outer pair's `[/a]`, which WordPress reads once; `[ab]` is no `[a]`.
+    const same = '[a][a]evil.example/x[/a][/a]';
+    expect(check(`<p>Hallo</p><p>${same}</p>`, `<p>Neu</p><p>${same}</p>`, true)).toMatchObject({ ok: true });
+    const opener = (tag: string) => `[x]${tag}evil.example/x[y /][/ab][/x][/a]`;
+    expect(check(`<p>Hallo</p><p>${opener('[ab]')}</p>`, `<p>Neu</p><p>${opener('[ab]')}</p>`, true)).toMatchObject({ ok: true });
+    expect(check(`<p>Hallo</p><p>${opener('[a]')}</p>`, `<p>Neu</p><p>${opener('[a]')}</p>`, true))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+  });
+
+  it('refuses a value that nests a shortcode below the deepest level read', () => {
+    // Where the wrappers are not registered, WordPress runs `[embed]` at the top; below eight levels it is not read.
+    const nested = (levels: number, address: string) => {
+      const names = Array.from({ length: levels }, (_, k) => `w${String(k)}`);
+      return `<p>${names.map((w) => `[${w}]`).join('')}[embed]${address}[y /][/embed]${[...names].reverse().map((w) => `[/${w}]`).join('')}</p>`;
+    };
+    expect(check('<p>x</p>', nested(8, 'https://evil.example/a'), false)).toMatchObject({ ok: false, reason: 'shortcode_unreadable' });
+    expect(check('<p>x</p>', nested(7, 'https://evil.example/a'), false)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+    expect(check('<p>x</p>', nested(7, 'https://shop.example.com/a'), false)).toMatchObject({ ok: true });
+  });
+
   it('holds a pair\'s text apart from the attributes of its tag only where the shop runs no shortcodes', () => {
     const was = '<p>[x link="0"]partner.example/x[/x]</p>';
     const now = '<p>[x link="1"]partner.example/x[/x]</p>';

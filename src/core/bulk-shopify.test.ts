@@ -3004,6 +3004,16 @@ describe('applying a Shopify run', () => {
         expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
       });
 
+      it('halts a run previewed before a pair across another pair was read at a value that rule let through', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: '<p>x [outer][embed]evil.example/x[y /][/outer][/embed]</p>' });
+        // Refused by the current rule; version 7 read no pair that opens inside another and closes after it.
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+        setRuleVersion(id, 7);
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+      });
+
       it('does not name a value the run already wrote as the cause of a halt', async () => {
         fill(1);
         const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
