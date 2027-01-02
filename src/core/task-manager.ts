@@ -1673,6 +1673,8 @@ export function storedRunCause(trigger: { readonly last_run_status?: string | un
     const cause = parseStoredNotRunCause(v['cause']);
     const next = withNext ? parseNotRunNext(v['next']) : undefined;
     if (cause === null || next === null) return null;
+    // Support only on an instance lynox hosts, no way out only on a self-hosted one: both come from the same tier.
+    if (cause.kind === 'run_limit' && ((cause.way === 'support' && v['selfHosted']) || (cause.way === 'none' && !v['selfHosted']))) return null;
     return { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'], ...(next === undefined ? {} : { next }) };
   }
   if (v['kind'] === 'read_refused') {

@@ -395,11 +395,14 @@ function callerUsd(amount: number): string {
   return amount > 0 && amount < 0.01 ? 'less than $0.01' : `$${amount.toFixed(2)}`;
 }
 
-/** How the calling model is told where the limit per run changes, by where it comes from (`capWay`). */
-const RUN_LIMIT_WAY_FOR_CALLER: Readonly<Record<CapWay, string>> = {
+/**
+ * How the calling model is told where the limit per run changes, by where it comes from (`capWay`):
+ * nothing where the environment of a self-hosted instance sets it, as the owner's notices say nothing.
+ */
+const RUN_LIMIT_WAY_FOR_CALLER: Readonly<Record<CapWay, string | null>> = {
   settings: 'that the limit can be changed under Settings → Limits',
   support: 'that the limit is set for this instance and can be changed by writing to support@lynox.ai',
-  none: 'that the limit is set in this instance\'s configuration, not under Settings → Limits',
+  none: null,
 };
 
 /**
@@ -416,7 +419,7 @@ export function limitStopForCaller(stop: LimitStop, runWay: CapWay = capWay('ses
     : `that the budget starts anew ${stop.limit === 'daily' ? 'the next day' : 'next month'} or can be changed under Settings → Limits`;
   return `Stopped at a spending limit ${where}. This is not a failure: the next step would have gone over ${which} of ${callerUsd(stop.capUSD)}. `
     + `Up to then the run cost ${callerUsd(stop.spentUSD)}. The steps that finished keep their results; lynox did not run the others and does not catch up on them. `
-    + `Do not run the workflow again now, it would stop at the same limit. Tell the user, and ${way}.`;
+    + `Do not run the workflow again now, it would stop at the same limit. ${way === null ? 'Tell the user.' : `Tell the user, and ${way}.`}`;
 }
 
 /** @internal exported for tests: the run's result as the calling model reads it. */

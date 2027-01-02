@@ -579,8 +579,9 @@ describe('webhook trigger view routes (real engine)', () => {
       try {
         // Hosted, the owner's own daily value below the plan's ceiling, the month the plan's: the
         // kind that stopped the run picks the way, not the cap that is reached or nearest.
+        // The limit per run is not the owner's own here, so the plan sets it: support.
         spend(1, 1, { daily: 5, monthly: 500, own: ['daily'], env: ['daily', 'monthly'] });
-        expect(await reasons()).toEqual({ day: EN_SETTINGS, month: EN_SUPPORT, run: EN_SETTINGS, before: EN_SETTINGS });
+        expect(await reasons()).toEqual({ day: EN_SETTINGS, month: EN_SUPPORT, run: EN_SUPPORT, before: EN_SETTINGS });
         process.env['LYNOX_LANGUAGE'] = 'de';
         reloadConfig();
         expect((await reasons()).month).toBe(DE_SUPPORT);

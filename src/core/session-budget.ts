@@ -173,13 +173,15 @@ export function budgetCapIsOwn(cap: CapOriginName): boolean {
 
 /**
  * Where the owner can change a cap: under Settings → Limits where the owner's own value is the cap
- * that holds, or where no ceiling sits above it (the default holds until the owner sets a value);
- * under a ceiling, through support on an instance lynox hosts (`hosted`), whose plan sets it, and
- * nowhere to say on a self-hosted one, whose operator set it through the environment.
+ * that holds, or where nothing above it does (a self-hosted instance without a ceiling holds the
+ * default until the owner sets a value); through support on an instance lynox hosts (`hosted`),
+ * whose plan sets the cap; and nowhere to say on a self-hosted one whose operator set a ceiling
+ * through the environment.
  */
 export function capWay(cap: CapOriginName, hosted: boolean): CapWay {
-  if (budgetCapIsOwn(cap) || !budgetCapSetByEnv(cap)) return 'settings';
-  return hosted ? 'support' : 'none';
+  if (budgetCapIsOwn(cap)) return 'settings';
+  if (hosted) return 'support';
+  return budgetCapSetByEnv(cap) ? 'none' : 'settings';
 }
 
 /**

@@ -380,6 +380,8 @@ export const FRAGMENT_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof 
   // The way out of an event's limit-stop reason, said inside it or left out of it.
   'eventLimitsWay',
   'eventLimitsSupport',
+  // The way out a not-started event's reason ends on, said as stored or replaced.
+  'eventRunLimitWay',
   // Stored only after the locked-tier notice of a one-shot it switched off.
   'slotLockedSwitchedOff',
   // Said in a push only, never stored: a run's own text that reads like it is not lynox's.

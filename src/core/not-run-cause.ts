@@ -202,7 +202,9 @@ export function parseLimitStopRunCause(value: unknown): LimitStopRunCause | null
     if (v['own'] !== false) return null;
     if (exactKeys(v, base)) return stop;
     const way = capWayOf(v['way']);
-    return way !== null && exactKeys(v, [...base, 'way']) ? { ...stop, way } : null;
+    // Support only on an instance lynox hosts, no way out only on a self-hosted one: both come from the same tier.
+    if (way === null || (way === 'support' && v['selfHosted']) || (way === 'none' && !v['selfHosted'])) return null;
+    return exactKeys(v, [...base, 'way']) ? { ...stop, way } : null;
   }
   const resetAtMs = boundedMoment(v['resetAtMs']);
   return resetAtMs !== null && exactKeys(v, [...base, 'resetAtMs']) ? { ...stop, resetAtMs } : null;

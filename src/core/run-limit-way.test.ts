@@ -3,6 +3,8 @@ import { capWay, resetPersistentBudget, setPersistentCaps } from './session-budg
 import { EVENT_RUN_LIMIT_NOT_STARTED, eventReasonSaid, limitStopCard, notRunReason, shownEventReason, WORKER_NOTICES } from './worker-notices.js';
 import { parseLimitStopRunCause, parseStoredNotRunCause, storedNotRunCause, type LimitStopRunCause } from './not-run-cause.js';
 import { limitStopForCaller } from '../tools/builtin/pipeline.js';
+import { engineRunResults } from '../tools/builtin/task.js';
+import { storedRunCause } from './task-manager.js';
 
 const NOW = new Date('2026-06-15T12:00:00Z');
 const SELF = { managed: false, selfHosted: true, now: NOW };
@@ -26,9 +28,9 @@ describe('where the owner changes the limit per run, by where it comes from', ()
     expect(capWay('session', false)).toBe('none');
   });
 
-  it('is the settings where no ceiling sits above the limit, hosted or not', () => {
+  it('is support on a hosted instance, and the settings on a self-hosted one without a ceiling', () => {
     setPersistentCaps({ setByEnv: ['daily', 'monthly'] });
-    expect(capWay('session', true)).toBe('settings');
+    expect(capWay('session', true)).toBe('support');
     expect(capWay('session', false)).toBe('settings');
   });
 
@@ -68,6 +70,12 @@ describe('a run the limit per run did not let start, as its notice says it', () 
     expect(parseStoredNotRunCause({ kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12 })).toEqual({ kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12 });
     expect(parseStoredNotRunCause({ kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'elsewhere' })).toBeNull();
     expect(parseStoredNotRunCause({ kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'none', more: 1 })).toBeNull();
+    // A pair lynox never writes: support on a self-hosted instance, no way out on a hosted one.
+    const row = (way: string, managed: boolean, selfHosted: boolean) => storedRunCause({ last_run_status: 'not_run', last_run_cause: JSON.stringify({ kind: 'not_run', cause: { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way }, managed, selfHosted }) });
+    expect(row('support', false, true)).toBeNull();
+    expect(row('none', true, false)).toBeNull();
+    expect(row('support', true, false)).toEqual({ kind: 'not_run', cause: { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'support' }, managed: true, selfHosted: false });
+    expect(row('none', false, true)).toEqual({ kind: 'not_run', cause: { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12, way: 'none' }, managed: false, selfHosted: true });
   });
 });
 
@@ -92,6 +100,10 @@ describe('a run the limit per run stopped after a step, as its card says it', ()
     expect(parseLimitStopRunCause(raw)).toEqual(stop('none'));
     expect(parseLimitStopRunCause(JSON.parse(JSON.stringify(stop())))).toEqual(stop());
     expect(parseLimitStopRunCause({ ...stop(), way: 'elsewhere' })).toBeNull();
+    // A pair lynox never writes: support on a self-hosted instance, no way out on a hosted one.
+    expect(parseLimitStopRunCause({ ...stop('support'), selfHosted: true })).toBeNull();
+    expect(parseLimitStopRunCause({ ...stop('none'), selfHosted: false })).toBeNull();
+    expect(parseLimitStopRunCause({ ...stop('settings'), selfHosted: false })).toEqual({ ...stop('settings'), selfHosted: false });
     expect(parseLimitStopRunCause({ kind: 'limit_stop', limit: 'daily', capUSD: 5, spentUSD: 1, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true, resetAtMs: 1, way: 'none' })).toBeNull();
   });
 });
@@ -123,6 +135,11 @@ describe('an event the limit per run did not let start, as the trigger\'s page a
     expect(eventReasonSaid(en, 'the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.', 'none')).toBe(other);
   });
 
+  it('counts its way-out sentence as part of a result, never as one of lynox\'s whole results', () => {
+    expect(engineRunResults().has(en.eventRunLimitWay)).toBe(false);
+    expect(engineRunResults().has(de.eventRunLimitWay)).toBe(false);
+  });
+
   it('is pushed with the same way', () => {
     expect(en.eventsNotRun(1, eventReasonSaid(en, EVENT_RUN_LIMIT_NOT_STARTED, 'support'))).toBe(`An event was not run: ${HEAD_EN} The limit is set for this instance. To change it, write to support@lynox.ai.`);
     expect(de.eventsNotRun(2, eventReasonSaid(de, EVENT_RUN_LIMIT_NOT_STARTED, 'none'))).toBe(`2 Ereignisse wurden nicht ausgeführt: ${HEAD_DE}`);
@@ -137,7 +154,7 @@ describe('a run the limit per run stopped, as the calling model reads it', () =>
   it('names the field only where the owner changes it there', () => {
     expect(limitStopForCaller(stop, 'settings')).toBe(`${HEAD}the limit per run (the field "Per conversation or run") of $0.50. ${TAIL}that the limit can be changed under Settings → Limits.`);
     expect(limitStopForCaller(stop, 'support')).toBe(`${HEAD}the limit per run of $0.50. ${TAIL}that the limit is set for this instance and can be changed by writing to support@lynox.ai.`);
-    expect(limitStopForCaller(stop, 'none')).toBe(`${HEAD}the limit per run of $0.50. ${TAIL}that the limit is set in this instance's configuration, not under Settings → Limits.`);
+    expect(limitStopForCaller(stop, 'none')).toBe(`${HEAD}the limit per run of $0.50. Up to then the run cost $0.42. The steps that finished keep their results; lynox did not run the others and does not catch up on them. Do not run the workflow again now, it would stop at the same limit. Tell the user.`);
   });
 
   it('takes the way from the instance when none is given', () => {
