@@ -303,6 +303,25 @@ describe('a nested workflow that meets the limit inside its step', () => {
     expect(stop?.spentUSD).toBeCloseTo(stepCost(), 10);
   });
 
+  it('a nested step that did work counts although the owner stopped the run before its end was read', async () => {
+    // As above, and the owner stops the run while the nested step that took the room still runs:
+    // the outer run reads the stop before anything else of that step, and its work still counts.
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 1.5 });
+    const owner = new AbortController();
+    mockSpawnInline.mockReset();
+    mockSpawnInline.mockImplementation(() => { setTimeout(() => owner.abort(), 5); return later(); });
+    const manifest: Manifest = { ...nested('stop'), manifest_version: '1.1', execution: 'parallel', agents: [
+      { id: 'n1', agent: 'n1', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b' }] },
+      { id: 'n2', agent: 'n2', runtime: 'pipeline', pipeline: [{ id: 'c', task: 'Do c' }, { id: 'd', task: 'Do d' }] },
+    ] };
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: TOOLS, runHistory: h, stopSignal: owner.signal });
+    expect(owner.signal.aborted).toBe(true);
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    const stop = limitStopOf(state);
+    expect(stop).toMatchObject({ limit: 'run', stepsDone: 1, stepsTotal: 2 });
+    expect(stop?.spentUSD).toBeCloseTo(stepCost(), 10);
+  });
+
   it('nothing of the nested workflow ran: the outer run stops with no step done and nothing spent', async () => {
     // The nested workflow's first step already meets the limit per run.
     configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() / 2 });
