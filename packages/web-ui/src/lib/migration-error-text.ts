@@ -47,7 +47,7 @@ export const MIGRATION_BROWSER_CODES = {
 } as const satisfies Record<string, MigrationRetry>;
 
 /** The engine's codes of a start request it turned down: they say that the migration did not start. */
-const START_CODES = new Set(['start_missing_input', 'start_not_https', 'start_invalid_url', 'start_not_public', 'start_managed']);
+const START_CODES = new Set(['start_missing_input', 'start_not_https', 'start_invalid_url', 'start_not_public', 'start_managed', 'store_erasure_open', 'store_erasure_unreadable']);
 
 /** Whether the error is one where the migration did not start at all. */
 export function migrationNotStarted(code: string): boolean {

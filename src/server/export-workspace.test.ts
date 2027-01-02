@@ -132,6 +132,17 @@ describe('workspace files in the export (real engine)', () => {
     }
   });
 
+  it('still streams the workspace while a store connection\'s erasure has not finished: the erasure takes nothing from it', async () => {
+    const engineDb = (api as unknown as { engine: { getEngineDb(): { getDb(): import('better-sqlite3').Database } | null } }).engine.getEngineDb();
+    if (engineDb === null) throw new Error('fixture: no engine.db');
+    engineDb.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e-shop-x', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+    try {
+      expect(await fullExport()).toBe(200);
+    } finally {
+      engineDb.getDb().prepare("DELETE FROM containment_erasures WHERE id = 'e-shop-x'").run();
+    }
+  });
+
   it('keeps its slot live by a heartbeat while it streams, so a download slower than the slot\'s TTL still holds the erasures off', async () => {
     const api2 = api as unknown as { exportSlotHeartbeatMs: number };
     const saved = api2.exportSlotHeartbeatMs;

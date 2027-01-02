@@ -1,9 +1,14 @@
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
 import { classifyStamp } from './data-store.js';
 import { STORE_CONNECTION_EXPORT_NOTE } from './stamp-read-rule.js';
+import { readStamp } from './containment.js';
+import {
+  anyStoreErasureOpen, readOpenStoreErasures, readStoreErasureIds, STORE_ERASURE_MARKED_DURING_EXPORT, storeErasureMarkedSince, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold,
+  NO_OPEN_STORE_ERASURES, UNKNOWN_OPEN_STORE_ERASURES, type OpenStoreErasures,
+} from './store-erasure-withhold.js';
 import { isStampedDirName } from './stamped-paths.js';
 import { DATASTORE_EXPORT, DIR_JSON_STRIP, EXPORT_TABLES, type ExportedStore, type ExportTable } from './export-tables.js';
 import { readSlot, type HeldSlot } from './export-slot.js';
@@ -13,9 +18,9 @@ import { strictDecrypt } from './strict-decrypt.js';
 import { TarWriter, tarNameProblem } from './tar-writer.js';
 import { EXPORT_SCAN_MIN } from './secret-store.js';
 import { isProvisionedInstance } from './wire-capture.js';
-import { fdRealPath } from './workspace-fd.js';
+import { fdRealPath, STAGE_PREFIX } from './workspace-fd.js';
 import {
-  appendWorkspace, checkStagingDir, EXPORT_STAGING_DIR, ExportSpaceError, freeBytesAt, guardContent, hasCredentialName,
+  appendWorkspace, checkStagingDir, ERASURE_COPY_DIR_PREFIX, EXPORT_STAGING_DIR, ExportSpaceError, freeBytesAt, guardContent, hasCredentialName,
   secretInodes, SPACE_FLOOR_BYTES, SPACE_RECHECK_BYTES, type ContentGuard, type WorkspaceManifest,
 } from './workspace-export.js';
 
@@ -165,6 +170,25 @@ export interface StoreConnectionData {
    * archive may then hold such data.
    */
   readonly containers_unknown?: string;
+  /**
+   * Present while a store connection's erasure has not finished (or the marks could not be read):
+   * what the archive left out of that connection's data, counted, never named, with the note.
+   */
+  readonly withheld_during_store_erasure?: WithheldDuringStoreErasure;
+}
+
+export interface WithheldDuringStoreErasure {
+  /** Chats carried as their id alone (`content_withheld`), their messages and runs left out. */
+  readonly threads: number;
+  /** Stamped tables left out. */
+  readonly tables: number;
+  /** Stamped reports left out. */
+  readonly reports: number;
+  /** Knowledge entries and remembered texts left out. */
+  readonly knowledge: number;
+  /** Subjects left out. */
+  readonly subjects: number;
+  readonly note: string;
 }
 
 /** What `containers_unknown` says. */
@@ -311,6 +335,205 @@ function exportRow(
   return out;
 }
 
+/**
+ * What the archive leaves out while a store connection's erasure has not finished: exactly what
+ * that erasure removes, and nothing it keeps (`store-erasure-withhold.ts`). Its containers are read
+ * from the live stores before any snapshot (every connection's when the marks cannot be read); the
+ * copies of engine.db, history.db and agent-memory.db then get what the erasure's sinks do to them,
+ * through the sinks' own functions (`eraseExactlyOnCopies`), before they are read. Tables and
+ * reports go by their stamp. `counts` and the sets fill as the archive is staged.
+ */
+interface ArchiveWithhold {
+  readonly open: OpenStoreErasures;
+  readonly containers: { readonly threads: readonly string[]; readonly bulkRuns: readonly string[] };
+  /** Whether the erasure purges the legacy memories (it does through a running knowledge layer). */
+  readonly legacy: boolean;
+  stamp(value: unknown): boolean;
+  /** Filled by the copies' erasure: the chats carried as their id alone, and what the erasure reaches. */
+  readonly threads: Set<string>;
+  readonly bulkRuns: Set<string>;
+  readonly runs: Set<string>;
+  readonly pipelines: Set<string>;
+  /** The merge records in sweeps/ the erasure removes, by name. */
+  readonly ledgers: Set<string>;
+  readonly counts: { threads: number; tables: number; reports: number; knowledge: number; subjects: number };
+}
+
+/**
+ * Thrown when it cannot be read what a store connection's erasure takes (`unreadable`), or when an
+ * erasure was marked while the archive was written (`marked`): nothing is exported then.
+ */
+export class StoreErasureArchiveError extends Error {
+  constructor(provisioned: boolean, readonly reason: 'unreadable' | 'marked' = 'unreadable') {
+    super(reason === 'marked' ? STORE_ERASURE_MARKED_DURING_EXPORT : storeErasureUnreadableRefusal(provisioned));
+    this.name = 'StoreErasureArchiveError';
+  }
+}
+
+/** {@link readStoreErasureIds} of the live engine.db, read only: none without the file, `null` when it cannot be read. */
+function readLiveErasureIds(dataDir: string): ReadonlySet<string> | null {
+  const path = join(dataDir, 'engine.db');
+  if (!existsSync(path)) return readStoreErasureIds(null);
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(path, { readonly: true, fileMustExist: true });
+    return readStoreErasureIds(db);
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** The open marks of the live engine.db: none without the file, `unknown` when it cannot be read. */
+function readLiveOpenErasures(dataDir: string): OpenStoreErasures {
+  const path = join(dataDir, 'engine.db');
+  if (!existsSync(path)) return readOpenStoreErasures(null);
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(path, { readonly: true, fileMustExist: true });
+    return readOpenStoreErasures(db);
+  } catch {
+    return UNKNOWN_OPEN_STORE_ERASURES;
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * Whether the running engine purges the legacy memories of an erased chat. Only its knowledge layer
+ * does (`contained-knowledge-sink.ts`, `layer !== null`), and the layer never starts with the graph
+ * switched off in the settings (`initKnowledgeLayer`): then the erasure keeps them, and so does the
+ * archive. Otherwise this command cannot tell whether the layer runs (it also needs an embedding
+ * provider, and its start can fail), so it reads the case as purged: the memories are withheld,
+ * at least what the erasure takes. A settings file that does not read counts the same way.
+ */
+function legacyPurged(dataDir: string): boolean {
+  try {
+    const cfg: unknown = JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'));
+    return !(typeof cfg === 'object' && cfg !== null && (cfg as Record<string, unknown>)['knowledge_graph_enabled'] === false);
+  } catch {
+    return true;
+  }
+}
+
+/** {@link ArchiveWithhold} of the live stores, or null while no mark is open. Throws {@link StoreErasureArchiveError}. */
+async function readArchiveWithhold(dataDir: string, provisioned: boolean): Promise<ArchiveWithhold | null> {
+  const open = readLiveOpenErasures(dataDir);
+  if (!anyStoreErasureOpen(open)) return null;
+  let engine: Database.Database | null = null;
+  let history: Database.Database | null = null;
+  try {
+    const { containersFor, containersOfAllConnections } = await import('./containment-erasure.js');
+    const { ContainmentMirror } = await import('./history-markers.js');
+    engine = new Database(join(dataDir, 'engine.db'), { readonly: true, fileMustExist: true });
+    const historyPath = join(dataDir, 'history.db');
+    history = existsSync(historyPath) ? new Database(historyPath, { readonly: true, fileMustExist: true }) : null;
+    const mirror = history === null ? null : new ContainmentMirror(history);
+    const threads = new Set<string>();
+    const bulkRuns = new Set<string>();
+    const found = open.unknown
+      ? [containersOfAllConnections(engine, mirror)]
+      : [...open.connections].map((id) => containersFor(engine!, mirror, 'api', id));
+    for (const f of found) {
+      for (const t of f.threads) threads.add(t);
+      for (const b of f.bulkRuns) bulkRuns.add(b);
+    }
+    const stampRule = storeErasureWithhold(open, null);
+    return {
+      open,
+      containers: { threads: [...threads], bulkRuns: [...bulkRuns] },
+      legacy: legacyPurged(dataDir),
+      // A stamp as stored: JSON text in a table, a value in the report index.
+      stamp: (value) => {
+        let parsed: unknown = value;
+        if (typeof value === 'string') { try { parsed = JSON.parse(value); } catch { parsed = undefined; } }
+        return stampRule.stamp(readStamp(parsed)) !== null;
+      },
+      threads: new Set(),
+      bulkRuns: new Set(),
+      runs: new Set(),
+      pipelines: new Set(),
+      ledgers: new Set(),
+      counts: { threads: 0, tables: 0, reports: 0, knowledge: 0, subjects: 0 },
+    };
+  } catch {
+    throw new StoreErasureArchiveError(provisioned);
+  } finally {
+    engine?.close();
+    history?.close();
+  }
+}
+
+/** The stores the erasure's sinks change, snapshotted first and changed as the erasure changes them. */
+const ERASED_STORES = ['engine.db', 'history.db', 'agent-memory.db'] as const;
+
+/** The tables of the live datastore.db the erasure drops (`DataStore.dropStampedFor`), by the stamp rule. */
+function droppedTables(dataDir: string, w: ArchiveWithhold): Set<string> {
+  const path = join(dataDir, 'datastore.db');
+  const out = new Set<string>();
+  if (!existsSync(path)) return out;
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  try {
+    const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collection_stamps'").get() !== undefined;
+    if (!has) return out;
+    for (const r of db.prepare('SELECT collection, stamp_json FROM collection_stamps').all() as Array<{ collection: unknown; stamp_json: unknown }>) {
+      if (w.stamp(r.stamp_json)) out.add(String(r.collection));
+    }
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Snapshots the stores the erasure changes into `dir` and applies to them what the open erasures
+ * remove (`eraseExactlyOnCopies`). Returns each snapshot's path by store, for {@link exportStore}.
+ * A failure of the copies' erasure throws {@link StoreErasureArchiveError}: nothing goes out.
+ */
+async function eraseOnSnapshots(dataDir: string, dir: string, w: ArchiveWithhold, keys: ArchiveKeys, reports: readonly string[], provisioned: boolean): Promise<Map<string, string>> {
+  const snaps = new Map<string, string>();
+  for (const store of ERASED_STORES) {
+    const src = join(dataDir, store);
+    if (!existsSync(src)) continue;
+    const bound = snapshotBound(src);
+    const available = freeBytesAt(dir);
+    if (available < bound + SPACE_FLOOR_BYTES) throw new ExportSpaceError(bound + SPACE_FLOOR_BYTES, available);
+    const snap = join(dir, `${store}.snapshot`);
+    snapshotSqlite(src, snap);
+    snaps.set(store, snap);
+  }
+  try {
+    const { eraseExactlyOnCopies, liveRecordProbe } = await import('./contained-copy.js');
+    const { engineTextCodecOfKey } = await import('./engine-db.js');
+    const dropped = droppedTables(dataDir, w);
+    const records = liveRecordProbe(join(dataDir, 'datastore.db'), (name) => dropped.has(name));
+    try {
+      const result = eraseExactlyOnCopies(
+        { engine: snaps.get('engine.db') ?? null, history: snaps.get('history.db') ?? null, agentMemory: snaps.get('agent-memory.db') ?? null },
+        w.containers,
+        { connections: w.open.unknown ? 'unknown' : [...w.open.connections], legacy: w.legacy, tableDropped: (name) => dropped.has(name), reports, records: records.probe },
+        { codec: engineTextCodecOfKey(keys.engine), liveEngine: join(dataDir, 'engine.db'), sweepsDir: join(dataDir, 'sweeps') },
+      );
+      for (const t of result.threads) w.threads.add(t);
+      for (const b of result.ids.bulkRuns) w.bulkRuns.add(b);
+      for (const r of result.ids.runs) w.runs.add(r);
+      for (const p of result.ids.pipelines) w.pipelines.add(p);
+      for (const l of result.ledgers) w.ledgers.add(l);
+      w.counts.threads = result.threads.length;
+      w.counts.knowledge = result.knowledge;
+      w.counts.subjects = result.subjects;
+    } finally {
+      records.close();
+    }
+  } catch (err) {
+    for (const snap of snaps.values()) rmSync(snap, { force: true });
+    if (err instanceof ExportSpaceError) throw err;
+    throw new StoreErasureArchiveError(provisioned);
+  }
+  return snaps;
+}
+
 async function exportStore(
   tar: TarWriter,
   dataDir: string,
@@ -318,16 +541,25 @@ async function exportStore(
   store: string,
   opts: PrepareArchiveOptions,
   mtime: number,
+  /** What a store connection's erasure that has not finished takes, left out; null while none is open. */
+  withhold: ArchiveWithhold | null,
   /** Read the snapshot once its parts are written, before it is removed. */
   readSnapshot?: (snap: string) => Promise<void>,
+  /** A snapshot taken already (and changed as an open erasure changes the store); read and removed here. */
+  presnap?: string,
 ): Promise<StorePart> {
   const src = join(dataDir, store);
-  if (!existsSync(src)) return { store, present: false, tables: [], not_included: [], undecided: [] };
-  const bound = snapshotBound(src);
-  const available = freeBytesAt(dir);
-  if (available < bound + SPACE_FLOOR_BYTES) throw new ExportSpaceError(bound + SPACE_FLOOR_BYTES, available);
-  const snap = join(dir, `${store}.snapshot`);
-  snapshotSqlite(src, snap);
+  if (presnap === undefined && !existsSync(src)) return { store, present: false, tables: [], not_included: [], undecided: [] };
+  let snap: string;
+  if (presnap !== undefined) {
+    snap = presnap;
+  } else {
+    const bound = snapshotBound(src);
+    const available = freeBytesAt(dir);
+    if (available < bound + SPACE_FLOOR_BYTES) throw new ExportSpaceError(bound + SPACE_FLOOR_BYTES, available);
+    snap = join(dir, `${store}.snapshot`);
+    snapshotSqlite(src, snap);
+  }
   const tables: TablePart[] = [];
   const notIncluded: Array<{ table: string; why: string }> = [];
   const undecided: string[] = [];
@@ -337,7 +569,7 @@ async function exportStore(
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(r => r.name).filter(n => !isMigrationTemp(n));
     // `fromStore`: named under store_connection_data; `rows` only once it carried a row (a table
     // that holds such data in every row, but may hold none).
-    let carry: (name: string) => { decision: ExportTable | null; fromStore?: true | 'rows' } | { why: string } | null;
+    let carry: (name: string) => { decision: ExportTable | null; fromStore?: true | 'rows' } | { why: string } | { withheld: true } | null;
     /** A row of a carried table that is left out: the registry row of a damaged CRM table. */
     let leaveOut: (table: string, row: Record<string, unknown>) => boolean = () => false;
     if (store === 'datastore.db') {
@@ -351,13 +583,18 @@ async function exportStore(
       // connection drops it when its stamp is unreadable or names that connection, as for any table
       // (`dropStampedFor`).
       const stamped = new Map<string, 'stamped' | 'corrupt'>();
+      // A table whose stamp names a store connection whose erasure has not finished (or whose stamp
+      // cannot be read while any is open) is left out, and only counted.
+      const held = new Set<string>();
       if (names.includes('collection_stamps')) {
-        for (const r of db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>) {
+        for (const r of db.prepare('SELECT collection, stamp_json FROM collection_stamps').all() as Array<{ collection: unknown; stamp_json: unknown }>) {
           const name = String(r.collection);
-          stamped.set(name, classifyStamp(name, 'stamped') === 'corrupt' ? 'corrupt' : 'stamped');
+          const kind = classifyStamp(name, 'stamped') === 'corrupt' ? 'corrupt' : 'stamped';
+          stamped.set(name, kind);
+          if (kind === 'stamped' && withhold !== null && withhold.stamp(r.stamp_json)) held.add(name);
         }
       }
-      leaveOut = (table, row) => table === DATASTORE_EXPORT.registry && stamped.get(String(row['name'])) === 'corrupt';
+      leaveOut = (table, row) => table === DATASTORE_EXPORT.registry && (stamped.get(String(row['name'])) === 'corrupt' || held.has(String(row['name'])));
       carry = (name) => {
         if (name === DATASTORE_EXPORT.registry) return { decision: null };
         const why = (DATASTORE_EXPORT.name as Readonly<Record<string, string>>)[name];
@@ -366,6 +603,7 @@ async function exportStore(
           // Before the registry: a stamped table without its registry row (a damaged datastore)
           // is carried too, never listed as undecided.
           const kind = stamped.get(name.slice(DATASTORE_EXPORT.tablePrefix.length));
+          if (held.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { withheld: true };
           if (kind !== undefined) return kind === 'corrupt' ? { why: DATASTORE_EXPORT.corrupt } : { decision: null, fromStore: true };
           if (registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
         }
@@ -386,6 +624,7 @@ async function exportStore(
       const c = carry(name);
       if (c === null) { undecided.push(name); continue; }
       if ('why' in c) { notIncluded.push({ table: name, why: c.why }); continue; }
+      if ('withheld' in c) { if (withhold !== null) withhold.counts.tables++; continue; }
       if (c.fromStore === true) fromStore.push(name);
       const file = `stores/${store}/${name}.jsonl`;
       const partPath = join(dir, `part-${tables.length}.jsonl`);
@@ -398,6 +637,14 @@ async function exportStore(
           w.line(JSON.stringify(exportRow(row, c.decision, key, opts.guard, counts)));
           rows++;
           if (rows % 1000 === 0) await turn();
+        }
+        // The chats an open erasure takes are gone from the changed snapshot; each is listed by its
+        // id alone, so the copy still shows which chats there were.
+        if (withhold !== null && store === 'history.db' && name === 'threads') {
+          for (const id of [...withhold.threads].sort()) {
+            w.line(JSON.stringify({ id, content_withheld: true }));
+            rows++;
+          }
         }
       } finally {
         w.close();
@@ -460,7 +707,99 @@ export function resolvesTo(realPath: string, ino: number): boolean {
  * link, each read through its verified fd. Text is masked; other files are byte-scanned and
  * withheld when they hold a secret value, else copied as they are and listed under `not_masked`.
  */
-async function exportDirectory(tar: TarWriter, dataDir: string, dir: string, name: string, secrets: Set<string>, guard: ContentGuard): Promise<DirectoryPart> {
+/** Which files of a stamped report directory are carried while a store connection's erasure has not finished. */
+interface DirectoryWithhold {
+  keep(childRel: string): boolean;
+  /** The index without the reports left out; null withholds it. */
+  rewrite?: (text: string) => string | null;
+}
+
+const REPORT_FILE = /^([a-f0-9-]{8})\.html$/;
+const REPORT_VERSION_FILE = /^([a-f0-9-]{8})\.v\d+\.html$/;
+
+/**
+ * The stamped report directory `name` as the open erasures leave it (`ArtifactStore.eraseStampedFor`,
+ * artifact-store.ts): a report whose stamp names an open connection or cannot be read goes with
+ * its versions, and so does every report or version file the index does not hold (`strayIds`);
+ * then what `removeLeftovers` removes, a staged file a write left (`STAGE_PREFIX`) and a folder or
+ * entry under a report's or version's name of an id the index does not hold. Every other file
+ * stays. An index that cannot be read stops that erasure (it throws), and withholds every file
+ * here, as their stamps cannot be told. `erased` names the reports that go, for their notes.
+ */
+function reportErasure(dataDir: string, name: string, w: ArchiveWithhold): { erased: Set<string>; held: DirectoryWithhold } {
+  let entries: Array<Record<string, unknown>> | null;
+  try {
+    const path = join(dataDir, name, 'index.json');
+    let st;
+    try { st = lstatSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') st = null; else throw err; }
+    if (st === null) entries = [];
+    else if (!st.isFile()) entries = null;
+    else {
+      const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+      entries = Array.isArray(parsed) ? parsed as Array<Record<string, unknown>> : null;
+    }
+  } catch {
+    entries = null;
+  }
+  const indexed = new Set<string>();
+  const erased = new Set<string>();
+  for (const e of entries ?? []) {
+    if (typeof e['id'] !== 'string') continue;
+    indexed.add(e['id']);
+    if (w.stamp(e['stamp'])) erased.add(e['id']);
+  }
+  // The strays: report and version files of an id the index does not hold.
+  const fileIds = (sub: string, re: RegExp): void => {
+    let names: string[];
+    try { names = readdirSync(join(dataDir, name, sub)); } catch { return; }
+    for (const n of names) {
+      const m = re.exec(n);
+      if (m?.[1] === undefined) continue;
+      try { if (lstatSync(join(dataDir, name, sub, n)).isDirectory()) continue; } catch { continue; }
+      if (entries === null || !indexed.has(m[1])) erased.add(m[1]);
+    }
+  };
+  fileIds('', REPORT_FILE);
+  fileIds('versions', REPORT_VERSION_FILE);
+  w.counts.reports += erased.size;
+  const unindexed = (id: string | undefined): boolean => id !== undefined && !indexed.has(id);
+  return {
+    erased,
+    held: {
+      keep: (rel) => {
+        if (entries === null) return false;
+        if (rel === 'index.json') return true;
+        const parts = rel.split('/');
+        const [first, second] = parts;
+        if (first === undefined) return true;
+        if (first.startsWith(STAGE_PREFIX)) return false;
+        const top = REPORT_FILE.exec(first);
+        if (top !== null) {
+          // A folder under a report's name of an id the index does not hold goes with what is in it.
+          if (parts.length > 1) return !unindexed(top[1]);
+          return !erased.has(top[1]!);
+        }
+        if (first === 'versions' && second !== undefined) {
+          if (second.startsWith(STAGE_PREFIX)) return false;
+          const v = REPORT_VERSION_FILE.exec(second);
+          if (v !== null) return !erased.has(v[1]!) && !unindexed(v[1]);
+        }
+        return true;
+      },
+      rewrite: (text) => {
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (!Array.isArray(parsed)) return null;
+          return JSON.stringify((parsed as Array<Record<string, unknown>>).filter((e) => !(typeof e['id'] === 'string' && erased.has(e['id']))), null, 2);
+        } catch {
+          return null;
+        }
+      },
+    },
+  };
+}
+
+async function exportDirectory(tar: TarWriter, dataDir: string, dir: string, name: string, secrets: Set<string>, guard: ContentGuard, held: DirectoryWithhold | null = null): Promise<DirectoryPart> {
   const root = join(dataDir, name);
   const absent = (skipped: string[]): DirectoryPart => ({ directory: name, present: false, files: 0, bytes: 0, skipped, unreadable: [], not_masked: [], held_back_secret: [] });
   let rootSt;
@@ -499,6 +838,8 @@ async function exportDirectory(tar: TarWriter, dataDir: string, dir: string, nam
         continue;
       }
       if (st.isDirectory()) { await visit(childRel); continue; }
+      // Left out while a store connection's erasure has not finished: not skipped, counted apart.
+      if (held !== null && !held.keep(childRel)) continue;
       const tarName = `${name}/${childRel}`;
       if (!st.isFile() || tarNameProblem(tarName) !== null || hasCredentialName(childRel) || secrets.has(`${st.dev}:${st.ino}`)) {
         skipped.push(childRel);
@@ -519,6 +860,12 @@ async function exportDirectory(tar: TarWriter, dataDir: string, dir: string, nam
           const stripped = c.kind === 'text' && out !== null ? stripJsonText(out.toString('utf8'), strip) : null;
           if (stripped === null) { skipped.push(childRel); continue; }
           out = Buffer.from(stripped, 'utf8');
+        }
+        if (held?.rewrite !== undefined && childRel === 'index.json') {
+          // The index names every report: those left out go from it, or the file is withheld.
+          const rewritten = c.kind === 'text' && out !== null ? held.rewrite(out.toString('utf8')) : null;
+          if (rewritten === null) continue;
+          out = Buffer.from(rewritten, 'utf8');
         }
         if (c.kind === 'raw') notMasked.push(childRel);
         if (out !== null) {
@@ -549,14 +896,33 @@ function storeConnectionData(
   stores: readonly StorePart[],
   directories: readonly DirectoryPart[],
   contained: ContainedForArchive,
+  withheld?: WithheldDuringStoreErasure,
 ): ArchiveManifest['store_connection_data'] {
   const tables = stores.flatMap((s) => (s.from_store_connections ?? []).map((t) => `${s.store}/${t}`));
   const dirs = directories.map((d) => d.directory);
   const extra = 'unknown' in contained
     ? { containers_unknown: CONTAINERS_UNKNOWN }
     : contained.containers === null ? {} : { containers: contained.containers };
-  if (tables.length === 0 && dirs.length === 0 && Object.keys(extra).length === 0) return null;
-  return { note: STORE_CONNECTION_EXPORT_NOTE, tables, directories: dirs, ...extra };
+  if (tables.length === 0 && dirs.length === 0 && Object.keys(extra).length === 0 && withheld === undefined) return null;
+  return { note: STORE_CONNECTION_EXPORT_NOTE, tables, directories: dirs, ...extra, ...(withheld === undefined ? {} : { withheld_during_store_erasure: withheld }) };
+}
+
+/**
+ * The containers named, without those whose rows a store connection's erasure that has not
+ * finished keeps out of the archive: what is left of them is not that connection's data.
+ */
+function withoutWithheld(contained: ContainedForArchive, w: ArchiveWithhold | null): ContainedForArchive {
+  if (w === null || 'unknown' in contained || contained.containers === null) return contained;
+  const c = contained.containers;
+  const containers: StoreConnectionContainers = {
+    ...c,
+    threads: c.threads.filter((t) => !w.threads.has(t)),
+    bulk_runs: c.bulk_runs.filter((b) => !w.bulkRuns.has(b)),
+    runs: c.runs.filter((r) => !w.runs.has(r)),
+    workflow_runs: c.workflow_runs.filter((p) => !w.pipelines.has(p)),
+  };
+  const any = Object.values(containers).some((list) => list.length > 0);
+  return { containers: any ? containers : null };
 }
 
 type ContainedForArchive = { readonly containers: StoreConnectionContainers | null } | { readonly unknown: true };
@@ -832,6 +1198,11 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
   const isolation = opts.isolation ?? shellIsolation();
   const provisioned = opts.provisioned ?? isProvisionedInstance();
   const now = opts.now ?? Date.now;
+  // Read before anything is staged: a store connection's erasure that has not finished keeps its
+  // data out of the archive, and one whose data cannot be told apart stops the export here. The
+  // rows' ids first: a mark written after them is new at the end, even if it was released by then.
+  const idsBefore = readLiveErasureIds(dataDir);
+  const withhold = await readArchiveWithhold(dataDir, provisioned);
   const staging = join(dataDir, EXPORT_STAGING_DIR);
   checkStagingDir(staging, true);
   const dir = mkdtempSync(join(staging, `${archiveDirPrefixFor(opts.slot.info.job)}`));
@@ -851,6 +1222,20 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       const mtime = now() / 1000;
       tar.addBuffer(README_NAME, Buffer.from(renderReadme(isolation, provisioned), 'utf8'), mtime);
       const asOf = new Date(now()).toISOString();
+      // While a store connection's erasure has not finished: the stamped reports it removes, then
+      // the snapshots of the stores its sinks change, changed as they change them.
+      const reportHeld = new Map<string, DirectoryWithhold>();
+      let snaps = new Map<string, string>();
+      if (withhold !== null) {
+        const erased = new Set<string>();
+        for (const name of INCLUDED_DIRS) {
+          if (!isStampedDirName(name)) continue;
+          const r = reportErasure(dataDir, name, withhold);
+          reportHeld.set(name, r.held);
+          for (const id of r.erased) erased.add(id);
+        }
+        snaps = await eraseOnSnapshots(dataDir, dir, withhold, opts.keys, [...erased].sort(), provisioned);
+      }
       const stores: StorePart[] = [];
       // The containers of the store connections are read from the same snapshots the carried rows
       // come from, never the live files: engine.db's ids are copied into memory before its snapshot
@@ -880,7 +1265,7 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
               : CONTAINER_KEYS[store] !== undefined
                 ? async (snap: string): Promise<void> => { await carry(snap, store); }
                 : undefined;
-          stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, read));
+          stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, withhold, read, snaps.get(store)));
         }
         // history.db absent (its snapshot was never read): engine.db's ids alone.
         if (found === null) found = await containersFrom(engineIds, null);
@@ -888,7 +1273,7 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
         if (engineIds !== null && engineIds !== 'unreadable') (engineIds as Database.Database).close();
       }
       // Both stores are in INCLUDED_STORES, so this ran; if not, say so rather than name nothing.
-      const contained = keptToCarried(found ?? { unknown: true }, carried);
+      const contained = withoutWithheld(keptToCarried(found ?? { unknown: true }, carried), withhold);
       const secrets = secretInodes(dataDir);
       const directories: DirectoryPart[] = [];
       // A stamped directory holds reports when a report's file is there (`<id>.html`, or a prior
@@ -904,7 +1289,9 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       for (const name of INCLUDED_DIRS) {
         const stamped = isStampedDirName(name);
         if (stamped && holdsReports(name)) withReports.add(name);
-        const part = await exportDirectory(tar, dataDir, dir, name, secrets, opts.guard);
+        // The merge records the erasure removes (`contained-knowledge-sink.ts`, `removeMergeLedgers`) stay out of sweeps/.
+        const ledgersHeld: DirectoryWithhold | null = name === 'sweeps' && withhold !== null ? { keep: (rel) => !withhold.ledgers.has(rel) } : null;
+        const part = await exportDirectory(tar, dataDir, dir, name, secrets, opts.guard, reportHeld.get(name) ?? ledgersHeld);
         if (stamped && part.files > 0 && holdsReports(name)) withReports.add(name);
         directories.push(part);
       }
@@ -912,7 +1299,22 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       if (opts.config !== null) tar.addBuffer(CONFIG_PART, Buffer.from(opts.guard.mask(JSON.stringify(opts.config, null, 2)), 'utf8'), mtime);
       tar.addBuffer(SECRET_NAMES_PART, Buffer.from(JSON.stringify([...opts.secretNames].sort(), null, 2), 'utf8'), mtime);
       const notIncluded = DATA_DIR_INVENTORY.flatMap(e => (e.export.by === 'name' ? [{ entry: e.name, why: e.export.why }] : []));
-      const incomplete = stores.some(s => s.undecided.length > 0 || s.tables.some(t => t.undecryptable > 0 || t.withheld > 0))
+      // An erasure marked while the archive was written may have data in it: nothing goes out then.
+      // That includes one that finished: its data was read before it was removed.
+      const idsAfter = readLiveErasureIds(dataDir);
+      const after = readLiveOpenErasures(dataDir);
+      if (storeErasureMarkedSince({ open: withhold?.open ?? NO_OPEN_STORE_ERASURES, ids: idsBefore }, { open: after, ids: idsAfter })) {
+        throw new StoreErasureArchiveError(provisioned, 'marked');
+      }
+      const withheld: WithheldDuringStoreErasure | undefined = withhold === null ? undefined : {
+        threads: withhold.counts.threads,
+        tables: withhold.counts.tables,
+        reports: withhold.counts.reports,
+        knowledge: withhold.counts.knowledge,
+        subjects: withhold.counts.subjects,
+        note: storeErasureExportNote(withhold.open),
+      };
+      const incomplete = withheld !== undefined || stores.some(s => s.undecided.length > 0 || s.tables.some(t => t.undecryptable > 0 || t.withheld > 0))
         || directories.some(d => d.skipped.length > 0 || d.unreadable.length > 0)
         || workspace.may_be_incomplete;
       manifest = {
@@ -924,7 +1326,7 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
         workspace,
         config: opts.config !== null,
         not_included: notIncluded,
-        store_connection_data: storeConnectionData(stores, directories.filter((d) => withReports.has(d.directory) && d.files > 0), contained),
+        store_connection_data: storeConnectionData(stores, directories.filter((d) => withReports.has(d.directory) && d.files > 0), contained, withheld),
         may_be_incomplete: incomplete,
       };
       tar.addBuffer(MANIFEST_NAME, Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'), now() / 1000);
@@ -957,8 +1359,8 @@ export function removeArchive(dir: string): void {
 const WORKSPACE_REQUEST_PREFIX = 'workspace-';
 
 /**
- * Every staged export that exists now: archive directories and the workspace route's request
- * directories. The erasures remove the ones whose holder is gone (`sweepStaleExports`) and refuse
+ * Every staged export that exists now: archive directories, the workspace route's request
+ * directories and the copies GET /api/export stages while an erasure is open. The erasures remove the ones whose holder is gone (`sweepStaleExports`) and refuse
  * while an export holds the slot.
  * Empty when the staging directory is missing or not this process's own.
  */
@@ -971,7 +1373,7 @@ export function stagedExportDirs(dataDir: string): string[] {
   } catch {
     return [];
   }
-  return names.filter(n => n.startsWith(ARCHIVE_DIR_PREFIX) || n.startsWith(WORKSPACE_REQUEST_PREFIX)).map(n => join(staging, n));
+  return names.filter(n => n.startsWith(ARCHIVE_DIR_PREFIX) || n.startsWith(WORKSPACE_REQUEST_PREFIX) || n.startsWith(ERASURE_COPY_DIR_PREFIX)).map(n => join(staging, n));
 }
 
 /**

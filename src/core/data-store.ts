@@ -1456,11 +1456,13 @@ export class DataStore {
    * erased memory was linked to, so it stays O(collections), not O(rows). Same
    * schema-validated identifiers + bound subject id as the full read.
    */
-  hasRecordsForSubject(subjectId: string): boolean {
+  hasRecordsForSubject(subjectId: string, without?: ReadonlySet<string>): boolean {
     const collections = this.db
       .prepare('SELECT name, schema_json FROM ds_collections')
       .all() as Array<{ name: string; schema_json: string }>;
     for (const c of collections) {
+      // `without`: tables a store connection's erasure drops, asked about as if already gone.
+      if (without?.has(c.name) === true) continue;
       const columns = JSON.parse(c.schema_json) as DataStoreColumnDef[];
       const subjectCols = columns.filter(col => col.type === 'subject').map(col => col.name);
       if (subjectCols.length === 0) continue;

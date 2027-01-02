@@ -445,7 +445,9 @@ describe('workspace export', () => {
   it('the sweep removes only what a request made', () => {
     stageArchive(dir, 0);
     writeFileSync(join(dir, EXPORT_STAGING_DIR, 'operator-note'), 'x');
-    expect(sweepExportStaging(dir)).toBe(1);
+    // The copies GET /api/export stages while a store connection's erasure has not finished.
+    mkdirSync(join(dir, EXPORT_STAGING_DIR, 'erasure-copy-left'), { mode: 0o700 });
+    expect(sweepExportStaging(dir)).toBe(2);
     expect(readdirSync(join(dir, EXPORT_STAGING_DIR))).toEqual(['operator-note']);
   });
 

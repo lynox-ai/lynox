@@ -15,6 +15,7 @@ import { RelationshipStore } from '../core/relationship-store.js';
 import { KnowledgeStore } from '../core/knowledge-store.js';
 import Database from 'better-sqlite3';
 import { AgentMemoryDb } from '../core/agent-memory-db.js';
+import { STORE_ERASURE_GRAPH_UNREADABLE_NOTE, STORE_ERASURE_UNREADABLE_EXPORT_NOTE } from '../core/store-erasure-withhold.js';
 
 /**
  * The engine opens its stores at boot and goes on without each one whose open fails. The
@@ -37,6 +38,7 @@ type ExportBody = {
   secrets: string[]; secrets_may_be_incomplete: boolean; secrets_note: string;
   set_aside_databases?: Array<{ database: string; files: string[] }>;
   set_aside_databases_unknown?: string;
+  withheld_during_store_erasure?: { note: string };
 };
 
 type MemoryTexts = {
@@ -165,8 +167,10 @@ describe('export with the stores down at boot (real engine)', () => {
 
     const body = await h.exportBody();
     const graph = body.knowledge_graph as unknown as { entities: Array<{ canonicalName: string }>; enabled: boolean };
-    expect(graph.entities.map(e => e.canonicalName), 'read from its store without the layer').toEqual(['Alice']);
+    // Which entries come from a store connection cannot be read without engine.db: all are left out.
+    expect(graph.entities.map(e => e.canonicalName), 'left out while engine.db is down').toEqual([]);
     expect(body.knowledge_graph_may_be_incomplete, 'engine.db did not open: the texts it may hold cannot be counted').toBe(true);
+    expect(body.withheld_during_store_erasure?.note).toBe(`${STORE_ERASURE_UNREADABLE_EXPORT_NOTE} ${STORE_ERASURE_GRAPH_UNREADABLE_NOTE}`);
     expect(body.knowledge_graph.enabled, 'not switched off').toBe(true);
   }, 60_000);
 });
@@ -411,7 +415,11 @@ describe('export with every store open, durable memory off, then the CRM gone (r
         const fallback = await h.exportBody();
         const fallbackHalf = fallback.knowledge_graph.memories!['agent-memory.db'] as unknown as { entities: unknown[]; relations: unknown[] };
         expect([fallbackHalf.entities, fallbackHalf.relations], 'not here').toEqual([[], []]);
-        expect((fallback.knowledge_graph.entities as Array<{ id?: string }>).map(e => e.id).sort(), 'in the graph block').toEqual(expect.arrayContaining(['le-a', 'le-b']));
+        // Which entries come from a store connection cannot be read without engine.db: left out.
+        const fallbackIds = (fallback.knowledge_graph.entities as Array<{ id?: string }>).map(e => e.id);
+        expect(fallbackIds, 'not in the graph block either').not.toContain('le-a');
+        expect(fallbackIds, 'not in the graph block either').not.toContain('le-b');
+        expect(fallback.withheld_during_store_erasure?.note).toBe(`${STORE_ERASURE_UNREADABLE_EXPORT_NOTE} ${STORE_ERASURE_GRAPH_UNREADABLE_NOTE}`);
       } finally {
         h.engine().getEngineDb = getEngineDb;
       }

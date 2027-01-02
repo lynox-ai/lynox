@@ -453,6 +453,28 @@ export class Containment {
   }
 
   /**
+   * The chats contained for `connection` (for any connection when null), from both records,
+   * deleted chats included: the chats a store connection's erasure takes. Throws when either
+   * record cannot be read, or without engine.db.
+   */
+  containedThreadsFor(connection: ContainedConnection | null): string[] {
+    const db = this.engine();
+    const out = new Set<string>();
+    if (this.mirror !== null) {
+      const fromCopy = connection === null
+        ? this.mirror.allRows().map((r) => r.threadId)
+        : this.mirror.threadsFor(connection.kind, connection.connectionId);
+      for (const t of fromCopy) out.add(t);
+    }
+    const rows = (connection === null
+      ? db.prepare("SELECT DISTINCT container_id AS id FROM contained WHERE container_kind = 'thread'").all()
+      : db.prepare("SELECT DISTINCT container_id AS id FROM contained WHERE container_kind = 'thread' AND kind = ? AND connection_id = ?")
+        .all(connection.kind, connection.connectionId)) as Array<{ id: string }>;
+    for (const r of rows) out.add(r.id);
+    return [...out].sort();
+  }
+
+  /**
    * The stamp a chat gives what it writes: every store connection it is contained for, with its
    * hosts, from both records. `clean` when it is contained for none; {@link STAMP_HOST_UNKNOWN}
    * when any connection has the unknown or the erased host, and then it writes nothing stamped. Throws when the

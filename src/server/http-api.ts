@@ -15,7 +15,7 @@ import { mayAnswerReview } from '../core/changeset.js';
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
-import { readFileSync, accessSync, closeSync, existsSync, fstatSync, statSync } from 'node:fs';
+import { readFileSync, accessSync, closeSync, existsSync, fstatSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { freemem, totalmem, loadavg } from 'node:os';
 import { resolve, basename, dirname, join } from 'node:path';
@@ -81,6 +81,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment, type StampAccess } from '../core/containment.js';
+import { NO_OPEN_STORE_ERASURES, readOpenStoreErasures, readStoreErasureIds, storeErasureMarkedSince, STORE_ERASURE_DEBUG_REFUSAL, STORE_ERASURE_GRAPH_UNREADABLE_NOTE, STORE_ERASURE_MIGRATION_REFUSAL, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_OPEN_CODE, STORE_ERASURE_UNREADABLE_CODE, storeErasureExportNote, storeErasureUnreadableRefusal, storeErasureWithhold, orphanedLegacyEntities, subjectsOfThreads, UNKNOWN_OPEN_STORE_ERASURES, withholdMemoryTexts, type OpenStoreErasures, type StoreErasureWithhold } from '../core/store-erasure-withhold.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
@@ -925,6 +926,129 @@ function runContainedFields(
     if (!f.contained) return {};
     return f.contained_unknown !== undefined ? { contained: true, contained_unknown: f.contained_unknown } : { contained: true };
   };
+}
+
+/**
+ * What an export withholds while a store connection's erasure has not finished
+ * (`store-erasure-withhold.ts`): the marks read from engine.db now. An engine.db on disk that is
+ * not open leaves the marks unknown.
+ */
+function storeErasureWithholdOf(engine: Engine): StoreErasureWithhold {
+  return storeErasureWithhold(openStoreErasuresOf(engine), engine.getToolContext().containment ?? null);
+}
+
+/** Copies of the knowledge stores as the store connections' erasures that have not finished leave them. */
+interface ErasedKnowledge {
+  readonly engineDb: import('../core/engine-db.js').EngineDb;
+  readonly agentMemoryFile: string;
+  readonly knowledge: number;
+  readonly subjects: number;
+  close(): void;
+}
+
+/**
+ * Copies engine.db and agent-memory.db into a directory of its own under the data directory's
+ * export staging (0700; removed by the boot sweep and by an erasure's sweep if the process dies
+ * first) and applies to them what the open erasures remove, through their sinks' own functions
+ * (`eraseExactlyOnCopies`): the export's knowledge blocks are then read from the copies, so they
+ * carry what those erasures keep (an entry in another chat's wording, a subject something else
+ * still holds) and nothing they remove. The chats are `withhold.sourceThreads` joined with the
+ * open erasures' own records. The tables the erasures drop and the chats they delete are asked
+ * about as gone, as the sinks ask after them. Throws when a copy cannot be made or changed, when
+ * the disk cannot hold it, and when the chat or table store is not open (a subject could not be
+ * checked): the caller then withholds broadly. `close` is safe to call more than once.
+ */
+async function eraseKnowledgeForExport(engine: Engine, withhold: StoreErasureWithhold): Promise<ErasedKnowledge> {
+  const live = engine.getEngineDb();
+  const threads = withhold.sourceThreads;
+  if (live === null || threads === 'all') throw new Error('the chats to erase cannot be read');
+  const threadStore = engine.getThreadStore();
+  const ds = engine.getDataStore();
+  // The live sink fails without them; here the export withholds broadly instead of keeping a subject.
+  if (threadStore === null || ds === null) throw new Error('the chat or table store is not open');
+  const { checkStagingDir, ERASURE_COPY_DIR_PREFIX, EXPORT_STAGING_DIR, freeBytesAt, SPACE_FLOOR_BYTES } = await import('../core/workspace-export.js');
+  const staging = join(getLynoxDir(), EXPORT_STAGING_DIR);
+  checkStagingDir(staging, true);
+  const dir = mkdtempSync(join(staging, ERASURE_COPY_DIR_PREFIX));
+  let db: import('better-sqlite3').Database | null = null;
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    try { db?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  try {
+    const { snapshotBound, snapshotSqlite } = await import('../core/sqlite-snapshot.js');
+    const { copyEngine, eraseExactlyOnCopies } = await import('../core/contained-copy.js');
+    // As the archive does: each copy only with room for it and the floor the stores share.
+    const snapshot = (src: string, dest: string): void => {
+      const needed = snapshotBound(src) + SPACE_FLOOR_BYTES;
+      if (freeBytesAt(dir) < needed) throw new Error('not enough disk space for the copies');
+      snapshotSqlite(src, dest);
+    };
+    const engineCopy = join(dir, 'engine.db');
+    snapshot(live.getPath(), engineCopy);
+    const legacyLive = join(getLynoxDir(), 'agent-memory.db');
+    const agentMemoryFile = join(dir, 'agent-memory.db');
+    if (existsSync(legacyLive)) snapshot(legacyLive, agentMemoryFile);
+    const dropped = new Set<string>();
+    for (const c of ds.listCollections({ kind: 'owner' })) if (withhold.stamp(ds.readStampOf(c.name)) !== null) dropped.add(c.name);
+    const codec = live.textCodec();
+    const result = eraseExactlyOnCopies(
+      { engine: engineCopy, history: null, agentMemory: existsSync(agentMemoryFile) ? agentMemoryFile : null },
+      { threads: [...threads], bulkRuns: [] },
+      {
+        connections: withhold.open.unknown ? 'unknown' : [...withhold.open.connections],
+        legacy: engine.getKnowledgeLayer() !== null,
+        tableDropped: (name) => dropped.has(name),
+        reports: [],
+        anchors: (deleted) => ({
+          listBySubjectId: (id) => {
+            const rows = threadStore.listBySubjectId(id, 500);
+            return deleted === null ? rows : rows.filter((t) => !deleted.includes(t.id));
+          },
+        }),
+        records: (afterTables) => ({
+          hasRecordsForSubject: (id) => ds.hasRecordsForSubject(id, afterTables ? dropped : undefined),
+        }),
+      },
+      { codec, liveEngine: live.getPath() },
+    );
+    const Database = (await import('better-sqlite3')).default;
+    db = new Database(engineCopy, { readonly: true, fileMustExist: true });
+    return {
+      engineDb: copyEngine(db, codec),
+      agentMemoryFile,
+      knowledge: result.knowledge,
+      subjects: result.subjects,
+      close,
+    };
+  } catch (err) {
+    close();
+    throw err;
+  }
+}
+
+/** The ids of engine.db's store erasure rows ({@link readStoreErasureIds}), `null` when they cannot be read. */
+function storeErasureIdsOf(engine: Engine): ReadonlySet<string> | null {
+  try {
+    const engineDb = engine.getEngineDb();
+    if (engineDb !== null) return readStoreErasureIds(engineDb.getDb());
+    return existsSync(join(getLynoxDir(), 'engine.db')) ? null : new Set();
+  } catch {
+    return null;
+  }
+}
+
+/** The open store erasure marks of engine.db, `unknown` when they cannot be read. */
+function openStoreErasuresOf(engine: Engine): OpenStoreErasures {
+  try {
+    const engineDb = engine.getEngineDb();
+    if (engineDb !== null) return readOpenStoreErasures(engineDb.getDb());
+    return existsSync(join(getLynoxDir(), 'engine.db')) ? UNKNOWN_OPEN_STORE_ERASURES : NO_OPEN_STORE_ERASURES;
+  } catch {
+    return UNKNOWN_OPEN_STORE_ERASURES;
+  }
 }
 
 /**
@@ -9049,6 +9173,13 @@ export class LynoxHTTPApi {
       const id = params['id']!;
       const thread = threadStore.getThread(id);
       if (!thread) { errorResponse(res, 404, 'Thread not found'); return; }
+      // A chat of a store connection whose erasure has not finished is not exported: the bundle
+      // would carry its content out while the erasure takes it (`store-erasure-withhold.ts`).
+      const held = storeErasureWithholdOf(engine).threads([id]).get(id);
+      if (held !== undefined) {
+        errorResponse(res, 409, held === 'store_erasure_open' ? STORE_ERASURE_DEBUG_REFUSAL : storeErasureUnreadableRefusal(), held === 'store_erasure_open' ? STORE_ERASURE_OPEN_CODE : STORE_ERASURE_UNREADABLE_CODE);
+        return;
+      }
 
       // Raw per-iteration view: the debug export exists to reveal the row-by-row
       // truth (incl. what the merged chat bubble hides), so it must NOT collapse
@@ -18477,6 +18608,11 @@ export class LynoxHTTPApi {
         exported_at: new Date().toISOString(),
         version: PKG_VERSION,
       };
+      // Read once for the whole export: every block below withholds by the same marks. The rows'
+      // ids first: a mark written after them is new at the end, even if it was released by then.
+      const erasureIdsBefore = storeErasureIdsOf(engine);
+      const withhold = storeErasureWithholdOf(engine);
+      const withheldCounts = { threads: 0, tables: 0, knowledge: 0, subjects: 0 };
 
       // Threads + messages
       const threadStore = engine.getThreadStore();
@@ -18525,11 +18661,24 @@ export class LynoxHTTPApi {
           // a licence to assert it in a log.
           process.stderr.write(`⚠ /api/export: thread export hit the ${THREAD_CAP}-row cap — dump may be incomplete\n`);
         }
-        // Every thread, contained ones included: this is the owner's copy of their own data
-        // (Art. 15), and containment bounds what an agent or a helper carries out, not that.
-        // A contained thread says so, so the copy shows which chats held data from a store.
+        // Every thread is listed, contained ones included: this is the owner's copy of their own
+        // data (Art. 15), and containment bounds what an agent or a helper carries out, not that.
+        // A contained thread says so, so the copy shows which chats held data from a store. While
+        // the erasure of a store connection has not finished, its chats are listed without their
+        // content (`content_withheld`, empty title, summary and messages): an export taken then
+        // would carry on the data the erasure is taking (`store-erasure-withhold.ts`). Marks that
+        // cannot be read withhold every contained chat.
         const containedStates = containedThreadStates(engine.getToolContext().containment ?? null, threads.map((t) => t.id));
-        const threadsWithMessages = threads.map(t => ({
+        const heldThreads = withhold.threads(threads.map((t) => t.id));
+        withheldCounts.threads = heldThreads.size;
+        const threadsWithMessages = threads.map(t => heldThreads.has(t.id) ? {
+          ...t,
+          title: '',
+          summary: '',
+          ...containedFields(containedStates, t.id),
+          content_withheld: true,
+          messages: [],
+        } : {
           ...t,
           ...containedFields(containedStates, t.id),
           messages: threadStore.getMessages(t.id, { limit: 50000 }).map(m => ({
@@ -18543,8 +18692,8 @@ export class LynoxHTTPApi {
             display_only: m.display_only,
             created_at: m.created_at,
           })),
-        }));
-        exportData['threads_may_be_incomplete'] = threadsTruncated;
+        });
+        exportData['threads_may_be_incomplete'] = threadsTruncated || heldThreads.size > 0;
         exportData['contained_threads'] = threadsWithMessages.filter((t) => t.contained).length;
         // Of those, the ones marked only because their state could not be read: they may never
         // have held store data, and the copy says so rather than counting them as if they had.
@@ -18626,180 +18775,291 @@ export class LynoxHTTPApi {
       // the subject-graph setting: the graph block lists only the active ones of the kinds it maps.
       // Read before the count below, which leaves subjects out of it only when this block is whole.
       let subjectsWhole = false;
+      // While a store connection's erasure has not finished, the knowledge blocks below are read
+      // from copies that got what that erasure removes (`eraseKnowledgeForExport`): what it keeps
+      // is carried as it keeps it, and what it removes is left out. Where the copies cannot be made
+      // (or the chats to erase cannot be read), every write of those chats and every subject they
+      // created is withheld instead: more than the erasure takes, never less.
+      let erasedCopy: ErasedKnowledge | null = null;
+      // Whether the graph block left out everything it held because the subjects of the withheld
+      // chats could not be read (every subject held); the note then says so.
+      let graphLeftOutWhole = false;
+      // The copies go on every path: answered, refused or thrown.
       try {
-        const { EXPORT_SUBJECTS_NOTE, readSubjectsForExport } = await import('../core/graph-export.js');
-        // Set first, so the block has the same keys whether or not its read succeeds (the catch
-        // sets a note of its own when the import itself failed).
-        exportData['subjects_note'] = EXPORT_SUBJECTS_NOTE;
-        const read = await readSubjectsForExport({ engineDb: engine.getEngineDb(), mask: graphExportMask });
-        exportData['subjects'] = read.subjects;
-        exportData['subjects_may_be_incomplete'] = read.mayBeIncomplete;
-        subjectsWhole = !read.mayBeIncomplete;
-      } catch {
-        exportData['subjects'] = [];
-        exportData['subjects_note'] ??= 'The stored subjects could not be read.';
-        exportData['subjects_may_be_incomplete'] = true;
-        process.stderr.write('⚠ /api/export: subjects could not be read — exported empty and marked incomplete\n');
-      }
-      let memoryTexts: { block: Record<string, unknown>; mayBeIncomplete: boolean };
-      try {
-        const { graphHoldsRowsNotExported, readMemoryTextsForExport } = await import('../core/graph-export.js');
-        const agentMemoryFile = join(getLynoxDir(), 'agent-memory.db');
-        // What this block and the count read must agree with what the graph block lists.
-        const read = readMemoryTextsForExport({
-          agentMemoryFile,
-          engineDb: engine.getEngineDb(),
-          mask: graphExportMask,
-          subjectGraph,
-        });
-        const notExported = graphHoldsRowsNotExported({
-          agentMemoryFile,
-          engineDb: engine.getEngineDb(),
-          subjectGraph,
-          subjectsExported: subjectsWhole,
-        });
-        memoryTexts = { block: { 'agent-memory.db': read['agent-memory.db'], 'engine.db': read['engine.db'] }, mayBeIncomplete: read.mayBeIncomplete || notExported };
-      } catch {
-        memoryTexts = { block: {}, mayBeIncomplete: true };
-        process.stderr.write('⚠ /api/export: remembered texts could not be read — knowledge graph marked incomplete\n');
-      }
-      const kg = engine.getKnowledgeLayer();
-      if (kg) {
-        const fallbacksBefore = kg.readFallbackCount;
-        try {
-          const { EXPORT_RELATIONSHIPS_NOTE, collectGraphForExport, maskGraphForExport } = await import('../core/graph-export.js');
-          const collected = await collectGraphForExport(kg);
-          const { truncated, relationCapHit } = collected;
-          const { entities, relationships } = await maskGraphForExport(collected, graphExportMask);
-          const stats = await kg.stats();
-          exportData['knowledge_graph'] = {
-            entities,
-            relationships,
-            relationships_note: EXPORT_RELATIONSHIPS_NOTE,
-            stats,
-            memories: memoryTexts.block,
-            enabled: graphEnabled,
-          };
-          // A subject-graph read that fell back to the legacy store answered from another
-          // store; what it returned may be partial.
-          // The same holds when the subject graph is on but its store never opened.
-          const fellBack = kg.readFallbackCount !== fallbacksBefore || kg.subjectGraphUnavailable;
-          exportData['knowledge_graph_may_be_incomplete'] = truncated || relationCapHit || fellBack || memoryTexts.mayBeIncomplete;
-        } catch {
-          exportData['knowledge_graph'] = { entities: [], relationships: [], memories: memoryTexts.block, enabled: graphEnabled };
-          exportData['knowledge_graph_may_be_incomplete'] = true;
-          process.stderr.write('⚠ /api/export: knowledge graph read failed — exported empty and marked incomplete\n');
+        if (withhold.active && withhold.sourceThreads !== 'all') {
+          try {
+            erasedCopy = await eraseKnowledgeForExport(engine, withhold);
+          } catch {
+            process.stderr.write('⚠ /api/export: the knowledge as the erasure leaves it could not be read — every write of its chats withheld\n');
+          }
         }
-      } else {
-        // No layer: the graph is switched off, or it is on and its layer did not start (its
-        // database or the embedding model failed at boot). Switching it off deletes nothing, and
-        // the export is the answer to an access request, so what the graph still holds is read
-        // here from its stores, the way the layer reads them, without opening a layer.
-        if (graphEnabled) process.stderr.write('⚠ /api/export: knowledge graph layer unavailable — read from its stores\n');
-        try {
-          const { EXPORT_RELATIONSHIPS_NOTE, maskGraphForExport, readHeldGraph } = await import('../core/graph-export.js');
-          const held = await readHeldGraph({
-            agentMemoryFile: join(getLynoxDir(), 'agent-memory.db'),
-            engineDb: engine.getEngineDb(),
-            subjectGraph: engine.getUserConfig().subject_graph_enabled === true,
-          });
-          const masked = await maskGraphForExport(held, graphExportMask);
-          exportData['knowledge_graph'] = {
-            entities: masked.entities,
-            relationships: masked.relationships,
-            relationships_note: EXPORT_RELATIONSHIPS_NOTE,
-            stats: held.stats,
-            memories: memoryTexts.block,
-            enabled: graphEnabled,
-          };
-          exportData['knowledge_graph_may_be_incomplete'] = held.mayBeIncomplete || memoryTexts.mayBeIncomplete;
-        } catch {
-          exportData['knowledge_graph'] = { entities: [], relationships: [], memories: memoryTexts.block, enabled: graphEnabled };
-          exportData['knowledge_graph_may_be_incomplete'] = true;
-          process.stderr.write('⚠ /api/export: held knowledge graph read failed — exported empty and marked incomplete\n');
+        const heldBroadly = withhold.active && erasedCopy === null;
+        const knowledgeDb = erasedCopy?.engineDb ?? engine.getEngineDb();
+        let heldSubjectIds: Set<string> | 'all' = new Set();
+        if (heldBroadly) {
+          try {
+            const heldDb = engine.getEngineDb();
+            heldSubjectIds = heldDb === null ? 'all' : subjectsOfThreads(heldDb.getDb(), withhold.sourceThreads);
+          } catch {
+            heldSubjectIds = 'all';
+          }
         }
-      }
-
-      // Durable knowledge store (entries + the always-loaded memory blocks).
-      //
-      // A whole category of personal data was absent from a dump the button calls "all your
-      // data" and the Privacy Policy names explicitly. It was survivable while the substrate
-      // was dormant; pro migration 0048 makes it the default for every newly provisioned
-      // tenant, so from this release the omission is the common case rather than the edge one.
-      //
-      // Pending entries are included: a queued fact is stored personal data whether or not it
-      // was ever approved, and Art. 15 asks what is held, not what is active.
-      const EMPTY_KNOWLEDGE = { entries: [], pending_entries: [], rejected_or_superseded_entries: [], sources: [], blocks: {}, may_be_incomplete: false };
-      // One store's block. It throws where a read does: `listActive` decrypts every row, so one
-      // unreadable row would otherwise throw out of a handler with no wrapper and take the ENTIRE
-      // export with it — threads, CRM, everything. Each caller catches, as its `knowledge_graph`
-      // neighbour does: a missing section is a gap; a 500 is no answer at all.
-      const durableBlock = (store: KnowledgeStore): Record<string, unknown> => {
-        const ENTRY_CAP = 500;
-        const active = store.listActive(ENTRY_CAP, durableExportMask);
-        // Masked, matching the active half. The raw-text queue is for a human deciding about
-        // an entry; this is a file that gets stored and forwarded.
-        const pending = store.listPendingMasked(ENTRY_CAP, durableExportMask);
-        // Rejected and superseded entries are still stored, so they are part of what is held: each
-        // with its `status` and `supersededBy` as stored (null where no successor was recorded),
-        // masked like the rest.
-        const retired = store.listRejectedOrSupersededMasked(ENTRY_CAP, durableExportMask);
-        // The wording each conversation used for an entry, masked like the rest: a source can
-        // hold words the entry itself does not carry.
-        const sources = store.listSourcesMasked(ENTRY_CAP, durableExportMask);
-        // Masked as well: a block is edited without a write-side shape scan, so it can hold a
-        // pasted key the entries' own check would have refused.
-        const blocks: Record<string, string | null> = {};
-        for (const id of ALL_MEMORY_BLOCK_IDS) blocks[id] = store.getBlockMasked(id, durableExportMask);
-        return {
-          entries: active,
-          pending_entries: pending,
-          rejected_or_superseded_entries: retired,
-          sources,
-          blocks,
-          // In the payload, not only on stderr: an incomplete Art. 15 answer that says so is
-          // a different thing from one that looks complete. Named `may_be_incomplete` rather
-          // than `truncated` because that is the honest strength of the claim — the store
-          // caps at 500 internally, so hitting exactly 500 is indistinguishable from having
-          // exactly 500, and over-reporting is the right way to be wrong here.
-          may_be_incomplete: active.length >= ENTRY_CAP || pending.length >= ENTRY_CAP || retired.length >= ENTRY_CAP
-            || sources.length >= ENTRY_CAP,
+        // The legacy entities the erasure deletes with the chats' memories; all of them when that
+        // cannot be read.
+        let heldEntityIds: Set<string> | 'all' = new Set();
+        if (heldBroadly) {
+          const legacyFile = join(getLynoxDir(), 'agent-memory.db');
+          if (existsSync(legacyFile)) {
+            let legacy: import('better-sqlite3').Database | null = null;
+            try {
+              const Database = (await import('better-sqlite3')).default;
+              legacy = new Database(legacyFile, { readonly: true, fileMustExist: true });
+              heldEntityIds = orphanedLegacyEntities(legacy, withhold.sourceThreads);
+            } catch {
+              heldEntityIds = 'all';
+            } finally {
+              legacy?.close();
+            }
+          }
+        }
+        const heldWrites = {
+          thread: (id: unknown): boolean => heldBroadly && typeof id === 'string' && id !== '' && withhold.sourceThread(id) !== null,
+          subject: (id: unknown): boolean => heldBroadly && (heldSubjectIds === 'all' || (typeof id === 'string' && heldSubjectIds.has(id))),
+          entity: (id: unknown): boolean => heldBroadly && (heldEntityIds === 'all' || (typeof id === 'string' && heldEntityIds.has(id))),
         };
-      };
-      const knowledgeStore = engine.getKnowledgeStore();
-      if (knowledgeStore) {
-        try {
-          exportData['durable_knowledge'] = durableBlock(knowledgeStore);
-        } catch {
-          exportData['durable_knowledge'] = { ...EMPTY_KNOWLEDGE, may_be_incomplete: true };
+        if (erasedCopy !== null) {
+          withheldCounts.knowledge += erasedCopy.knowledge;
+          withheldCounts.subjects += erasedCopy.subjects;
         }
-      } else {
-        // No store. With the setting off none is opened; with it on, the open at boot failed,
-        // or the setting was switched on after boot. Either way nothing is deleted, and the
-        // tables are in engine.db whatever the setting, so entries written while a store was
-        // open are still held; the export is the answer to an access request and carries them.
-        // Read through a store built only to read, so the export writes nothing.
-        const engineDb = engine.getEngineDb();
-        if (engineDb) {
+        try {
+          const { EXPORT_SUBJECTS_NOTE, readSubjectsForExport } = await import('../core/graph-export.js');
+          // Set first, so the block has the same keys whether or not its read succeeds (the catch
+          // sets a note of its own when the import itself failed).
+          exportData['subjects_note'] = EXPORT_SUBJECTS_NOTE;
+          const read = await readSubjectsForExport({ engineDb: knowledgeDb, mask: graphExportMask });
+          const shown = read.subjects.filter((sub) => !heldWrites.subject(sub.id));
+          withheldCounts.subjects += read.subjects.length - shown.length;
+          exportData['subjects'] = shown;
+          exportData['subjects_may_be_incomplete'] = read.mayBeIncomplete || withheldCounts.subjects > 0;
+          subjectsWhole = !read.mayBeIncomplete;
+        } catch {
+          exportData['subjects'] = [];
+          exportData['subjects_note'] ??= 'The stored subjects could not be read.';
+          exportData['subjects_may_be_incomplete'] = true;
+          process.stderr.write('⚠ /api/export: subjects could not be read — exported empty and marked incomplete\n');
+        }
+        let memoryTexts: { block: Record<string, unknown>; mayBeIncomplete: boolean };
+        let heldMemoryIds = new Set<string>();
+        try {
+          const { graphHoldsRowsNotExported, readMemoryTextsForExport } = await import('../core/graph-export.js');
+          const agentMemoryFile = erasedCopy?.agentMemoryFile ?? join(getLynoxDir(), 'agent-memory.db');
+          // What this block and the count read must agree with what the graph block lists.
+          const read = readMemoryTextsForExport({
+            agentMemoryFile,
+            engineDb: knowledgeDb,
+            mask: graphExportMask,
+            subjectGraph,
+          });
+          const notExported = graphHoldsRowsNotExported({
+            agentMemoryFile,
+            engineDb: knowledgeDb,
+            subjectGraph,
+            subjectsExported: subjectsWhole,
+          });
+          const held = withholdMemoryTexts({ 'agent-memory.db': read['agent-memory.db'], 'engine.db': read['engine.db'] }, heldWrites);
+          heldMemoryIds = held.memoryIds;
+          withheldCounts.knowledge += held.memories;
+          memoryTexts = { block: held.block, mayBeIncomplete: read.mayBeIncomplete || notExported || held.memories > 0 || (erasedCopy?.knowledge ?? 0) > 0 };
+        } catch {
+          memoryTexts = { block: {}, mayBeIncomplete: true };
+          process.stderr.write('⚠ /api/export: remembered texts could not be read — knowledge graph marked incomplete\n');
+        }
+        // The graph's subjects and relations a withheld chat's writes made (`heldWrites`), left out.
+        const withholdGraph = <E extends { id: string }, R extends { fromEntityId: string; toEntityId: string; sourceMemoryId: string }>(g: { entities: E[]; relationships: R[] }): { entities: E[]; relationships: R[]; held: boolean } => {
+          if (!heldBroadly) return { ...g, held: false };
+          // A legacy entity id is never a subject id: both checks, whichever store the block reads.
+          const entities = g.entities.filter((e) => !heldWrites.subject(e.id) && !heldWrites.entity(e.id));
+          const relationships = g.relationships.filter((r) => !heldWrites.subject(r.fromEntityId) && !heldWrites.subject(r.toEntityId)
+            && !heldWrites.entity(r.fromEntityId) && !heldWrites.entity(r.toEntityId) && !heldMemoryIds.has(r.sourceMemoryId));
+          return { entities, relationships, held: entities.length !== g.entities.length || relationships.length !== g.relationships.length };
+        };
+        // Read from the copies while they stand for what the erasure keeps, not through the layer.
+        const kg = erasedCopy === null ? engine.getKnowledgeLayer() : null;
+        if (kg) {
+          const fallbacksBefore = kg.readFallbackCount;
+          try {
+            const { EXPORT_RELATIONSHIPS_NOTE, collectGraphForExport, maskGraphForExport } = await import('../core/graph-export.js');
+            const collected = await collectGraphForExport(kg);
+            const { truncated, relationCapHit } = collected;
+            const { entities, relationships, held: graphHeld } = withholdGraph(await maskGraphForExport(collected, graphExportMask));
+            if (heldBroadly && heldSubjectIds === 'all' && graphHeld) graphLeftOutWhole = true;
+            const stats = await kg.stats();
+            exportData['knowledge_graph'] = {
+              entities,
+              relationships,
+              relationships_note: EXPORT_RELATIONSHIPS_NOTE,
+              stats,
+              memories: memoryTexts.block,
+              enabled: graphEnabled,
+            };
+            // A subject-graph read that fell back to the legacy store answered from another
+            // store; what it returned may be partial.
+            // The same holds when the subject graph is on but its store never opened.
+            const fellBack = kg.readFallbackCount !== fallbacksBefore || kg.subjectGraphUnavailable;
+            exportData['knowledge_graph_may_be_incomplete'] = truncated || relationCapHit || fellBack || memoryTexts.mayBeIncomplete || graphHeld;
+          } catch {
+            exportData['knowledge_graph'] = { entities: [], relationships: [], memories: memoryTexts.block, enabled: graphEnabled };
+            exportData['knowledge_graph_may_be_incomplete'] = true;
+            process.stderr.write('⚠ /api/export: knowledge graph read failed — exported empty and marked incomplete\n');
+          }
+        } else {
+          // No layer: the graph is switched off, or it is on and its layer did not start (its
+          // database or the embedding model failed at boot). Switching it off deletes nothing, and
+          // the export is the answer to an access request, so what the graph still holds is read
+          // here from its stores, the way the layer reads them, without opening a layer.
+          if (graphEnabled && erasedCopy === null) process.stderr.write('⚠ /api/export: knowledge graph layer unavailable — read from its stores\n');
+          try {
+            const { EXPORT_RELATIONSHIPS_NOTE, maskGraphForExport, readHeldGraph } = await import('../core/graph-export.js');
+            const held = await readHeldGraph({
+              agentMemoryFile: erasedCopy?.agentMemoryFile ?? join(getLynoxDir(), 'agent-memory.db'),
+              engineDb: knowledgeDb,
+              subjectGraph: erasedCopy !== null ? subjectGraph : engine.getUserConfig().subject_graph_enabled === true,
+            });
+            const masked = withholdGraph(await maskGraphForExport(held, graphExportMask));
+            if (heldBroadly && heldSubjectIds === 'all' && masked.held) graphLeftOutWhole = true;
+            exportData['knowledge_graph'] = {
+              entities: masked.entities,
+              relationships: masked.relationships,
+              relationships_note: EXPORT_RELATIONSHIPS_NOTE,
+              stats: held.stats,
+              memories: memoryTexts.block,
+              enabled: graphEnabled,
+            };
+            exportData['knowledge_graph_may_be_incomplete'] = held.mayBeIncomplete || memoryTexts.mayBeIncomplete || masked.held || (erasedCopy?.knowledge ?? 0) > 0;
+          } catch {
+            exportData['knowledge_graph'] = { entities: [], relationships: [], memories: memoryTexts.block, enabled: graphEnabled };
+            exportData['knowledge_graph_may_be_incomplete'] = true;
+            process.stderr.write('⚠ /api/export: held knowledge graph read failed — exported empty and marked incomplete\n');
+          }
+        }
+
+        // Durable knowledge store (entries + the always-loaded memory blocks).
+        //
+        // A whole category of personal data was absent from a dump the button calls "all your
+        // data" and the Privacy Policy names explicitly. It was survivable while the substrate
+        // was dormant; pro migration 0048 makes it the default for every newly provisioned
+        // tenant, so from this release the omission is the common case rather than the edge one.
+        //
+        // Pending entries are included: a queued fact is stored personal data whether or not it
+        // was ever approved, and Art. 15 asks what is held, not what is active.
+        const EMPTY_KNOWLEDGE = { entries: [], pending_entries: [], rejected_or_superseded_entries: [], sources: [], blocks: {}, may_be_incomplete: false };
+        // One store's block. It throws where a read does: `listActive` decrypts every row, so one
+        // unreadable row would otherwise throw out of a handler with no wrapper and take the ENTIRE
+        // export with it — threads, CRM, everything. Each caller catches, as its `knowledge_graph`
+        // neighbour does: a missing section is a gap; a 500 is no answer at all.
+        const durableBlock = (store: KnowledgeStore): Record<string, unknown> => {
+          const ENTRY_CAP = 500;
+          const active = store.listActive(ENTRY_CAP, durableExportMask);
+          // Masked, matching the active half. The raw-text queue is for a human deciding about
+          // an entry; this is a file that gets stored and forwarded.
+          const pending = store.listPendingMasked(ENTRY_CAP, durableExportMask);
+          // Rejected and superseded entries are still stored, so they are part of what is held: each
+          // with its `status` and `supersededBy` as stored (null where no successor was recorded),
+          // masked like the rest.
+          const retired = store.listRejectedOrSupersededMasked(ENTRY_CAP, durableExportMask);
+          // The wording each conversation used for an entry, masked like the rest: a source can
+          // hold words the entry itself does not carry.
+          const sources = store.listSourcesMasked(ENTRY_CAP, durableExportMask);
+          // Masked as well: a block is edited without a write-side shape scan, so it can hold a
+          // pasted key the entries' own check would have refused.
+          const blocks: Record<string, string | null> = {};
+          for (const id of ALL_MEMORY_BLOCK_IDS) blocks[id] = store.getBlockMasked(id, durableExportMask);
+          return {
+            entries: active,
+            pending_entries: pending,
+            rejected_or_superseded_entries: retired,
+            sources,
+            blocks,
+            // In the payload, not only on stderr: an incomplete Art. 15 answer that says so is
+            // a different thing from one that looks complete. Named `may_be_incomplete` rather
+            // than `truncated` because that is the honest strength of the claim — the store
+            // caps at 500 internally, so hitting exactly 500 is indistinguishable from having
+            // exactly 500, and over-reporting is the right way to be wrong here.
+            may_be_incomplete: active.length >= ENTRY_CAP || pending.length >= ENTRY_CAP || retired.length >= ENTRY_CAP
+              || sources.length >= ENTRY_CAP,
+          };
+        };
+        const knowledgeStore = engine.getKnowledgeStore();
+        if (erasedCopy !== null) {
+          // The copy as the erasure leaves it, read through a store built only to read.
           try {
             const { SubjectStore } = await import('../core/subject-store.js');
             const { KnowledgeStore: ReadStore } = await import('../core/knowledge-store.js');
-            const subjects = engine.getSubjectStore() ?? new SubjectStore(engineDb);
-            exportData['durable_knowledge'] = durableBlock(new ReadStore(engineDb, subjects, engine.getSecretStore() ?? null, { readOnly: true }));
+            const block = durableBlock(new ReadStore(erasedCopy.engineDb, new SubjectStore(erasedCopy.engineDb), engine.getSecretStore() ?? null, { readOnly: true }));
+            exportData['durable_knowledge'] = { ...block, may_be_incomplete: block['may_be_incomplete'] === true || erasedCopy.knowledge > 0 };
           } catch {
             exportData['durable_knowledge'] = { ...EMPTY_KNOWLEDGE, may_be_incomplete: true };
             process.stderr.write('⚠ /api/export: durable knowledge read failed — exported empty and marked incomplete\n');
           }
+        } else if (knowledgeStore) {
+          try {
+            exportData['durable_knowledge'] = durableBlock(knowledgeStore);
+          } catch {
+            exportData['durable_knowledge'] = { ...EMPTY_KNOWLEDGE, may_be_incomplete: true };
+          }
         } else {
-          // No engine.db: the tables that would hold entries were not read.
-          exportData['durable_knowledge'] = { ...EMPTY_KNOWLEDGE, may_be_incomplete: true };
-          process.stderr.write('⚠ /api/export: engine database unavailable — durable knowledge exported empty and marked incomplete\n');
+          // No store. With the setting off none is opened; with it on, the open at boot failed,
+          // or the setting was switched on after boot. Either way nothing is deleted, and the
+          // tables are in engine.db whatever the setting, so entries written while a store was
+          // open are still held; the export is the answer to an access request and carries them.
+          // Read through a store built only to read, so the export writes nothing.
+          const engineDb = engine.getEngineDb();
+          if (engineDb) {
+            try {
+              const { SubjectStore } = await import('../core/subject-store.js');
+              const { KnowledgeStore: ReadStore } = await import('../core/knowledge-store.js');
+              const subjects = engine.getSubjectStore() ?? new SubjectStore(engineDb);
+              exportData['durable_knowledge'] = durableBlock(new ReadStore(engineDb, subjects, engine.getSecretStore() ?? null, { readOnly: true }));
+            } catch {
+              exportData['durable_knowledge'] = { ...EMPTY_KNOWLEDGE, may_be_incomplete: true };
+              process.stderr.write('⚠ /api/export: durable knowledge read failed — exported empty and marked incomplete\n');
+            }
+          } else {
+            // No engine.db: the tables that would hold entries were not read.
+            exportData['durable_knowledge'] = { ...EMPTY_KNOWLEDGE, may_be_incomplete: true };
+            process.stderr.write('⚠ /api/export: engine database unavailable — durable knowledge exported empty and marked incomplete\n');
+          }
         }
+        // `enabled` is the setting: whether durable memory is switched on in the config. With it
+        // off, the block still carries what is held, and `enabled: false` says the entries are
+        // stored but not in use. It can differ from the store the engine built at boot after the
+        // config is reloaded; the block's content does not depend on it.
+        // Without the copies: what a withheld chat said goes with it, an entry it wrote and its
+        // wording of an entry (a source), an entry another chat also said included.
+        if (heldBroadly) {
+          const block = exportData['durable_knowledge'] as Record<string, unknown>;
+          const keep = (list: unknown, field: 'sourceThreadId' | 'threadId'): unknown[] =>
+            (Array.isArray(list) ? list as Array<Record<string, unknown>> : []).filter((e) => !heldWrites.thread(e[field]));
+          const before = ['entries', 'pending_entries', 'rejected_or_superseded_entries'].reduce((n, k) => n + (Array.isArray(block[k]) ? (block[k] as unknown[]).length : 0), 0);
+          const entries = keep(block['entries'], 'sourceThreadId');
+          const pending = keep(block['pending_entries'], 'sourceThreadId');
+          const retired = keep(block['rejected_or_superseded_entries'], 'sourceThreadId');
+          const sources = keep(block['sources'], 'threadId');
+          const dropped = before - entries.length - pending.length - retired.length;
+          withheldCounts.knowledge += dropped;
+          const sourcesDropped = (Array.isArray(block['sources']) ? (block['sources'] as unknown[]).length : 0) - sources.length;
+          exportData['durable_knowledge'] = {
+            ...block,
+            entries,
+            pending_entries: pending,
+            rejected_or_superseded_entries: retired,
+            sources,
+            may_be_incomplete: block['may_be_incomplete'] === true || dropped > 0 || sourcesDropped > 0,
+          };
+        }
+      } finally {
+        erasedCopy?.close();
       }
-      // `enabled` is the setting: whether durable memory is switched on in the config. With it
-      // off, the block still carries what is held, and `enabled: false` says the entries are
-      // stored but not in use. It can differ from the store the engine built at boot after the
-      // config is reloaded; the block's content does not depend on it.
       exportData['durable_knowledge'] = {
         ...(exportData['durable_knowledge'] as Record<string, unknown>),
         enabled: engine.getUserConfig().durable_memory_enabled === true,
@@ -18895,6 +19155,9 @@ export class LynoxHTTPApi {
         const incomplete: string[] = [];
         for (const col of collections) {
           try {
+            // A table stamped with a store connection whose erasure has not finished is left out,
+            // named nowhere, only counted: its name can come from what its chat read.
+            if (withhold.stamp(ds.readStampOf(col.name)) !== null) { withheldCounts.tables++; continue; }
             if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
@@ -18917,13 +19180,20 @@ export class LynoxHTTPApi {
           process.stderr.write(`⚠ /api/export: datastore collection(s) ${what} truncated or unreadable — dump may be incomplete\n`);
         }
         exportData['datastore'] = datastoreExport;
-        exportData['datastore_may_be_incomplete'] = incomplete.length > 0;
+        exportData['datastore_may_be_incomplete'] = incomplete.length > 0 || withheldCounts.tables > 0;
       } else {
         // Same reason as the CRM above: the DataStore is opened at boot, and a null one
         // failed to open. An empty block here is unread, not empty.
         exportData['datastore'] = {};
         exportData['datastore_may_be_incomplete'] = true;
         process.stderr.write('⚠ /api/export: DataStore unavailable — datastore exported empty and marked incomplete\n');
+      }
+
+      // What was withheld while a store connection's erasure has not finished, counted, never
+      // named. Present only while a mark is open or the marks could not be read.
+      if (withhold.active) {
+        const note = storeErasureExportNote(withhold.open);
+        exportData['withheld_during_store_erasure'] = { ...withheldCounts, note: graphLeftOutWhole ? `${note} ${STORE_ERASURE_GRAPH_UNREADABLE_NOTE}` : note };
       }
 
       // Secret names, never values: a downloaded file holding credentials would be the leak
@@ -19012,6 +19282,16 @@ export class LynoxHTTPApi {
         if (setAside.size > 0) {
           process.stderr.write('⚠ /api/export: a database was set aside as corrupt — blocks read from it marked incomplete\n');
         }
+      }
+
+      // An erasure marked while this export was read may have its data in it: nothing goes out
+      // then, as the archive refuses (`export-archive.ts`).
+      // That includes one that finished: its data was read before it was removed.
+      const erasureIdsAfter = storeErasureIdsOf(engine);
+      const marksAfter = openStoreErasuresOf(engine);
+      if (storeErasureMarkedSince({ open: withhold.open, ids: erasureIdsBefore }, { open: marksAfter, ids: erasureIdsAfter })) {
+        errorResponse(res, 409, STORE_ERASURE_MARKED_DURING_EXPORT, STORE_ERASURE_OPEN_CODE);
+        return;
       }
 
       // For the control plane, the act is the handover: its `done` row is written before the
@@ -20070,6 +20350,14 @@ export class LynoxHTTPApi {
       // it is a whole number: anything else (a `true`, a string) stops the export, never confirms.
       const apisNotCarriedAck: unknown = b?.['apis_not_carried_ack'];
       const actor = this._principalOf(req);
+
+      // While a store connection's erasure has not finished, nothing is migrated: the export
+      // carries the databases, secrets and folders whole, the connection's data with them.
+      const erasures = openStoreErasuresOf(engine);
+      if (erasures.unknown || erasures.connections.size > 0) {
+        errorResponse(res, 409, erasures.unknown ? storeErasureUnreadableRefusal() : STORE_ERASURE_MIGRATION_REFUSAL, erasures.unknown ? STORE_ERASURE_UNREADABLE_CODE : STORE_ERASURE_OPEN_CODE);
+        return;
+      }
 
       // Validate targetUrl is a public HTTPS endpoint before opening the stream.
       // The transfer fetches below additionally go through fetchPinned, which
