@@ -58,6 +58,16 @@ export function planKeywordLookup(params: KeywordCardParams, forms: readonly str
   return { ok: true, endpoint: params.endpoint, posts: Object.freeze(posts), maxUsd };
 }
 
+/**
+ * The currency of `cpc`, given with every result that carries the numbers, so the model does not
+ * take it from the location: the provider states cost per click in US dollars for every location.
+ */
+export const KEYWORD_CPC_CURRENCY = 'USD';
+
+/** The sentence every result with the numbers carries about their money fields. */
+export const KEYWORD_MONEY_NOTE =
+  'cpc is in US dollars (cpcCurrency), whatever the location: give it in USD and do not convert it. The provider names no currency for lowTopOfPageBid and highTopOfPageBid: give them without a currency, and say once that the provider names none.';
+
 /** The numbers known for one decided form. `null` where the response held no usable number. */
 export interface KeywordNumbers {
   /** The form as the card holds it. */
@@ -70,7 +80,7 @@ export interface KeywordNumbers {
   readonly competitionIndex: number | null;
   /** Competition, 0–1 (DataForSEO Labs endpoints). */
   readonly competition: number | null;
-  /** Top-of-page bid range, in USD. */
+  /** Top-of-page bid range. The provider names no currency for these two. */
   readonly lowTopOfPageBid: number | null;
   readonly highTopOfPageBid: number | null;
   /** The shop's own best organic position among the first results, or `null` when it is not there. */

@@ -19,7 +19,7 @@ import { wrapUntrustedData } from '../../core/data-boundary.js';
 import { CATALOG_TERMS_MAX } from '../../core/shop-catalog-terms.js';
 import { fanoutRoundCents, fanoutSpentCents, type KeywordCard, type KeywordCardParams, type KeywordCardStore, type KeywordFanout } from '../../core/keyword-cards.js';
 import { expandFoundIn, KEYWORD_EXPAND_ROUND_READ_MAX, pickExpandRound } from '../../core/keyword-expand.js';
-import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
+import { KEYWORD_CPC_CURRENCY, KEYWORD_MONEY_NOTE, parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import { containedStoreToolsOpen } from '../../core/containment.js';
 import { fetchPinned } from '../../core/network-guard.js';
@@ -212,12 +212,13 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
         languageCode: params.languageCode,
         rounds,
         maxCostUsd: Math.round(rounds.reduce((s, r) => s + r.maxCostUsd, 0) * 10_000) / 10_000,
+        cpcCurrency: KEYWORD_CPC_CURRENCY,
         terms: decided.filter((f) => rows.has(f)).map((f) => rows.get(f)!),
         // Approved terms no round sent: the rounds ended, or did not reach them, before they went out.
         notSent: decided.filter((f) => !sent.has(f)),
         unanswered,
         stoppedBy,
-        note: `The list is now used. ${STOP_NOTE[stoppedBy]} Numbers are given for the approved terms that were sent, null where the search had none. notSent lists the approved terms no round sent. Further terms the rounds found may have been sent in a later round. They are on the card for the owner to look at and are not given here.`,
+        note: `The list is now used. ${STOP_NOTE[stoppedBy]} Numbers are given for the approved terms that were sent, null where the search had none. ${KEYWORD_MONEY_NOTE} notSent lists the approved terms no round sent. Further terms the rounds found may have been sent in a later round. They are on the card for the owner to look at and are not given here.`,
       };
       return wrapUntrustedData(JSON.stringify(result), KEYWORD_EXPAND_TOOL);
     },
