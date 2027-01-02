@@ -1229,9 +1229,10 @@ function enclosedTextsOf(value: string, depth: number, base: number, runsShortco
  *  own, which no place of the value shares, and a full address there lends no domain. So inert
  *  can only hold and lend less: a value's own places are never inert, and a value that moves a
  *  held text out of a comment or an escaped pair, or keeps one there while changing other text,
- *  has it checked. Where the check cannot tell how WordPress reads a held text, it refuses: a
- *  before-image is read by no shorter start of a name, and the text there before a closing tag
- *  after `[x /]`, a stray one, or one deeper than the pairs are read, is inert. */
+ *  has it checked. Where the check cannot tell how WordPress reads a held text, the before-image
+ *  holds nothing there, so the value's text is checked as new: a before-image is read by no
+ *  shorter start of a name, and the text there before a closing tag after `[x /]`, a stray one,
+ *  or one deeper than the pairs are read, is inert. */
 type LinkCandidate = { value: string; place: string; inert: boolean };
 
 /** A shortcode's name as the place of its attributes names it: as written, a long one as the hash
