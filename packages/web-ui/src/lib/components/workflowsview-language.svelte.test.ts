@@ -28,7 +28,9 @@ import { setLocale, getLocale } from '../i18n.svelte.js';
 const NB = '\u00a0';
 const ONE = { id: 'r-one', manifest_name: 'Report', status: 'completed', total_duration_ms: 1000, total_cost_usd: 0.0035, step_count: 1, error: null, started_at: '2027-01-01 10:00:00' };
 const MANY = { ...ONE, id: 'r-many', manifest_name: 'Sync', status: 'failed', total_duration_ms: 61_000, total_cost_usd: 1.5, step_count: 12 };
-const STEP = { step_id: 'read', status: 'completed', duration_ms: 500, cost_usd: 0.01, tokens_in: 12_345, tokens_out: 6_789, result: null, error: null };
+const STEP = { step_id: 'read', status: 'completed', duration_ms: 7_625, cost_usd: 0.01, tokens_in: 12_345, tokens_out: 6_789, result: null, error: null };
+// A step its condition skipped.
+const SKIPPED = { ...STEP, step_id: 'notify', status: 'skipped', duration_ms: 0, cost_usd: 0, tokens_in: 0, tokens_out: 0 };
 
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
@@ -41,7 +43,7 @@ beforeEach(() => {
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const m = /\/workflows\/([^/?]+)(\/steps)?$/.exec(String(url));
 		const body = !m ? { runs: [ONE, MANY] }
-			: m[2] ? { steps: [STEP] }
+			: m[2] ? { steps: [STEP, SKIPPED] }
 			: { ...MANY, manifest_json: '{}', total_tokens_in: 57_701, total_tokens_out: 1_234, parent_run_id: null, completed_at: null };
 		return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
@@ -67,6 +69,12 @@ async function render(lang: 'de' | 'en'): Promise<void> {
 }
 const runRow = (id: string): HTMLElement => target.querySelector<HTMLElement>(`[data-run-id="${id}"]`)!;
 const text = (sel: string, root: ParentNode = target): string | undefined => root.querySelector(sel)?.textContent?.trim();
+async function openStep(id: string): Promise<HTMLElement> {
+	const button = [...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.querySelector('.truncate')?.textContent?.trim() === id)!;
+	button.click();
+	await settle();
+	return button.parentElement!;
+}
 const labelsOf = (sel: string): string[] => [...target.querySelectorAll(sel)].map((e) => e.previousElementSibling?.textContent?.trim() ?? '');
 
 describe('a workflow run in German', () => {
@@ -93,6 +101,14 @@ describe('a workflow run in German', () => {
 		expect(text('[data-run-tokens-out]')).toBe('1.234');
 		expect(labelsOf('[data-run-tokens-in], [data-run-tokens-out]')).toEqual(['Input-Tokens', 'Output-Tokens']);
 	});
+
+	it('says a step\'s status, a skipped one included, and its share of the run in German', async () => {
+		await render('de');
+		const read = await openStep('read');
+		expect(text('[data-step-status]', read)).toBe('Abgeschlossen');
+		expect(text('[data-step-duration]', read)).toBe(`7,6 s (13${NB}%)`);
+		expect(text('[data-step-status]', await openStep('notify'))).toBe('Übersprungen');
+	});
 });
 
 describe('a workflow run in English', () => {
@@ -117,5 +133,13 @@ describe('a workflow run in English', () => {
 		expect(text('[data-run-tokens-in]')).toBe('57,701');
 		expect(text('[data-run-tokens-out]')).toBe('1,234');
 		expect(labelsOf('[data-run-tokens-in], [data-run-tokens-out]')).toEqual(['Input tokens', 'Output tokens']);
+	});
+
+	it('says a step\'s status, a skipped one included, and its share of the run in English', async () => {
+		await render('en');
+		const read = await openStep('read');
+		expect(text('[data-step-status]', read)).toBe('Completed');
+		expect(text('[data-step-duration]', read)).toBe('7.6 s (13%)');
+		expect(text('[data-step-status]', await openStep('notify'))).toBe('Skipped');
 	});
 });

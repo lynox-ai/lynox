@@ -1762,6 +1762,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow.status.interrupted': { de: 'Unterbrochen', en: 'Interrupted' },
 	'workflow.status.planned': { de: 'Geplant', en: 'Planned' },
 	'workflow.status.pending': { de: 'Wartet', en: 'Pending' },
+	'workflow.status.skipped': { de: 'Übersprungen', en: 'Skipped' },
 	'workflow.steps_n_one': { de: '1 Schritt', en: '1 step' },
 	'workflow.duration': { de: 'Dauer', en: 'Duration' },
 	'workflow.cost': { de: 'Kosten', en: 'Cost' },

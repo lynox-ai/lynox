@@ -33,6 +33,10 @@
 	function formatDuration(ms: number | null | undefined): string {
 		return formatDurationIn(ms, pageLang());
 	}
+	/** A whole percent in the page's form (DE `12 %`, EN `12%`). */
+	function sharePercent(pct: number): string {
+		return new Intl.NumberFormat(pageLang() === 'de' ? 'de-DE' : 'en-US', { style: 'percent', maximumFractionDigits: 0 }).format(pct / 100);
+	}
 
 	interface PipelineRun {
 		id: string;
@@ -149,6 +153,7 @@
 		interrupted: 'workflow.status.interrupted',
 		planned: 'workflow.status.planned',
 		pending: 'workflow.status.pending',
+		skipped: 'workflow.status.skipped',
 		limit_stopped: 'tasks.run_limit_stopped',
 	};
 	const LIMIT_STOPPED = 'limit_stopped';
@@ -381,7 +386,7 @@
 															<div>
 																<div class="flex items-center justify-between mb-1">
 																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.duration')}</p>
-																	<span class="text-[10px] font-mono text-text-muted">{formatDuration(step.duration_ms)} ({durationPct}%)</span>
+																	<span class="text-[10px] font-mono text-text-muted" data-step-duration>{formatDuration(step.duration_ms)} ({sharePercent(durationPct)})</span>
 																</div>
 																<div class="w-full h-1.5 rounded-full bg-border overflow-hidden">
 																	<div class="h-full rounded-full transition-all duration-300
