@@ -18,7 +18,7 @@
 import { DATAFORSEO_HOST } from '../../core/dataforseo-endpoints.js';
 import { wrapUntrustedData } from '../../core/data-boundary.js';
 import type { KeywordCardRefusal, KeywordCardStore } from '../../core/keyword-cards.js';
-import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
+import { KEYWORD_CPC_CURRENCY, KEYWORD_MONEY_NOTE, parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
 import { currentCallContainedBeyondOwn, currentCallSignal, noteHeldByContainment, TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
 import { containThreadFromStamp, containedCallRefusal, containedStoreToolsOpen, type ContainedConnection, type ContainedRefusal, type Stamp } from '../../core/containment.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
@@ -189,9 +189,10 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
         locationCode: used.card.params!.locationCode,
         languageCode: used.card.params!.languageCode,
         maxCostUsd: Math.round(plan.maxUsd * 10_000) / 10_000,
+        cpcCurrency: KEYWORD_CPC_CURRENCY,
         terms: rows,
         unanswered,
-        note: `The list is now used. Numbers are null where the search had none. Suggested or related terms of the provider are not given.${contained ? CONTAINED_NOTE : ''}`,
+        note: `The list is now used. Numbers are null where the search had none. ${KEYWORD_MONEY_NOTE} Suggested or related terms of the provider are not given.${contained ? CONTAINED_NOTE : ''}`,
       };
       return wrapUntrustedData(JSON.stringify(result), KEYWORD_LOOKUP_TOOL);
     },

@@ -141,6 +141,8 @@ describe('keyword_expand', () => {
     expect(out).toContain('<untrusted_data');
     expect(out).toContain('"term":"kerze","searchVolume":100');
     expect(out).toContain('"stoppedBy":"rounds"');
+    expect(out).toContain('"cpcCurrency":"USD"');
+    expect(out).toContain('cpc is in US dollars (cpcCurrency), whatever the location: give it in USD and do not convert it. The provider names no currency for lowTopOfPageBid and highTopOfPageBid: give them without a currency.');
     expect(out).toContain('Further terms the rounds found may have been sent in a later round. They are on the card for the owner to look at and are not given here.');
     for (const further of ['teelicht', 'duftkerze', 'stehlampe', 'canary', 'shop.example']) expect(out.toLowerCase()).not.toContain(further);
 
