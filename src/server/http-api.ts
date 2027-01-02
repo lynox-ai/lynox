@@ -1904,6 +1904,20 @@ function consentReply(row: PendingPromptRow, answer: string): { ok: true; refuse
   return { ok: true, refused: CONSENT_UNRECOGNISED };
 }
 
+/**
+ * What a second answer to a question already answered learns: the key the engine recorded, so a
+ * page that clicked something else (another tab or device answered first) shows what was decided,
+ * not its own click. Only one of the confirmation's keys, or the skip; the words of any other
+ * answer are not said back.
+ */
+function recordedConsentKey(row: PendingPromptRow): { recorded?: string } {
+  const kind = consentOfPayload(row.payload_json);
+  if (kind === undefined) return {};
+  const outcome = decideConsent(kind, row.answer ?? '');
+  if (outcome === 'dismissed') return { recorded: '__dismissed__' };
+  return outcome === 'text' || outcome === 'unrecognised' ? {} : { recorded: outcome };
+}
+
 /** What the yes to treat a plugin door like other writes answers when it could not be stored. */
 const PLUGIN_DOOR_UNSAVED = 'This could not be saved just now. The question stays open.';
 /** What taking back a plugin door treated like other writes answers when nothing could be removed. */
@@ -8190,7 +8204,8 @@ export class LynoxHTTPApi {
         if (existing.status === 'expired') { refuseClosedPrompt(res, existing); return; }
         // A retry learns what the recorded answer decided, so a lost first response does not turn
         // an unrecognised answer into a silent "no".
-        if (existing.status === 'answered') { jsonResponse(res, 200, { ...consentReply(existing, existing.answer ?? ''), idempotent: true }); return; }
+        // It also learns the key that was recorded, which may not be the one it sent (`recordedConsentKey`).
+        if (existing.status === 'answered') { jsonResponse(res, 200, { ...consentReply(existing, existing.answer ?? ''), ...recordedConsentKey(existing), idempotent: true }); return; }
         if (!this._answerRecorded(_req, res, by, promptId)) return;
         if (doorYes) {
           this._answerWithDoor(res, ps, existing, by);

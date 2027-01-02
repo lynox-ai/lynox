@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { consentAnswer, consentDoorRoute, consentTakesText } from '../contract/prompt.js';
+	import { consentAnswer, consentDoorRoute, consentTakesText, type ConsentKind } from '../contract/prompt.js';
 	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { uncheckedWordsIn } from '../stores/link-policy.js';
@@ -77,6 +77,7 @@
 		getContainedPrefill,
 		registerComposerDraft,
 		registerKeyRefusalReset,
+		registerRecordedAnswer,
 		planInNewChat,
 		getWayBackOrigin,
 		getWayBackPrefill,
@@ -937,7 +938,10 @@
 	});
 	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
 	 *  the bar says what was decided, not which button said it. */
-	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; ownLine?: PromptSegment[]; lang?: Locale; markdown?: boolean; answer: string; decided?: AnsweredState }[]>([]);
+	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; ownLine?: PromptSegment[]; lang?: Locale; markdown?: boolean; answer: string; decided?: AnsweredState; elsewhere?: boolean }[]>([]);
+	/** The question the last answer went to and its kind, to read a recorded key by (`registerRecordedAnswer`). */
+	let answeredConsent: ConsentKind | undefined;
+	let answeredPromptId: string | undefined;
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -1065,7 +1069,7 @@
 	// streaming spinner with no visible confirmation that their click was
 	// received. We hold the form open in an "in-flight" state for a few
 	// seconds so the click feels like it produced a result.
-	let approvalInflight = $state<{ question: string; segments?: PromptSegment[]; ownLine?: PromptSegment[]; state: RunningState } | null>(null);
+	let approvalInflight = $state<{ question: string; segments?: PromptSegment[]; ownLine?: PromptSegment[]; state: RunningState; elsewhere?: boolean } | null>(null);
 	/** What the bar says was allowed or refused: the line the answered question folds to, the
 	 *  engine's own line where it sent one, never the question with the marks of its markdown. */
 	const inflightLine = $derived(approvalInflight === null ? [] : answeredLine(approvalInflight.question, approvalInflight.segments, approvalInflight.ownLine));
@@ -1542,6 +1546,8 @@
 		// to reconsider via the "edit" button below.
 		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
 		const state = answeredState(pendingPermission.consent, answer);
+		answeredConsent = pendingPermission.consent;
+		answeredPromptId = pendingPermission.promptId;
 		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), ...(pendingPermission.line ? { ownLine: pendingPermission.line } : {}), lang: cardLang, markdown: !(isGuardConsent(pendingPermission.consent) || pendingPermission.consent === 'deep'), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
@@ -2186,6 +2192,18 @@
 	// The refusal is pinned into view: a question card that comes back shrinks the message area, and
 	// the sentence would otherwise sit below its fold, out of sight behind the card.
 	$effect(() => registerKeyRefusalReset(() => { answeredPrompts = []; approvalInflight = null; pinToBottomFor(1500); }));
+	// Another tab or device answered first: the line says what the engine recorded, not the click,
+	// with a word that it was answered elsewhere.
+	// Only for the question whose line is shown: a late reply to an earlier one changes nothing. A
+	// recorded key without a state (an adjust) has no words here: the line is taken down, not
+	// labelled with the key.
+	$effect(() => registerRecordedAnswer((promptId, recorded) => {
+		if (promptId !== answeredPromptId) return;
+		const state = answeredState(answeredConsent, recorded);
+		if (state === undefined) { answeredPrompts = []; approvalInflight = null; return; }
+		answeredPrompts = answeredPrompts.map((ap) => ({ ...ap, answer: recorded, elsewhere: true, decided: state }));
+		if (approvalInflight !== null) approvalInflight = state !== 'skipped' ? { ...approvalInflight, state, elsewhere: true } : null;
+	}));
 	$effect(() => registerComposerDraft((text) => {
 		if (inputText.trim() !== '') return false;
 		inputText = text;
@@ -3939,11 +3957,11 @@
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group" data-answered-row>
 						{#if ap.decided === 'allowed' || ap.decided === 'allowed-in-chat' || ap.decided === 'denied'}
-						<AnsweredLine question={ap.question} segments={ap.segments} ownLine={ap.ownLine} state={ap.decided} lang={ap.lang} markdown={ap.markdown} />
+						<AnsweredLine question={ap.question} segments={ap.segments} ownLine={ap.ownLine} state={ap.decided} lang={ap.lang} markdown={ap.markdown} elsewhere={ap.elsewhere} />
 						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>
 						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->
-						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided !== undefined ? t(ANSWERED_STATE_KEY[ap.decided]) : ap.answer}</span>
+						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided !== undefined ? t(ANSWERED_STATE_KEY[ap.decided]) : ap.answer}</span>{#if ap.elsewhere}<span class="text-text-subtle" data-answered-elsewhere>{t('chat.answered_elsewhere')}</span>{/if}
 						{/if}
 						<button
 							onclick={() => { void abortRun().then((stopped) => { if (stopped) { answeredPrompts = []; addToast(t('chat.retry_hint'), 'info'); } }); /* never rejects; a stop that does not arrive is reported instead */ }}
@@ -3980,7 +3998,8 @@
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
 						</svg>
-						<span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>
+						<!-- One text with its word: beside the spinner a second span would wrap as a column of its own. -->
+						<span><span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>{#if approvalInflight.elsewhere}<span class="text-text-subtle" data-answered-elsewhere>{t('chat.answered_elsewhere')}</span>{/if}</span>
 					</div>
 				</div>
 			</div>
