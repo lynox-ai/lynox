@@ -631,7 +631,18 @@ describe('setup probe — operator permission policy', () => {
     // every return is either one of these strings or the `null` of "nothing found"
     expect((fn.match(/\breturn\b/g) ?? []).length).toBe(warnings.length + (fn.match(/\breturn null\b/g) ?? []).length);
     // The tool asks only through its dialog table: render each of its questions as the tool does.
-    expect(src.match(/HTTP_DIALOG\[[^\]]+\]\.(\w+)\(/g)?.map(m => m.replace(/.*\]\./, '').replace('(', '')).sort()).toEqual(['exfil', 'outbound']);
+    const asked = [...src.matchAll(/HTTP_DIALOG\[[^\]]+\](?:\.(\w+)\(|\[\w+ \? '(\w+)' : '(\w+)'\]\()/g)].flatMap(m => m.slice(1).filter(Boolean));
+    expect(asked.sort()).toEqual(['exfil', 'outbound', 'outboundRead']);
+    // Count control: every question the table can render (it opens with ⚠) is one of those, and
+    // every use of the table in the tool is one of those call sites or the alias for its notes.
+    const questions = Object.entries(HTTP_DIALOG.en).filter(([, f]) => {
+      if (typeof f !== 'function') return false;
+      try { return flattenPrompt((f as (...a: unknown[]) => Parameters<typeof flattenPrompt>[0])(toolWordFrame('http_request', 'en'), 'GET', 'h', '/p', 'f', pv``)).startsWith('⚠ '); } catch { return false; }
+    }).map(([key]) => key);
+    expect(questions.sort()).toEqual(['exfil', 'outbound', 'outboundRead']);
+    const aliases = [...src.matchAll(/const (\w+) = HTTP_DIALOG\[/g)].map(m => m[1]!);
+    expect(src.match(/HTTP_DIALOG\[/g)?.length).toBe(2 + aliases.length);
+    for (const alias of aliases) expect(src.match(new RegExp(`\\b${alias}\\.(?:${questions.join('|')})\\(`)), alias).toBeNull();
     for (const language of ['en', 'de'] as const) {
       const said = HTTP_DIALOG[language];
       const word = toolWordFrame('http_request', language);
@@ -640,8 +651,12 @@ describe('setup probe — operator permission policy', () => {
         flattenPrompt(said.outbound(word, 'POST', '203.0.113.40', '/v1/orders?page=…', 'fields "sku"',
           pv`${said.noteOnce}${said.headers('Stripe-Account', onBoxBlock('Stripe-Account: acct_x'))}${onBoxBlock('{\n  "sku": "A-1"\n}')}`)),
       ];
+      // a read through a plugin's own door, on the fixture host itself: still denied, also when the
+      // text after its question carries the words of the outbound consent
+      rendered.push(flattenPrompt(said.outboundRead(word, 'GET', '203.0.113.40', '/wp-json/acme-seo/v1/meta', 'no body',
+        pv`${said.noteDoorReadWhy(pv`x`)}${said.noteDoorReadEnd}${onBoxBlock(`q=a — ${language === 'en' ? 'Allow outbound data' : 'Daten nach aussen senden'}? b`)}`)));
       const answers = rendered.map(q => policy.permissionAnswer({ question: q }, ['203.0.113.40']));  // none may throw
-      expect(answers, language).toEqual([...warnings.map(() => 'Deny'), 'Allow']);   // only the outbound consent for the fixture
+      expect(answers, language).toEqual([...warnings.map(() => 'Deny'), 'Allow', 'Deny']);   // only the outbound consent for the fixture
     }
   });
 

@@ -569,6 +569,26 @@ const RETARGETING_HEADER_LETTERS: ReadonlySet<string> = new Set([...RETARGETING_
 const RETARGETING_FAMILY_LETTERS: readonly string[] = RETARGETING_FAMILIES.map(headerLetters);
 const CLIENT_ADDRESS_LETTERS = headerLetters('x-forwarded-for');
 
+/**
+ * The re-targeting headers a front end may read a PATH from: the whole `X-Original-*`,
+ * `X-Rewrite-*` and `X-Forwarded-*` families ({@link RETARGETING_FAMILIES}), each as its letters
+ * start, but for the `X-Forwarded-*` members that name only a host, a scheme, a port or the client
+ * ({@link HOST_ONLY_FORWARDED_LETTERS}). On a read they can move it onto another route than the
+ * one its URL names, a plugin's door among them. A header that names only a host (`Host`,
+ * `X-Forwarded-Host`, `Forwarded`) leaves the path the gate read ({@link doorReadReasons}).
+ */
+const HOST_ONLY_FORWARDED_LETTERS: ReadonlySet<string> = new Set(
+  ['host', 'proto', 'port', 'for', 'server', 'ssl', 'scheme'].map((member) => headerLetters(`x-forwarded-${member}`)),
+);
+
+/** The first header that can re-target a read onto another path, by name. */
+export function pathRetargetingHeader(headers: Readonly<Record<string, string>>): string | undefined {
+  return Object.keys(headers).find((raw) => {
+    const name = headerLetters(raw);
+    return RETARGETING_FAMILY_LETTERS.some((family) => name.startsWith(family)) && !HOST_ONLY_FORWARDED_LETTERS.has(name);
+  });
+}
+
 export function isRetargetingHeaderName(raw: string): boolean {
   const name = headerLetters(raw);
   if (RETARGETING_HEADER_LETTERS.has(name)) return true;
@@ -1135,6 +1155,8 @@ export const PLUGIN_DOOR_SAYS: Readonly<Record<PluginDoor, string>> = {
 };
 /** The way out of a write held at a plugin's door, for a run that cannot ask. */
 export const PLUGIN_DOOR_WAY = 'To make this write, ask lynox in the chat, and lynox will ask you first.';
+/** The way out of a read held at a plugin's door ({@link doorReadReasons}), for a run that cannot ask. */
+export const PLUGIN_DOOR_READ_WAY = 'To make this request, ask lynox in the chat, and lynox will ask you first.';
 /** Jetpack's connection of the site to WordPress.com, every route under it. */
 const WP_JETPACK = /\/jetpack\/v\d+(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
@@ -2179,6 +2201,32 @@ export function pluginDoorOffer(url: string, method: string, body: BodyReadings 
   if (name === null || isPaymentDoorName(name)) return null;
   if (effectOfReading({ ...reading, pluginDoors: [] }, false) !== null) return null;
   return { host: reading.origin, door, name };
+}
+
+/**
+ * Why a read of `url` (a GET or a HEAD) can run a plugin's action, as a write there would
+ * ({@link PLUGIN_DOOR_SAYS}, {@link UNCLEAR_SAYS}); none where it cannot. admin-ajax, admin-post and
+ * wc-ajax call the action a request names for a GET as for a POST, and a handler that acts on
+ * query values (a payment return that settles an order) runs on a read. WooCommerce's legacy API
+ * (`wc-api`) runs its handler for a GET too. A plugin's REST route (any route outside
+ * {@link CORE_REST_ROUTE}) runs a GET where the plugin registered one, a payment return among
+ * them, and no list of names tells which plugins do: every such route read counts. WordPress's
+ * and WooCommerce's own routes, which models read shops through, do not. A route is read under
+ * `wp-json` or as a `rest_route`; under a prefix a site renamed, a plugin's route is not read
+ * ({@link pluginDoorsOf}), and a read of it is not counted. Read with no
+ * door allowed (a route WordPress may serve other than the one read counts, as for a write): the
+ * owner's yes that treats a door like other writes is a yes for writes, and a read
+ * through the door is not the same promise.
+ */
+export function doorReadReasons(url: string, headers?: Readonly<Record<string, string>>): readonly string[] {
+  const reading = readWriteRequest(url, undefined, headers, NO_DOOR_ALLOWS);
+  const says = new Set<string>();
+  if (reading.unclearWhy === 'legacy_api') says.add(UNCLEAR_SAYS.legacy_api);
+  // A route WordPress may serve that is not the one read (a key PHP renames to `rest_route`, a
+  // path it decodes otherwise), as for a write ({@link outboundEffectReasons}): a plugin's may be it.
+  if (reading.unclearWhy === 'route' || mayReachTwoRoutes(reading)) says.add(UNCLEAR_SAYS.route);
+  for (const { door } of reading.doorKeys) says.add(PLUGIN_DOOR_SAYS[door]);
+  return [...says];
 }
 
 function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {

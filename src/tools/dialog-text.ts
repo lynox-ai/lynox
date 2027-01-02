@@ -355,6 +355,8 @@ export function exfilWarning(warning: string, language: DialogLanguage): string 
 export interface HttpDialog {
   readonly exfil: (word: PromptText, warning: string) => PromptText;
   readonly outbound: (word: PromptText, method: string, host: string, path: string, fields: string, tail: PromptText) => PromptText;
+  /** A read through a plugin's door that can run the plugin's action: its own head. */
+  readonly outboundRead: (word: PromptText, method: string, host: string, path: string, fields: string, tail: PromptText) => PromptText;
   readonly queryTooLarge: (bytes: number) => PromptText;
   readonly queryUnreadable: PromptText;
   readonly querySecret: PromptText;
@@ -369,6 +371,10 @@ export interface HttpDialog {
   readonly noteEffectWhy: (why: PromptText) => PromptText;
   /** After the reasons of {@link noteEffectWhy}: it is asked every time, said once. */
   readonly noteEffectEnd: PromptText;
+  /** A read through a plugin's door: one reason per door it goes through. */
+  readonly noteDoorReadWhy: (why: PromptText) => PromptText;
+  /** After the reasons of {@link noteDoorReadWhy}: a read runs the action too, and it is asked every time. */
+  readonly noteDoorReadEnd: PromptText;
   readonly noteDelete: PromptText;
   /** The write is asked as the strongest method because its body may name another one that cannot be read. */
   readonly noteUnread: PromptText;
@@ -393,6 +399,7 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
   en: {
     exfil: (word, warning) => pv`⚠ ${word}: ${warning} — Allow?`,
     outbound: (word, method, host, path, fields, tail) => pv`⚠ ${word}: ${method} to ${host} ${path} (${fields}) — Allow outbound data?${tail}`,
+    outboundRead: (word, method, host, path, fields, tail) => pv`⚠ ${word}: ${method} to ${host} ${path} (${fields}) — Call this route and possibly run a plugin's action?${tail}`,
     queryTooLarge: (bytes) => pv` The query (${bytes} bytes) is too large to show; the path above names its keys, cut short where it is long.`,
     queryUnreadable: pv` The query has too many percent-encoded characters to check for a stored secret, so it is not shown here; the path above names its keys.`,
     querySecret: shortLinePrompt(pv` A stored secret is sent in this query; it is shown masked (***).`),
@@ -405,6 +412,8 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteEffect: pv` This sends or issues something and is asked every time.`,
     noteEffectWhy: (why) => pv` Why: ${why}.`,
     noteEffectEnd: pv` It is asked every time.`,
+    noteDoorReadWhy: (why) => pv` Reason: ${why}.`,
+    noteDoorReadEnd: pv` Even a read through this route can run the plugin's action. That is why lynox asks every time.`,
     noteDelete: pv` A DELETE is asked every time.`,
     noteUnread: pv` Its body may name another method, which lynox cannot read, so the request counts as the strongest write.`,
     noteEveryTime: pv` It is asked every time.`,
@@ -416,6 +425,7 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
   de: {
     exfil: (word, warning) => pv`⚠ ${word}: ${warning} — Erlauben?`,
     outbound: (word, method, host, path, fields, tail) => pv`⚠ ${word}: ${method} an ${host} ${path} (${fields}) — Daten nach aussen senden?${tail}`,
+    outboundRead: (word, method, host, path, fields, tail) => pv`⚠ ${word}: ${method} an ${host} ${path} (${fields}) — Route aufrufen und damit womöglich eine Aktion des Plugins auslösen?${tail}`,
     queryTooLarge: (bytes) => pv` Die Query (${bytes} Bytes) ist zu gross zum Anzeigen; der Pfad oben nennt ihre Schlüssel, lange gekürzt.`,
     queryUnreadable: pv` Die Query hat zu viele prozentkodierte Zeichen, um sie auf ein gespeichertes Geheimnis zu prüfen, darum wird sie hier nicht angezeigt; der Pfad oben nennt ihre Schlüssel.`,
     querySecret: shortLinePrompt(pv` In dieser Query steht ein gespeichertes Geheimnis; es ist maskiert (***).`),
@@ -428,6 +438,8 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteEffect: pv` Das sendet oder veranlasst etwas, darum fragt lynox jedes Mal.`,
     noteEffectWhy: (why) => pv` Grund: ${why}.`,
     noteEffectEnd: pv` Darum fragt lynox jedes Mal.`,
+    noteDoorReadWhy: (why) => pv` Grund: ${why}.`,
+    noteDoorReadEnd: pv` Auch ein Lesezugriff über diese Route kann die Aktion des Plugins ausführen. Darum fragt lynox jedes Mal.`,
     noteDelete: pv` Bei DELETE fragt lynox jedes Mal.`,
     noteUnread: pv` Der Body der Anfrage kann eine andere Methode nennen, die lynox nicht lesen kann. Darum zählt die Anfrage als stärkster Schreibzugriff.`,
     noteEveryTime: pv` lynox fragt jedes Mal.`,
