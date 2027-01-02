@@ -14,6 +14,7 @@ type SvelteClient = {
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 const { default: AnsweredLine } = await import('./AnsweredLine.svelte');
 const { default: PromptParts } = await import('./PromptParts.svelte');
+const { default: PromptAnchor } = await import('./PromptAnchor.svelte');
 const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 const { boxedSegments } = await import('../utils/value-box.js');
 
@@ -126,6 +127,31 @@ describe('every value box has its own edges for a screen reader', () => {
 		host.innerHTML = renderPromptSegments([{ kind: 'frame', text: 'Send to **' }, { kind: 'value', text: imitating }, { kind: 'frame', text: '**?' }], 'Value');
 		const all = boxes(host);
 		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([['group', 'Value', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`]]);
+	});
+
+	it('in the answer bar of an open confirmation: each box a named group with edges', async () => {
+		app = mount(PromptAnchor, { target: host, props: { prompt: {
+			kind: 'permission',
+			question: `**E-Mail senden?**\n\n**An:** ${imitating}`,
+			segments: [{ kind: 'frame', text: '**E-Mail senden?**\n\n**An:** ' }, { kind: 'value', text: imitating }],
+			promptId: 'p1',
+		}, promptCount: 1, runStartedAt: null } });
+		flushSync();
+		await tick();
+		const all = boxes(host.querySelector('[data-prompt-anchor-question]')!);
+		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`]]);
+	});
+
+	it('in the opened text of an answered question drawn as markdown: each box a named group with edges', async () => {
+		app = mount(AnsweredLine, { target: host, props: {
+			question: `Send to **${imitating}**?`,
+			segments: [{ kind: 'frame', text: 'Send to **' }, { kind: 'value', text: imitating }, { kind: 'frame', text: '**?' }],
+			state: 'allowed', markdown: true,
+		} });
+		flushSync();
+		await tick();
+		const all = boxes(host.querySelector('[data-answered-whole]')!);
+		expect(all.map((b) => [b.role, b.name, b.first, b.last])).toEqual([['group', 'Wert', `sr-only:${EDGE_OPEN}`, `sr-only:${EDGE_CLOSE}`]]);
 	});
 
 	it('a value that carries an edge shows it as its code point: each box holds one edge at each end, and only there', async () => {
