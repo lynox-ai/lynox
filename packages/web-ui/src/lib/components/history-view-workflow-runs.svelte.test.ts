@@ -100,7 +100,7 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		const head = group(`workflow:${GOLD.id}`);
 		expect(head?.textContent).toContain('Goldpreis-Bericht');
 		expect(head?.textContent).toContain('Workflow-Lauf');
-		expect(head?.textContent).toContain('2 Runs');
+		expect(head?.textContent).toContain('2 Läufe');
 		await open(`workflow:${GOLD.id}`);
 		expect([runEl('sub-step') !== null, runEl('sub-sub') !== null]).toEqual([true, true]);
 		await open('_orphan');
@@ -112,7 +112,7 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		await render();
 		await open(`workflow:${GOLD.id}`);
 		await expandRun('sub-step');
-		expect(buttonOf('sub-step', 'Zum Eltern-Run')).toBeUndefined();
+		expect(buttonOf('sub-step', 'Zum übergeordneten Lauf')).toBeUndefined();
 		buttonOf('sub-step', 'Zum Workflow-Lauf')!.click();
 		await settle(3);
 		expect(group(`workflow:${GOLD.id}`)?.classList.contains('outline-accent')).toBe(true);
@@ -123,7 +123,7 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		await open(`workflow:${GOLD.id}`);
 		await expandRun('sub-sub');
 		expect(buttonOf('sub-sub', 'Zum Workflow-Lauf')).toBeUndefined();
-		buttonOf('sub-sub', 'Zum Eltern-Run')!.click();
+		buttonOf('sub-sub', 'Zum übergeordneten Lauf')!.click();
 		await settle(3);
 		expect(runEl('sub-step')?.classList.contains('outline-accent')).toBe(true);
 	});
@@ -133,7 +133,7 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		await open('th-1');
 		expect(runEl('sub-step')).toBeNull();
 		await expandRun('sub-in-chat');
-		buttonOf('sub-in-chat', 'Zum Eltern-Run')!.click();
+		buttonOf('sub-in-chat', 'Zum übergeordneten Lauf')!.click();
 		await settle(3);
 		expect(runEl('sub-step')?.classList.contains('outline-accent')).toBe(true);
 	});

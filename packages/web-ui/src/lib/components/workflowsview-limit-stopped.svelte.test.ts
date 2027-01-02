@@ -138,7 +138,7 @@ describe('a workflow run a spending limit stopped', () => {
 		expect(button.querySelector('[data-step-icon]')?.textContent?.trim()).toBe('\u2717');
 		button.click();
 		await settle();
-		expect(target.querySelector('[data-step-status]')?.textContent?.trim()).toBe('failed');
+		expect(target.querySelector('[data-step-status]')?.textContent?.trim()).toBe('Failed');
 		expect(target.querySelector('[data-step-error-label]')?.textContent?.trim()).toBe('Error');
 		expect(target.querySelector('[data-step-limit-error]')).toBeNull();
 		expect(target.querySelector('.bg-danger\\/60')).not.toBeNull();

@@ -3,7 +3,7 @@
 	import { page } from '$app/stores';
 	import { tick, untrack } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
-	import { formatCost, formatDuration } from '../format.js';
+	import { formatCostIn, formatCountIn, formatDurationIn } from '../format.js';
 	import { t, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { tierName } from '../utils/tier-words.js';
@@ -21,6 +21,21 @@
 		const framing = `${t('workflows.fix_in_chat_prompt')} „${name}".`;
 		void sendMessage(framing, undefined, undefined, { context: { kind: 'run', id: runId } });
 		void goto('/app');
+	}
+
+	// Amounts and counts in the page's language, the same form as the footer and the run history.
+	function pageLang(): 'de' | 'en' {
+		return getLocale() === 'de' ? 'de' : 'en';
+	}
+	function formatCost(usd: number | null | undefined): string {
+		return formatCostIn(usd, pageLang());
+	}
+	function formatDuration(ms: number | null | undefined): string {
+		return formatDurationIn(ms, pageLang());
+	}
+	/** A whole percent in the page's form (DE `12 %`, EN `12%`). */
+	function sharePercent(pct: number): string {
+		return new Intl.NumberFormat(pageLang() === 'de' ? 'de-DE' : 'en-US', { style: 'percent', maximumFractionDigits: 0 }).format(pct / 100);
 	}
 
 	interface PipelineRun {
@@ -130,7 +145,17 @@
 		limit_stopped: 'bg-warning/10 text-warning',
 	};
 	// The statuses shown in words; any other is shown as the engine names it.
-	const statusWord: Record<string, 'tasks.run_limit_stopped'> = { limit_stopped: 'tasks.run_limit_stopped' };
+	// A run's or step's status in words; one the view does not know stays as the engine wrote it.
+	const statusWord: Record<string, string> = {
+		completed: 'workflow.status.completed',
+		failed: 'workflow.status.failed',
+		running: 'workflow.status.running',
+		interrupted: 'workflow.status.interrupted',
+		planned: 'workflow.status.planned',
+		pending: 'workflow.status.pending',
+		skipped: 'workflow.status.skipped',
+		limit_stopped: 'tasks.run_limit_stopped',
+	};
 	const LIMIT_STOPPED = 'limit_stopped';
 	// The steps of a run a limit stopped that finished, for the result's heading ("up to step n"),
 	// counted as the engine counts them: each top-level step of the workflow once, however many rows
@@ -223,9 +248,9 @@
 						<div class="flex-1 min-w-0">
 							<p class="text-sm font-medium truncate">{run.manifest_name}</p>
 							<div class="flex flex-wrap gap-3 mt-1 text-xs text-text-subtle">
-								<span>{run.step_count} {t('workflow.steps')}</span>
-								<span>{formatDuration(run.total_duration_ms)}</span>
-								<span>{formatCost(run.total_cost_usd)}</span>
+								<span data-run-steps>{run.step_count === 1 ? t('workflow.steps_n_one') : t('workflow.steps_n').replace('{n}', formatCountIn(run.step_count, pageLang()))}</span>
+								<span data-run-duration>{formatDuration(run.total_duration_ms)}</span>
+								<span data-run-cost>{formatCost(run.total_cost_usd)}</span>
 								<span>{wfTimeAgo(run.started_at)}</span>
 								{#if runContainedState(run)}
 									{@const rc = runContainedState(run)!}
@@ -257,15 +282,15 @@
 									</div>
 									<div class="rounded-[var(--radius-sm)] bg-bg px-3 py-2">
 										<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.cost')}</p>
-										<p class="text-sm font-mono">{formatCost(selectedRun.total_cost_usd)}</p>
+										<p class="text-sm font-mono" data-run-cost-total>{formatCost(selectedRun.total_cost_usd)}</p>
 									</div>
 									<div class="rounded-[var(--radius-sm)] bg-bg px-3 py-2">
 										<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.tokens_in')}</p>
-										<p class="text-sm font-mono">{selectedRun.total_tokens_in.toLocaleString()}</p>
+										<p class="text-sm font-mono" data-run-tokens-in>{formatCountIn(selectedRun.total_tokens_in, pageLang())}</p>
 									</div>
 									<div class="rounded-[var(--radius-sm)] bg-bg px-3 py-2">
 										<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.tokens_out')}</p>
-										<p class="text-sm font-mono">{selectedRun.total_tokens_out.toLocaleString()}</p>
+										<p class="text-sm font-mono" data-run-tokens-out>{formatCountIn(selectedRun.total_tokens_out, pageLang())}</p>
 									</div>
 								</div>
 
@@ -361,7 +386,7 @@
 															<div>
 																<div class="flex items-center justify-between mb-1">
 																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.duration')}</p>
-																	<span class="text-[10px] font-mono text-text-muted">{formatDuration(step.duration_ms)} ({durationPct}%)</span>
+																	<span class="text-[10px] font-mono text-text-muted" data-step-duration>{formatDuration(step.duration_ms)} ({sharePercent(durationPct)})</span>
 																</div>
 																<div class="w-full h-1.5 rounded-full bg-border overflow-hidden">
 																	<div class="h-full rounded-full transition-all duration-300
@@ -373,16 +398,16 @@
 															<!-- Token + Cost breakdown -->
 															<div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
 																<div class="rounded-[var(--radius-sm)] bg-bg-muted px-2.5 py-1.5">
-																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">Tokens In</p>
-																	<p class="text-xs font-mono text-text-muted">{step.tokens_in.toLocaleString()}</p>
+																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.tokens_in')}</p>
+																	<p class="text-xs font-mono text-text-muted">{formatCountIn(step.tokens_in, pageLang())}</p>
 																</div>
 																<div class="rounded-[var(--radius-sm)] bg-bg-muted px-2.5 py-1.5">
-																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">Tokens Out</p>
-																	<p class="text-xs font-mono text-text-muted">{step.tokens_out.toLocaleString()}</p>
+																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.tokens_out')}</p>
+																	<p class="text-xs font-mono text-text-muted">{formatCountIn(step.tokens_out, pageLang())}</p>
 																</div>
 																<div class="rounded-[var(--radius-sm)] bg-bg-muted px-2.5 py-1.5">
 																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.total_tokens')}</p>
-																	<p class="text-xs font-mono text-text-muted">{totalTokens.toLocaleString()}</p>
+																	<p class="text-xs font-mono text-text-muted">{formatCountIn(totalTokens, pageLang())}</p>
 																</div>
 																<div class="rounded-[var(--radius-sm)] bg-bg-muted px-2.5 py-1.5">
 																	<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow.cost')}</p>

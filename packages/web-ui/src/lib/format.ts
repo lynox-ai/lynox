@@ -71,6 +71,33 @@ export function formatUsdIn(usd: number, lang: 'de' | 'en'): string {
 	}).format(usd);
 }
 
+/** A cost as a page in that language shows it: `-` where there is none, else as `formatUsdIn`. */
+export function formatCostIn(usd: number | null | undefined, lang: 'de' | 'en'): string {
+	if (usd === null || usd === undefined || usd === 0) return '-';
+	return formatUsdIn(usd, lang);
+}
+
+/** A count with the digit groups of the page's language (DE `57.701`, EN `57,701`). */
+export function formatCountIn(n: number, lang: 'de' | 'en'): string {
+	return new Intl.NumberFormat(lang === 'de' ? 'de-DE' : 'en-US').format(n);
+}
+
+/** Milliseconds as seconds with one place, in the page's language (DE `2,4`, EN `2.4`), without the unit. */
+export function formatSecondsIn(ms: number, lang: 'de' | 'en'): string {
+	return new Intl.NumberFormat(lang === 'de' ? 'de-DE' : 'en-US', {
+		minimumFractionDigits: 1,
+		maximumFractionDigits: 1,
+	}).format(ms / 1000);
+}
+
+/** A duration in the page's language: `-` where there is none, else ms, s or min (DE `15,3 s`, `1,0 min`; EN `15.3 s`). */
+export function formatDurationIn(ms: number | null | undefined, lang: 'de' | 'en'): string {
+	if (ms === null || ms === undefined || ms === 0) return '-';
+	if (ms < 1000) return `${formatCountIn(Math.round(ms), lang)} ms`;
+	if (ms < 60_000) return `${formatSecondsIn(ms, lang)} s`;
+	return `${formatSecondsIn(ms / 60, lang)} min`;
+}
+
 /**
  * Cost formatting for integer-cents input (Dashboard / budget contexts).
  * Sub-integer-cent precision is lost on the wire, so we render '< $0.01'
