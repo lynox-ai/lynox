@@ -43,8 +43,11 @@ import { setJournalBytes } from './stamped-copy.js';
 import { presentAt } from './stamped-presence.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { isMergeLedgerFileName } from './subject-merge-runner.js';
-import { makeSubjectExternalRefs, SubjectStore, type RecordProbe } from './subject-store.js';
-import { registerThreadContentSinks, unionIds } from './thread-erasure.js';
+import { makeSubjectExternalRefs, SubjectStore, type RecordProbe, type ThreadAnchorProbe } from './subject-store.js';
+import { registerThreadContentSinks, threadErasureIds, unionIds } from './thread-erasure.js';
+import { keywordCardsSink } from './keyword-cards.js';
+import { PromptStore } from './prompt-store.js';
+import { readStamp } from './containment.js';
 import { ThreadStore } from './thread-store.js';
 import { TriggerStore } from './trigger-store.js';
 import { WorkflowStore, type WorkflowRunReads } from './workflow-store.js';
@@ -364,12 +367,14 @@ function idList(value: unknown, what: string): string[] {
 }
 
 /** What the erasures' records name: the containers they cover and the ids they derived. */
-function erasureRecords(db: Database.Database): { containers: ErasureContainers; derived: ContainedSinkIds } {
+function erasureRecords(db: Database.Database, openOnly = false): { containers: ErasureContainers; derived: ContainedSinkIds } {
   if (!hasTable(db, 'containment_erasures')) return { containers: { threads: [], bulkRuns: [] }, derived: NO_CONTAINED_IDS };
   const threads = new Set<string>();
   const bulkRuns = new Set<string>();
   let derived: ContainedSinkIds = NO_CONTAINED_IDS;
-  for (const r of db.prepare('SELECT containers_json, derived_json FROM containment_erasures').all() as Array<{ containers_json: unknown; derived_json: unknown }>) {
+  // `openOnly`: the store connections' erasures that have not finished, as `readOpenStoreErasures` reads the marks.
+  const sql = `SELECT containers_json, derived_json FROM containment_erasures${openOnly ? " WHERE kind = 'api' AND released_at IS NULL" : ''}`;
+  for (const r of db.prepare(sql).all() as Array<{ containers_json: unknown; derived_json: unknown }>) {
     if (typeof r.containers_json !== 'string' || typeof r.derived_json !== 'string') throw new Error('containment_erasures does not read.');
     const parse = (text: string): Record<string, unknown> => {
       let value: unknown;
@@ -515,7 +520,7 @@ export function copyEngine(db: Database.Database, codec: EngineTextCodec): Engin
 }
 
 /** Whether a row of a copy of datastore.db links the subject, read as `DataStore.hasRecordsForSubject` reads it. */
-function recordProbeOn(db: Database.Database | null): RecordProbe {
+function recordProbeOn(db: Database.Database | null, dropped?: (collection: string) => boolean): RecordProbe {
   return {
     hasRecordsForSubject(subjectId: string): boolean {
       if (db === null || !hasTable(db, 'ds_collections')) return false;
@@ -523,6 +528,7 @@ function recordProbeOn(db: Database.Database | null): RecordProbe {
         if (typeof c.name !== 'string' || !COLLECTION_NAME_RE.test(c.name) || RESERVED_NAMES.has(c.name) || typeof c.schema_json !== 'string') {
           throw new Error('ds_collections in the copy does not read.');
         }
+        if (dropped?.(c.name) === true) continue;
         const columns = JSON.parse(c.schema_json) as Array<{ name?: unknown; type?: unknown }>;
         const subjectCols = columns.filter((col) => col.type === 'subject').map((col) => col.name);
         if (subjectCols.length === 0) continue;
@@ -616,7 +622,43 @@ export function stripContainedFromCopies(copies: ContainedCopies, live: Containe
   }
 }
 
-function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy | null, agentMemory: OpenCopy | null, datastore: OpenCopy | null, sweeps: CopyLedgers | null, codec: EngineTextCodec): ContainedLeftOut {
+/**
+ * The exact form of {@link strip}, for an export taken while a store connection's erasure has not
+ * finished: what that erasure removes, and nothing it keeps. Where the copy form deletes what a
+ * sink only marks or withdraws live, this form does what the sink does live.
+ */
+export interface ExactErasureForm {
+  /** The store connections (`api`) whose erasure has not finished; `unknown`: the marks could not be read. */
+  readonly connections: readonly string[] | 'unknown';
+  /**
+   * Whether the erasure purges the legacy memories of the chats: the contained-knowledge sink
+   * does only through a running knowledge layer (`contained-knowledge-sink.ts`, `layer !== null`).
+   */
+  readonly legacy: boolean;
+  /** Tables the erasure drops (`DataStore.dropStampedFor`): their rows no longer hold a subject when the subjects are reaped. */
+  readonly tableDropped: (collection: string) => boolean;
+  /** The reports the erasure removes (`ArtifactStore.eraseStampedFor`): their notes go first. */
+  readonly reports: readonly string[];
+  /**
+   * Where the live chats are read from to ask whether a subject anchors one, when there is no copy
+   * of history.db: `deleted` names the chats once the erasure deleted them (they anchor nothing
+   * then), null before.
+   */
+  readonly anchors?: ((deleted: readonly string[] | null) => ThreadAnchorProbe) | undefined;
+  /**
+   * Where the tables are read from to ask whether a subject is linked, when there is no copy of
+   * datastore.db: `afterTables` once the erasure dropped its tables.
+   */
+  readonly records?: ((afterTables: boolean) => RecordProbe) | undefined;
+}
+
+/** What {@link strip} took, for the export's count: entries and remembered texts, and subjects. */
+interface StripTally {
+  knowledge: number;
+  subjects: number;
+}
+
+function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy | null, agentMemory: OpenCopy | null, datastore: OpenCopy | null, sweeps: CopyLedgers | null, codec: EngineTextCodec, exact: ExactErasureForm | null = null, tally: StripTally = { knowledge: 0, subjects: 0 }): ContainedLeftOut {
   const left: ContainedLeftOut = { ...NO_CONTAINED_LEFT_OUT };
   const ctx: ContainedSinkCtx = { kind: 'copy', connectionId: null, containerIds: ids };
   const sinks = copySinks(history?.db ?? null, engine?.db ?? null, codec);
@@ -626,6 +668,14 @@ function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy
   const count = (_copy: OpenCopy, n: number): void => {
     left.rows += n;
   };
+  // The subjects' oracle, as the sinks build it (`makeSubjectExternalRefs`): the chats and the
+  // tables. Live, the reap inside the memory purge runs in the own stage, before the tables are
+  // dropped and the chats deleted; the reap of the chats' subjects runs after both. The exact form
+  // asks each as of its stage.
+  const recordsAt = (afterTables: boolean): RecordProbe => exact?.records?.(afterTables)
+    ?? recordProbeOn(datastore?.db ?? null, afterTables ? exact?.tableDropped : undefined);
+  const anchorsAt = (afterChats: boolean): ThreadAnchorProbe => exact?.anchors?.(afterChats ? ids.threads : null)
+    ?? (history !== null ? new ThreadStore(history.db) : { listBySubjectId: (): readonly unknown[] => [] });
 
   // engine.db, before the chats go: what they taught and the memories they wrote.
   let knowledge: KnowledgeStore | null = null;
@@ -645,11 +695,33 @@ function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy
     const reads = workflowRunReadsOn(history?.db ?? null);
     for (const r of plans.only) if (r.kind === 'workflow' && workflows.removeExact(r.id, reads)) count(engine, 1);
     for (const p of planIds) if (triggers.remove(p)) count(engine, 1);
+    // The keyword cards the chats proposed or that are stamped with the connection, by the sink
+    // itself (`keyword-cards.ts`, `keywordCardsSink`); the copy form leaves every card out
+    // (`covered-by-stamped-strip`). Marks that cannot be read: every stamped card.
+    if (exact !== null && hasTable(db, 'keyword_cards')) {
+      if (exact.connections === 'unknown') count(engine, dropAllStampedCards(db, ids.threads));
+      else for (const c of exact.connections) count(engine, keywordCardsSink.erase({ kind: 'api', connectionId: c, containerIds: ids }, db));
+    }
     knowledge = new KnowledgeStore(ce, new SubjectStore(ce), null, { readOnly: true });
-    count(engine, knowledge.deleteByThreads(ids.threads).removed);
+    const removed = knowledge.deleteByThreads(ids.threads).removed;
+    tally.knowledge += removed;
+    count(engine, removed);
   }
-  if (agentMemory !== null) {
+  if (agentMemory !== null && (exact === null || exact.legacy)) {
     const graph = engine !== null ? new MemoryGraphStore(copyEngine(engine.db, codec)) : null;
+    // Live, the knowledge layer reaps the subjects of a purged memory that nothing else holds
+    // (`KnowledgeLayer._reapOrphanSubjects`, installed on its graph store); the exact form does
+    // the same on the copy, asked while the chats are still there, as live.
+    if (exact !== null && graph !== null && engine !== null) {
+      const subjects = new SubjectStore(copyEngine(engine.db, codec));
+      graph.setOrphanSubjectReaper((candidates) => {
+        const refs = makeSubjectExternalRefs(anchorsAt(false), recordsAt(false));
+        if (refs === null) return [];
+        const reaped = subjects.reapOrphans(candidates, refs);
+        tally.subjects += reaped.length;
+        return reaped;
+      });
+    }
     for (const t of ids.threads) {
       const memoryIds = (agentMemory.db.prepare('SELECT id FROM memories WHERE source_thread_id = ?').all(t) as Array<{ id: string }>).map((r) => r.id);
       if (memoryIds.length === 0) continue;
@@ -657,7 +729,9 @@ function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy
         knowledge.recordLinkedMints(t, memoryIds);
         count(engine, graph.purgeMemories(memoryIds));
       }
-      count(agentMemory, purgeThreadMemoriesOn(agentMemory.db, t));
+      const purged = purgeThreadMemoriesOn(agentMemory.db, t);
+      tally.knowledge += purged;
+      count(agentMemory, purged);
     }
   }
 
@@ -668,7 +742,19 @@ function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy
     count(history, sinkOf(sinks, 'run-content').erase(ctx, db));
     count(history, sinkOf(sinks, 'wire-snapshots').erase(ctx, db));
     const sessions = [...new Set([...ids.threads, ...ids.pipelines])];
-    if (hasTable(db, 'pending_prompts')) count(history, deleteIn(db, (m) => `DELETE FROM pending_prompts WHERE session_id IN (${m})`, sessions));
+    if (exact !== null) {
+      // Live, the questions are withdrawn, not deleted (`thread-erasure.ts`, the prompts sink):
+      // the same call on the copy.
+      if (hasTable(db, 'pending_prompts')) {
+        const prompts = new PromptStore(db);
+        for (const s of sessions) count(history, prompts.withdrawForDeletedThread(s, true));
+      }
+      // The notes of which run saved a report the erasure removes go before it
+      // (`stamped-sinks.ts`, artifacts-stamped, `RunHistory.forgetArtifactRuns`).
+      if (hasTable(db, 'artifact_run_refs')) count(history, deleteIn(db, (m) => `DELETE FROM artifact_run_refs WHERE artifact_id IN (${m})`, exact.reports));
+    } else if (hasTable(db, 'pending_prompts')) {
+      count(history, deleteIn(db, (m) => `DELETE FROM pending_prompts WHERE session_id IN (${m})`, sessions));
+    }
     count(history, sinkOf(sinks, 'threads').erase(ctx, db));
   }
 
@@ -677,16 +763,117 @@ function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy
     const minted = knowledge.threadMintIds(ids.threads);
     if (minted.length > 0) {
       if (sweeps !== null) left.files += removeLedgers(sweeps, minted);
-      const anchors = history !== null ? new ThreadStore(history.db) : { listBySubjectId: (): readonly unknown[] => [] };
-      const refs = makeSubjectExternalRefs(anchors, recordProbeOn(datastore?.db ?? null));
+      const refs = makeSubjectExternalRefs(anchorsAt(true), recordsAt(true));
       if (refs === null) throw new Error('The subjects in the copy cannot be checked.');
       const { reaped } = knowledge.reapThreadMints(ids.threads, refs);
+      tally.subjects += reaped.length;
       count(engine, reaped.length);
     }
     // The records of which chat created which subject go with the chats.
     count(engine, deleteIn(engine.db, (m) => `DELETE FROM subject_mints WHERE thread_id IN (${m})`, ids.threads));
   }
   return left;
+}
+
+/** Marks that cannot be read: every keyword card with a stamp, and every card one of `threads` proposed. */
+function dropAllStampedCards(db: Database.Database, threads: readonly string[]): number {
+  const mine = new Set(threads);
+  const ids = (db.prepare('SELECT id, thread_id, stamp_json FROM keyword_cards').all() as Array<{ id: string; thread_id: unknown; stamp_json: unknown }>)
+    .filter((r) => {
+      if (typeof r.thread_id === 'string' && mine.has(r.thread_id)) return true;
+      let stamp: ReturnType<typeof readStamp>;
+      try { stamp = readStamp(JSON.parse(String(r.stamp_json))); } catch { stamp = 'unreadable'; }
+      return stamp === 'unreadable' || stamp.length > 0;
+    })
+    .map((r) => r.id);
+  return deleteIn(db, (m) => `DELETE FROM keyword_cards WHERE id IN (${m})`, ids);
+}
+
+/** The copies {@link eraseExactlyOnCopies} changes, by path; each must be a copy, never a live file. */
+export interface ExactErasureCopies {
+  readonly engine: string | null;
+  readonly history: string | null;
+  readonly agentMemory: string | null;
+}
+
+/** What {@link eraseExactlyOnCopies} took. */
+export interface ExactErasureResult {
+  /** What the erasure reaches: the chats, list jobs, runs, workflow runs and workflows. */
+  readonly ids: ContainedSinkIds;
+  /** Of those chats, the ones the copy of history.db held: an export lists them without their content. */
+  readonly threads: readonly string[];
+  readonly knowledge: number;
+  readonly subjects: number;
+  /** The merge records in sweeps/ the erasure removes, by file name. */
+  readonly ledgers: readonly string[];
+}
+
+/**
+ * Applies to copies of the stores what the store connections' erasures that have not finished
+ * remove, through the same functions their sinks call, so an export read from the copies holds
+ * what those erasures keep and nothing they remove. `threads` and `bulkRuns` are the containers
+ * (the open erasures' own records are joined in from `liveEngine`); the runs, workflow runs and
+ * workflows they reach are read as the erasure reads them (`threadErasureIds`). Throws when a
+ * copy cannot be changed or a read fails; the caller then withholds more, never less.
+ */
+export function eraseExactlyOnCopies(
+  copies: ExactErasureCopies,
+  containers: ErasureContainers,
+  form: ExactErasureForm,
+  opts: { readonly codec: EngineTextCodec; readonly liveEngine: string | null; readonly sweepsDir?: string | null | undefined },
+): ExactErasureResult {
+  const opened: OpenCopy[] = [];
+  let failed = true;
+  try {
+    const open = (path: string | null): OpenCopy | null => {
+      if (path === null || !existsSync(path)) return null;
+      const c = openCopy(path);
+      opened.push(c);
+      return c;
+    };
+    const history = open(copies.history);
+    const engine = open(copies.engine);
+    const agentMemory = open(copies.agentMemory);
+    let base: ContainedSinkIds = { ...NO_CONTAINED_IDS, threads: containers.threads, bulkRuns: containers.bulkRuns };
+    const live = opts.liveEngine === null ? null : openLive(opts.liveEngine);
+    try {
+      if (live !== null) {
+        const records = erasureRecords(live, true);
+        base = unionIds(base, { ...records.derived, threads: [...records.derived.threads, ...records.containers.threads], bulkRuns: [...records.derived.bulkRuns, ...records.containers.bulkRuns] });
+      }
+    } finally {
+      live?.close();
+    }
+    const ids = history === null ? base : unionIds(base, threadErasureIds(history.db, base.threads, base.bulkRuns));
+    const ledgers: string[] = [];
+    const sweeps = opts.sweepsDir === undefined || opts.sweepsDir === null ? null : ledgersNamedIn(opts.sweepsDir, ledgers);
+    const present = history === null || !hasTable(history.db, 'threads') ? [] : ids.threads.filter((t) => history.db.prepare('SELECT 1 FROM threads WHERE id = ?').get(t) !== undefined);
+    const tally: StripTally = { knowledge: 0, subjects: 0 };
+    if (ids.threads.length > 0 || ids.bulkRuns.length > 0) strip(ids, history, engine, agentMemory, null, sweeps, opts.codec, form, tally);
+    failed = false;
+    return { ids, threads: present, knowledge: tally.knowledge, subjects: tally.subjects, ledgers };
+  } finally {
+    let firstError: unknown = null;
+    for (const c of opened.reverse()) {
+      try { closeCopy(c, failed); } catch (err) { if (firstError === null) firstError = err; }
+    }
+    if (firstError !== null && !failed) throw firstError;
+  }
+}
+
+/** The merge records of a live sweeps/ folder, read only: one the strip takes is named in `taken`, never removed. */
+function ledgersNamedIn(dir: string, taken: string[]): CopyLedgers {
+  const live = ledgersInDir(dir);
+  return { names: () => live.names(), read: (name) => live.read(name), remove: (name) => { taken.push(name); } };
+}
+
+/**
+ * The tables of the live datastore.db, read only, to ask whether a subject is linked, with the
+ * tables `dropped` left out. The caller closes it.
+ */
+export function liveRecordProbe(path: string, dropped: (collection: string) => boolean): { probe: (afterTables: boolean) => RecordProbe; close: () => void } {
+  const db = openLive(path);
+  return { probe: (afterTables) => recordProbeOn(db, afterTables ? dropped : undefined), close: () => db?.close() };
 }
 
 /**

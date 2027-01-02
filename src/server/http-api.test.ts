@@ -13876,6 +13876,63 @@ describe('LynoxHTTPApi', () => {
       return (async () => { try { await test(); } finally { for (const k of Object.keys(origs)) engineRef[k] = origs[k]; } })();
     }
 
+    describe('while a store connection\'s erasure has not finished', () => {
+      /** `t1` contained for `shop-x`, `t2` not, with the erasure mark of `shop-x` as `mark` says. */
+      async function debugExportUnder(mark: 'open' | 'released' | 'unreadable', thread: string): Promise<{ status: number; body: { error?: string; code?: string } }> {
+        const Database = (await import('better-sqlite3')).default;
+        const { Containment } = await import('../core/containment.js');
+        const { ContainmentMirror, HISTORY_MARKERS_DDL } = await import('../core/history-markers.js');
+        const dir = mkdtempSync(join(tmpdir(), 'lynox-debug-export-erasure-'));
+        const engineDb = new EngineDb(join(dir, 'engine.db'), '');
+        const mirrorDb = new Database(':memory:');
+        mirrorDb.exec(HISTORY_MARKERS_DDL);
+        const containment = new Containment(engineDb.getDb(), new ContainmentMirror(mirrorDb));
+        containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.example');
+        engineDb.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, released_at) VALUES ('e-shop-x', 'api', 'shop-x', 'owner_remove', 'marked', 0, ?, 'now', 'later', ?)")
+          .run(mark === 'released' ? 'done' : 'running', mark === 'released' ? 'now' : null);
+        if (mark === 'unreadable') engineDb.getDb().exec('DROP TABLE containment_erasures');
+        let out: { status: number; body: { error?: string; code?: string } } | undefined;
+        try {
+          await swapEngine({
+            getThreadStore: () => ({ getThread: (id: string) => ({ id, title: 'T' }), getMessages: () => [], getMessageCount: () => 0 }),
+            getRunHistory: () => null,
+            getEngineDb: () => engineDb,
+            getToolContext: () => ({ tools: [], containment }),
+          }, async () => {
+            const res = await jsonFetch(`/api/threads/${thread}/debug-export`);
+            out = { status: res.status, body: await res.json() as { error?: string; code?: string } };
+          });
+        } finally {
+          engineDb.close();
+          mirrorDb.close();
+          rmSync(dir, { recursive: true, force: true });
+        }
+        return out!;
+      }
+
+      it('refuses the debug export of a chat of that connection with its code', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_DEBUG_REFUSAL } = await import('../core/store-erasure-withhold.js');
+        const { status, body } = await debugExportUnder('open', 't1');
+        expect({ status, error: body.error, code: body.code }).toEqual({ status: 409, error: STORE_ERASURE_DEBUG_REFUSAL, code: 'store_erasure_open' });
+        expect(STORE_ERASURE_DEBUG_REFUSAL).toBe('This chat belongs to a store connection whose erasure has not finished, and a debug export would carry its content out. Nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
+      });
+
+      it('exports a chat of no store connection as before, and the chat once its erasure released the mark', async () => {
+        repayRateWindow();
+        expect((await debugExportUnder('open', 't2')).status).toBe(200);
+        expect((await debugExportUnder('released', 't1')).status).toBe(200);
+      });
+
+      it('refuses a contained chat when the marks cannot be read, saying it could not read them', async () => {
+        repayRateWindow();
+        const { storeErasureUnreadableRefusal } = await import('../core/store-erasure-withhold.js');
+        const { status, body } = await debugExportUnder('unreadable', 't1');
+        expect({ status, error: body.error, code: body.code }).toEqual({ status: 409, error: storeErasureUnreadableRefusal(), code: 'store_erasure_open' });
+        expect((await debugExportUnder('unreadable', 't2')).status).toBe(200);
+      });
+    });
+
     describe('masks the vault\'s stored values in every string, key and number of the bundle', () => {
       const OPAQUE = 'Qp4zRt8wLm2Xv7Nk'; // no credential shape: only the vault value set can mask it
       const PIN = '4711';
@@ -25239,6 +25296,38 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
     }
   });
 
+  it('refuses a migration export with its code while a store connection\'s erasure has not finished, or its marks cannot be read', async () => {
+    const { STORE_ERASURE_MIGRATION_REFUSAL, storeErasureUnreadableRefusal } = await import('../core/store-erasure-withhold.js');
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-migration-erasure-'));
+    const engineDb = new EngineDb(join(dir, 'engine.db'), '');
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    const before = engineRef['getEngineDb'];
+    engineRef['getEngineDb'] = () => engineDb;
+    const rateCounts = (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
+    const windowBefore = new Map([...rateCounts].map(([k, v]) => [k, v.count]));
+    const start = async (): Promise<{ status: number; error: string; code?: string }> => {
+      const res = await jsonFetch('/api/migration/export', { method: 'POST', body: JSON.stringify({ targetUrl: 'https://127.0.0.1', migrationToken: 'a'.repeat(64) }) });
+      return { status: res.status, ...(await res.json() as { error: string; code?: string }) };
+    };
+    try {
+      // No mark: the start goes on to its next check (a target that is not public).
+      expect((await start()).code).toBe('start_not_public');
+      engineDb.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e-shop-x', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+      expect(await start()).toEqual({ status: 409, error: STORE_ERASURE_MIGRATION_REFUSAL, code: 'store_erasure_open' });
+      expect(STORE_ERASURE_MIGRATION_REFUSAL).toBe('A store connection\'s erasure has not finished, and a migration export would carry its data to the new instance. Nothing was exported. Export again once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
+      // Released by its erasure: nothing holds the export back.
+      engineDb.getDb().prepare("UPDATE containment_erasures SET state = 'done', released_at = 'now'").run();
+      expect((await start()).code).toBe('start_not_public');
+      engineDb.getDb().exec('DROP TABLE containment_erasures');
+      expect(await start()).toEqual({ status: 409, error: storeErasureUnreadableRefusal(), code: 'store_erasure_open' });
+    } finally {
+      engineRef['getEngineDb'] = before;
+      for (const [k, e] of rateCounts) e.count = windowBefore.get(k) ?? 0;
+      engineDb.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('403s bulk data deletion on a managed instance', async () => {
     vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
     const res = await jsonFetch('/api/data', {
@@ -25525,6 +25614,147 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         expect([body.contained_threads, body.contained_unknown_threads]).toEqual([2, 1]);
         expect(body.threads.map((t) => [t.id, t.contained])).toEqual([['shop', true], ['notes', false], ['unread', true]]);
         expect(body.threads.find((t) => t.id === 'shop')?.messages.map((m) => m.content)).toEqual(['text of shop']);
+      });
+    });
+
+    describe('GET /api/export while a store connection\'s erasure has not finished', () => {
+      type Mark = 'none' | 'open' | 'released' | 'unreadable';
+      type Fixture = { overrides: Record<string, (...args: unknown[]) => unknown>; close: () => void };
+      /**
+       * A chat contained for `shop-x` and one that is not, a table stamped with `shop-x` and a clean
+       * one, knowledge from both chats (one entry both said, first in the contained chat's wording),
+       * a subject the contained chat created and one it created that the other chat anchors, with
+       * the erasure mark of `shop-x` as `mark` says.
+       */
+      async function erasureFixture(mark: Mark): Promise<Fixture> {
+        const Database = (await import('better-sqlite3')).default;
+        const { Containment } = await import('../core/containment.js');
+        const { ContainmentMirror, HISTORY_MARKERS_DDL } = await import('../core/history-markers.js');
+        const { DataStore } = await import('../core/data-store.js');
+        const dir = mkdtempSync(join(tmpdir(), 'lynox-export-erasure-'));
+        const engineDb = new EngineDb(join(dir, 'engine.db'), '');
+        const mirrorDb = new Database(':memory:');
+        mirrorDb.exec(HISTORY_MARKERS_DDL);
+        const containment = new Containment(engineDb.getDb(), new ContainmentMirror(mirrorDb));
+        containment.contain({ kind: 'thread', id: 'shop' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.example');
+        const db = engineDb.getDb();
+        db.prepare("INSERT INTO subjects (id, kind, name) VALUES ('sub-shop', 'organization', 'Widget Works'), ('sub-notes', 'organization', 'Plain Co'), ('sub-anchor', 'organization', 'Anchor Co')").run();
+        db.prepare("INSERT INTO subject_mints (subject_id, thread_id) VALUES ('sub-shop', 'shop'), ('sub-notes', 'notes'), ('sub-anchor', 'shop')").run();
+        db.prepare("INSERT INTO knowledge_entries (id, text, source_thread_id, status) VALUES ('k-shop', 'said in shop', 'shop', 'active'), ('k-notes', 'said in notes', 'notes', 'active'), ('k-both', 'both said, shop wording', 'shop', 'active'), ('k-shop-q', 'queued from shop', 'shop', 'pending_review')").run();
+        const source = db.prepare('INSERT INTO entry_sources (entry_id, thread_id, text) VALUES (?, ?, ?)');
+        for (const [entryId, thread, text] of [['k-shop', 'shop', 'said in shop'], ['k-notes', 'notes', 'said in notes'], ['k-both', 'shop', 'both said, shop wording'], ['k-both', 'notes', 'both said, notes wording'], ['k-shop-q', 'shop', 'queued from shop']] as const) source.run(entryId, thread, text);
+        if (mark !== 'none') {
+          db.prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, released_at) VALUES ('e-shop-x', 'api', 'shop-x', 'owner_remove', 'marked', 0, ?, 'now', 'later', ?)")
+            .run(mark === 'released' ? 'done' : 'running', mark === 'released' ? 'now' : null);
+        }
+        if (mark === 'unreadable') db.exec('DROP TABLE containment_erasures');
+        const ds = new DataStore(join(dir, 'datastore.db'));
+        const scope = { type: 'global' as const, id: 'global' };
+        for (const name of ['shop_report', 'clean_list']) {
+          ds.createCollection({ name, scope, columns: [{ name: 'sku', type: 'string' }] }, { kind: 'owner' });
+          ds.insertRecords({ collection: name, records: [{ sku: `${name}-1` }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
+        }
+        (ds as unknown as { db: import('better-sqlite3').Database }).db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)')
+          .run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.example' }]));
+        const overrides: Record<string, (...args: unknown[]) => unknown> = {
+          getThreadStore: () => ({
+            listThreadsForExport: () => [{ id: 'shop', title: 'shop title', summary: 'shop summary', message_count: 1 }, { id: 'notes', title: 'notes title', summary: null, message_count: 1 }],
+            getMessages: (id: string) => [{ seq: 1, role: 'user', content_json: JSON.stringify(`text of ${id}`), display_only: 0, created_at: 'x' }],
+            // The other chat is anchored on a subject the contained chat created.
+            listBySubjectId: (id: string) => (id === 'sub-anchor' ? [{ id: 'notes' }] : []),
+          }),
+          getToolContext: () => ({ tools: [], containment }),
+          getEngineDb: () => engineDb,
+          getKnowledgeLayer: () => null,
+          getCRM: () => null,
+          getDataStore: () => ds,
+          // No store: the block is read from engine.db through a store built only to read.
+          getKnowledgeStore: () => null,
+        };
+        return {
+          overrides,
+          close: () => { ds.close(); engineDb.close(); mirrorDb.close(); rmSync(dir, { recursive: true, force: true }); },
+        };
+      }
+      type ErasureBody = {
+        threads: Array<{ id: string; title: string; summary: string | null; content_withheld?: boolean; messages: Array<{ content: unknown }> }>;
+        threads_may_be_incomplete: boolean;
+        datastore: Record<string, unknown[]>;
+        datastore_may_be_incomplete: boolean;
+        durable_knowledge: { entries: Array<{ id: string; text: string }>; pending_entries: Array<{ id: string }>; sources: Array<{ entryId: string; text: string }>; may_be_incomplete: boolean };
+        subjects: Array<{ id: string }>;
+        subjects_may_be_incomplete: boolean;
+        withheld_during_store_erasure?: { threads: number; tables: number; knowledge: number; subjects: number; note: string };
+      };
+      async function exportUnder(mark: Mark): Promise<ErasureBody> {
+        const f = await erasureFixture(mark);
+        let body: ErasureBody | undefined;
+        try {
+          await swapEngine(f.overrides, async () => {
+            const res = await jsonFetch('/api/export');
+            expect(res.status).toBe(200);
+            body = await res.json() as ErasureBody;
+          });
+        } finally {
+          f.close();
+        }
+        return body!;
+      }
+
+      it('withholds the chat, the stamped table, and the knowledge and subject from that chat while its mark is open, and counts them', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_EXPORT_NOTE } = await import('../core/store-erasure-withhold.js');
+        const body = await exportUnder('open');
+        const shop = body.threads.find((t) => t.id === 'shop')!;
+        expect([shop.title, shop.summary, shop.content_withheld, shop.messages]).toEqual(['', '', true, []]);
+        expect(body.threads.find((t) => t.id === 'notes')?.messages.map((m) => m.content)).toEqual(['text of notes']);
+        expect(JSON.stringify(body)).not.toContain('text of shop');
+        expect(JSON.stringify(body)).not.toContain('shop title');
+        expect(Object.keys(body.datastore).sort()).toEqual(['clean_list']);
+        expect(JSON.stringify(body)).not.toContain('shop_report');
+        // What the erasure keeps stays: the entry the other chat also said, in that chat's wording,
+        // and the subject the other chat anchors. What it removes goes.
+        expect(body.durable_knowledge.entries.map((e) => [e.id, e.text]).sort()).toEqual([['k-both', 'both said, notes wording'], ['k-notes', 'said in notes']]);
+        expect(body.durable_knowledge.pending_entries).toEqual([]);
+        expect(body.durable_knowledge.sources.map((e) => e.text).sort()).toEqual(['both said, notes wording', 'said in notes']);
+        expect(JSON.stringify(body)).not.toContain('shop wording');
+        expect(JSON.stringify(body)).not.toContain('queued from shop');
+        expect(body.subjects.map((x) => x.id).sort()).toEqual(['sub-anchor', 'sub-notes']);
+        expect(body.withheld_during_store_erasure).toEqual({ threads: 1, tables: 1, knowledge: 2, subjects: 1, note: STORE_ERASURE_EXPORT_NOTE });
+        expect(body.withheld_during_store_erasure?.note).toBe('Data from a store connection whose erasure has not finished is left out of this export. Chats from that connection are listed without their content, and its tables and reports are missing.');
+        expect([body.threads_may_be_incomplete, body.datastore_may_be_incomplete, body.durable_knowledge.may_be_incomplete, body.subjects_may_be_incomplete]).toEqual([true, true, true, true]);
+      });
+
+      it('carries everything as before without a mark', async () => {
+        repayRateWindow();
+        const body = await exportUnder('none');
+        expect(body.withheld_during_store_erasure).toBeUndefined();
+        const shop = body.threads.find((t) => t.id === 'shop')!;
+        expect([shop.title, shop.content_withheld, shop.messages.map((m) => m.content)]).toEqual(['shop title', undefined, ['text of shop']]);
+        expect(Object.keys(body.datastore).sort()).toEqual(['clean_list', 'shop_report']);
+        expect(body.durable_knowledge.entries.map((e) => e.id).sort()).toEqual(['k-both', 'k-notes', 'k-shop']);
+        expect(body.subjects.map((x) => x.id).sort()).toEqual(['sub-anchor', 'sub-notes', 'sub-shop']);
+        expect([body.threads_may_be_incomplete, body.datastore_may_be_incomplete]).toEqual([false, false]);
+      });
+
+      it('withholds nothing for a mark its erasure released', async () => {
+        repayRateWindow();
+        const body = await exportUnder('released');
+        expect(body.withheld_during_store_erasure).toBeUndefined();
+        expect(body.threads.find((t) => t.id === 'shop')?.messages.map((m) => m.content)).toEqual(['text of shop']);
+        expect(Object.keys(body.datastore).sort()).toEqual(['clean_list', 'shop_report']);
+      });
+
+      it('withholds every contained chat and stamped table when the marks cannot be read, with the note that says so', async () => {
+        repayRateWindow();
+        const { STORE_ERASURE_UNREADABLE_EXPORT_NOTE } = await import('../core/store-erasure-withhold.js');
+        const body = await exportUnder('unreadable');
+        expect(body.threads.find((t) => t.id === 'shop')?.content_withheld).toBe(true);
+        expect(body.threads.find((t) => t.id === 'notes')?.content_withheld).toBeUndefined();
+        expect(Object.keys(body.datastore).sort()).toEqual(['clean_list']);
+        expect(body.durable_knowledge.entries.map((e) => e.id).sort()).toEqual(['k-both', 'k-notes']);
+        expect(body.withheld_during_store_erasure).toEqual({ threads: 1, tables: 1, knowledge: 2, subjects: 1, note: STORE_ERASURE_UNREADABLE_EXPORT_NOTE });
+        expect(STORE_ERASURE_UNREADABLE_EXPORT_NOTE).toBe('lynox could not read which store connections are being erased, so it left out the data of every store connection: chats from them are listed without their content, and their tables and reports are missing. Export again later to get what is not being erased.');
       });
     });
 

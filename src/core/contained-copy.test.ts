@@ -1056,7 +1056,8 @@ describe('S1: every way a backup or a bundle is made goes through the strip', ()
     'core/sqlite-snapshot.ts': 'defines snapshotSqlite',
     'core/backup.ts': 'through the strip: BackupManager._createBackup, which every backup calls',
     'core/migration-export.ts': 'through the strip: MigrationExporter.export',
-    'core/export-archive.ts': 'not through the strip: the owner\'s own data export (Art. 15/20), handed to the owner, who reads the contained chats in lynox anyway; the inventory includes artifacts-contained in it for the same reason',
+    'core/export-archive.ts': 'not through the strip: the owner\'s own data export (Art. 15/20), handed to the owner, who reads the contained chats in lynox anyway; the inventory includes artifacts-contained in it for the same reason. While a store connection\'s erasure has not finished, its copies get what that erasure removes (eraseExactlyOnCopies)',
+    'server/http-api.ts': 'not through the strip: the owner\'s data export (GET /api/export) reads its knowledge blocks from copies of engine.db and agent-memory.db that got what a store connection\'s erasure that has not finished removes (eraseExactlyOnCopies); the copies go when the export is answered',
   };
 
   it('lists every file that takes a snapshot of a store', () => {

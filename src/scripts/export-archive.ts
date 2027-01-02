@@ -40,7 +40,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { getLynoxDir, setDataDir } from '../core/config.js';
 import { deriveEngineEncKey } from '../core/engine-db.js';
-import { archiveDirPrefixFor, prepareArchive, removeArchive, sweepStaleExports } from '../core/export-archive.js';
+import { archiveDirPrefixFor, prepareArchive, removeArchive, StoreErasureArchiveError, sweepStaleExports } from '../core/export-archive.js';
 import { acquireSlot, releaseSlotByJob, touchSlotByJob } from '../core/export-slot.js';
 import { deriveHistoryEncKey } from '../core/run-history.js';
 import { redactConfigForResponse } from '../core/secret-fields.js';
@@ -196,6 +196,8 @@ export async function main(): Promise<void> {
     if (preparedDir !== null) removeArchive(preparedDir);
     slot.release();
     if (isNoSpace(err)) fail(4, 'not enough disk space to stage the export; nothing was exported');
+    // A store connection's erasure: its own words, which say what to do (they name no value).
+    if (err instanceof StoreErasureArchiveError) fail(1, err.message);
     fail(1, `the export failed (${err instanceof Error ? err.name : 'error'}); nothing was exported`);
   }
 }

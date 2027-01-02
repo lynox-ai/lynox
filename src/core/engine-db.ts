@@ -2350,6 +2350,11 @@ export function engineTextCodec(vaultKey: string | null | undefined): EngineText
   return { enc: (text) => encryptEngineText(key, text), decStrict: (text) => strictDecrypt(text, key) };
 }
 
+/** {@link engineTextCodec} from the derived column key itself (`deriveEngineEncKey`), null without one. */
+export function engineTextCodecOfKey(key: Buffer | null): EngineTextCodec {
+  return { enc: (text) => encryptEngineText(key, text), decStrict: (text) => strictDecrypt(text, key) };
+}
+
 export class EngineDb {
   private db: Database.Database;
   private readonly dbPath: string;
@@ -2385,6 +2390,10 @@ export class EngineDb {
 
   /** Raw connection — S1 store classes (SubjectStore, etc.) share this. */
   getDb(): Database.Database { return this.db; }
+  /** The file this store is opened on. */
+  getPath(): string { return this.dbPath; }
+  /** The codec of this store's encrypted columns, for a copy of the file (`contained-copy.ts`). */
+  textCodec(): EngineTextCodec { return engineTextCodecOfKey(this._encKey); }
 
   /** True once the boot-time verb-graph backfill (B1 self-heal) has run for this
    *  engine.db. Gates the copy to exactly-once so a deleted definition is never

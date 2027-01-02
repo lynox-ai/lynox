@@ -20,6 +20,8 @@ const CASES: Record<string, 'none' | 'check' | 'later' | 'now' | 'state'> = {
 	start_invalid_url: 'none',
 	start_not_public: 'none',
 	start_managed: 'none',
+	// A store connection's erasure has not finished: start again once it has.
+	store_erasure_open: 'none',
 	// Preparing the data.
 	vault_key_missing: 'none',
 	data_too_large: 'none',
@@ -71,6 +73,7 @@ const BROWSER_CASES: Record<string, 'none' | 'check' | 'later' | 'now'> = {
 
 // vitest runs from the repository's root (packages/web-ui/vitest.config.ts switches to it).
 const ROUTE = readFileSync(resolve('src/server/http-api.ts'), 'utf8');
+const STORE_ERASURE_SOURCE = readFileSync(resolve('src/core/store-erasure-withhold.ts'), 'utf8');
 const CRYPTO = readFileSync(resolve('src/core/migration-crypto.ts'), 'utf8');
 
 function inBoth(key: string): void {
@@ -105,7 +108,9 @@ describe('the codes of a migration stop', () => {
 	it('name the start codes the route sends as the ones that say the migration did not start', () => {
 		const sent = [...ROUTE.matchAll(/errorResponse\(res, 400, '[^']*', '(start_\w+)'\)/g)].map((m) => m[1]);
 		expect(ROUTE).toMatch(/denyOnManagedInstance\(res, 'migration export', 'start_managed'\)/);
-		expect([...sent, 'start_managed'].sort()).toEqual([...MIGRATION_START_CODES].sort());
+		expect(ROUTE).toMatch(/errorResponse\(res, 409, erasures\.unknown \? storeErasureUnreadableRefusal\(\) : STORE_ERASURE_MIGRATION_REFUSAL, STORE_ERASURE_OPEN_CODE\)/);
+		expect(STORE_ERASURE_SOURCE).toMatch(/export const STORE_ERASURE_OPEN_CODE = 'store_erasure_open';/);
+		expect([...sent, 'start_managed', 'store_erasure_open'].sort()).toEqual([...MIGRATION_START_CODES].sort());
 		for (const code of MIGRATION_START_CODES) expect(migrationNotStarted(code), code).toBe(true);
 		expect(migrationNotStarted('browser_invalid_url')).toBe(true);
 		expect(migrationNotStarted('handshake_refused')).toBe(false);
@@ -203,5 +208,28 @@ describe('the sentence of a migration stop', () => {
 		expect(migrationErrorView('export_failed', { detail: 'config unreadable' }).box).toEqual({ label: t('migration.message'), value: 'config unreadable' });
 		expect(migrationErrorView('restore_failed', { detail: 'x' }).box).toEqual({ label: t('migration.message'), value: 'x' });
 		expect(migrationErrorView('handshake_unreachable', { detail: 'x' }).box).toBeNull();
+	});
+
+	const erasureSentence = (lang: 'de' | 'en'): { title: string; text: string } => {
+		const before = getLocale();
+		try {
+			setLocale(lang);
+			expect(migrationNotStarted('store_erasure_open')).toBe(true);
+			return { title: t('migration.error_title_not_started'), text: t(migrationStopKey('store_erasure_open')) };
+		} finally {
+			setLocale(before);
+		}
+	};
+
+	it('says in German that a store connection\'s erasure has not finished, under the title that the migration was not started', () => {
+		const { title, text } = erasureSentence('de');
+		expect(title).toBe('Die Migration wurde nicht gestartet.');
+		expect(text).toBe('Die Löschung von Shop-Daten auf dieser Instanz ist nicht abgeschlossen, darum wurde nichts exportiert. Starte die Migration, sobald die Löschung abgeschlossen ist. Steht sie still, bitte lynox im Chat, sie neu zu starten.');
+	});
+
+	it('says in English that a store connection\'s erasure has not finished, under the title that the migration was not started', () => {
+		const { title, text } = erasureSentence('en');
+		expect(title).toBe('The migration was not started.');
+		expect(text).toBe('The erasure of store data on this instance has not finished, so nothing was exported. Start the migration once the erasure has finished. If it has stopped, ask lynox in the chat to start it again.');
 	});
 });
