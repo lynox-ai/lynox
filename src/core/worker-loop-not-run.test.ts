@@ -473,6 +473,16 @@ describe('a run the cap or a hook stopped inside the session', () => {
     expect(router.sent[0]!.followUps).toBeUndefined();
   });
 
+  it('names no model run, even where the session stopped inside its run names one', async () => {
+    // The run's slot keeps the session's run id as its run returns; the end booked from that
+    // same slot is `not_run`, which names none.
+    const session = { ...(blockedSession('Run blocked: x', undefined) as unknown as Record<string, unknown>), lastRunId: 'run-blocked' } as unknown as Session;
+    const { tm } = await runBlocked(session);
+    const calls = vi.mocked(tm.recordTaskRun).mock.calls;
+    expect(calls.map((c) => c[2]), 'positive control: recorded once, as not run').toEqual(['not_run']);
+    expect(calls[0]![3]).not.toHaveProperty('agentRunId');
+  });
+
   it('names the limits page only where the owner sets the budget: self-hosted, not hosted or managed', async () => {
     for (const [tier, named] of [['', true], ['hosted', false], ['managed', false]] as const) {
       vi.stubEnv('LYNOX_BILLING_TIER', tier);

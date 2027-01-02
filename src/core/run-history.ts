@@ -4481,6 +4481,8 @@ export class RunHistory {
     lastRunOf?: RecordedRunOf | undefined;
     /** The `pipeline_runs` id of a workflow trigger's run; none clears it. */
     lastRunId?: string | undefined;
+    /** The `runs` id of an agent or watch trigger's model run; none clears it. */
+    lastAgentRunId?: string | undefined;
     // `undefined` leaves next_run_at unchanged; `null` clears it.
     // Clearing is required after a one-shot trigger reaches a terminal
     // state, otherwise getDueTriggers would re-select it forever.

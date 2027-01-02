@@ -555,6 +555,12 @@ export interface RunStarterSlot {
   leaseFenced?: boolean | undefined;
   /** The run no longer holds its lease, so nothing of its end is booked or told from here (`#recordRun`). */
   displaced?: boolean | undefined;
+  /**
+   * The run history id (`runs.id`) of the model run this run made (`Session.lastRunId`): set when
+   * an agent's or a watch's session run returns or throws, and booked with the run's end as the
+   * trigger's `last_agent_run_id` (`#recordRun`). Absent for a run that made none.
+   */
+  agentRunId?: string | undefined;
 }
 
 /** What recording a run's end did (`WorkerLoop.#recordRun`). */
@@ -1273,6 +1279,7 @@ export class WorkerLoop {
       if (slot !== undefined) slot.displaced = true;
       if (live !== undefined) live.displaced = true;
     };
+    const agentRunId = status === 'not_run' ? undefined : (slot ?? live)?.agentRunId;
     const record = {
       ...(startedByOther(slot) || opts?.noRetry === true ? { noRetry: true } : {}),
       ...(opts?.keepSchedule === true ? { keepSchedule: true } : {}),
@@ -1287,6 +1294,11 @@ export class WorkerLoop {
       // A workflow run's `pipeline_runs` id, the one `diagnose_workflow_run` reads; every other end
       // records none, which clears the trigger's last one (`last_run_id`).
       ...(opts?.runId !== undefined ? { runId: opts.runId } : {}),
+      // The model run an agent's or a watch's run made, as its session named it (`agentRunId`); an
+      // end of a run that made none records none, which clears the trigger's last one
+      // (`last_agent_run_id`). A run that did not start names none, even where the slot looked up
+      // is another run of the trigger still going.
+      ...(agentRunId !== undefined ? { agentRunId } : {}),
     };
     const retry = tm?.recordTaskRun(id, result, status, ...(Object.keys(record).length > 0 ? [record] : [])) ?? false;
     return { retry, displaced };
@@ -1632,6 +1644,17 @@ export class WorkerLoop {
   #runSlotOf(id: string): RunStarterSlot | undefined {
     const ctx = workerTaskStorage.getStore();
     return ctx?.taskId === id && ctx.run !== undefined ? ctx.run : this.activeTasks.get(id);
+  }
+
+  /**
+   * Keeps the model run `session` made for the run of `id` on that run's slot (`agentRunId`), for
+   * its end to book on the trigger. Only inside the run's own context: outside it nothing is kept.
+   */
+  #noteAgentRun(id: string, session: { readonly lastRunId?: string | null }): void {
+    const ctx = workerTaskStorage.getStore();
+    if (ctx?.taskId !== id || ctx.run === undefined) return;
+    const runId = session.lastRunId;
+    ctx.run.agentRunId = typeof runId === 'string' && runId !== '' ? runId : undefined;
   }
 
   /**
@@ -5042,12 +5065,16 @@ export class WorkerLoop {
     const confirmedReadHosts = this.#confirmedReadHosts(task);
     let result: string;
     try {
-      result = await session.run(prompt, {
-        triggerOrigin: task.source, triggerId: task.id, principal: runAs,
-        ...(instructionCounts ? { ownerInstruction: `${task.title}\n${task.description}` } : {}),
-        ...(runOrigin !== undefined ? { sendOrigin: runOrigin } : {}),
-        ...(confirmedReadHosts.length > 0 ? { confirmedReadHosts } : {}),
-      });
+      try {
+        result = await session.run(prompt, {
+          triggerOrigin: task.source, triggerId: task.id, principal: runAs,
+          ...(instructionCounts ? { ownerInstruction: `${task.title}\n${task.description}` } : {}),
+          ...(runOrigin !== undefined ? { sendOrigin: runOrigin } : {}),
+          ...(confirmedReadHosts.length > 0 ? { confirmedReadHosts } : {}),
+        });
+      } finally {
+        this.#noteAgentRun(task.id, session);
+      }
     } catch (err: unknown) {
       // A run that fails, times out or is stopped after a send was refused still says so in its
       // recorded result: the owner learns of the refusal from the result, not from the model.
@@ -6593,7 +6620,12 @@ export class WorkerLoop {
     // _detectDanger). Removing the capability beats gating it. Same mechanism the
     // compaction summarizer uses for the same "pure summarize" shape.
     this.#stopIfStarterEnded(stopEntry, starter, task.id);
-    const analysis = await analysisSession.run(analysisPrompt, { noTools: true, triggerOrigin: 'watch', triggerId: task.id, principal: runAs });
+    let analysis: string;
+    try {
+      analysis = await analysisSession.run(analysisPrompt, { noTools: true, triggerOrigin: 'watch', triggerId: task.id, principal: runAs });
+    } finally {
+      this.#noteAgentRun(task.id, analysisSession);
+    }
     // A blocked analysis compared nothing: the baseline stays where it was, so the next check
     // that does run still sees the change and reports it. Moved forward here, the change was lost.
     if (WorkerLoop.#didNotRun(analysisSession)) {

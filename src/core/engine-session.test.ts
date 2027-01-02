@@ -5269,6 +5269,17 @@ describe('the follow-up chip call after a run', () => {
     expect(after.mock.calls.length).toBe(afterCalls);
   });
 
+  it('names the run its last run recorded (`lastRunId`), none before any or when the row was not written', async () => {
+    const { engine, session } = await createEngineAndSession();
+    expect(session.lastRunId).toBeNull();
+    await session.run('first');
+    expect(session.lastRunId).toBe('run-123');
+    const rh = engine.getRunHistory() as unknown as { insertRun: ReturnType<typeof vi.fn> };
+    rh.insertRun.mockImplementationOnce(() => { throw new Error('SQLITE_BUSY'); });
+    await session.run('second');
+    expect(session.lastRunId).toBeNull();
+  });
+
   it('writes nothing when the call cost nothing, or the run has no row, and never throws', async () => {
     const { engine, session } = await createEngineAndSession();
     await session.run('first');
